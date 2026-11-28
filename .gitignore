@@ -1,0 +1,28 @@
+# Build output
+target/
+*.class
+*.log
+HELP.md
+
+# IDEs
+.idea/
+*.iml
+.vscode/
+.classpath
+.project
+.settings/
+out/
+
+# Operating systems
+.DS_Store
+Thumbs.db
+
+# Local configuration and secrets
+.env
+.env.*
+!.env.example
+deploy/secrets/
+application-local.yaml
+
+# Claude Code local settings (project skills and CLAUDE.md are committed)
+.claude/settings.local.json
