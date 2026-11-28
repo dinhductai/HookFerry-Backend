@@ -1,0 +1,18 @@
+# Store text with LF and check it out with LF everywhere, regardless of core.autocrlf.
+# Shell scripts and mvnw must stay LF to run inside Linux containers.
+* text=auto eol=lf
+
+# Windows scripts need CRLF.
+*.cmd text eol=crlf
+*.bat text eol=crlf
+*.ps1 text eol=crlf
+
+# Binary files: never normalise or diff as text.
+*.jar binary
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.ico binary
+*.pdf binary
+*.docx binary
