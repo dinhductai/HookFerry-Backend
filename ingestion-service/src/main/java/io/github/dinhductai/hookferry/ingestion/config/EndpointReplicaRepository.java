@@ -1,6 +1,7 @@
 package io.github.dinhductai.hookferry.ingestion.config;
 
 import java.time.OffsetDateTime;
+import java.util.Optional;
 import java.util.UUID;
 import org.jspecify.annotations.Nullable;
 import org.springframework.jdbc.core.simple.JdbcClient;
@@ -62,6 +63,19 @@ public class EndpointReplicaRepository {
                 .param("endpointId", endpointId)
                 .query(Boolean.class)
                 .single();
+    }
+
+    /**
+     * The endpoint whose ingest token has this hash, if it is ACTIVE: an unknown token, and a disabled or deleted
+     * endpoint, all look the same to the caller (FR-12). The unique index on the hash serves the lookup.
+     */
+    public Optional<UUID> findActiveEndpointId(byte[] ingestTokenSha256) {
+        return jdbc.sql("select endpoint_id from endpoint_replica"
+                        + " where ingest_token_sha256 = :ingestTokenSha256 and status = :status")
+                .param("ingestTokenSha256", ingestTokenSha256)
+                .param("status", EndpointStatus.ACTIVE.name())
+                .query(UUID.class)
+                .optional();
     }
 
     /** How many endpoints the replica holds, and when it last applied a version. */
