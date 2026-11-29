@@ -60,7 +60,7 @@ import tools.jackson.databind.JsonNode;
 /** The relay from accepted webhook to routed message, against a real PostgreSQL and a real RabbitMQ. */
 @SpringBootTest(
         webEnvironment = SpringBootTest.WebEnvironment.NONE,
-        properties = {"hookferry.outbox.confirm-timeout=2s", "spring.rabbitmq.channel-rpc-timeout=1s"})
+        properties = "spring.rabbitmq.channel-rpc-timeout=1s")
 @Testcontainers
 @ExtendWith(OutputCaptureExtension.class)
 class OutboxRelayIntegrationTest {
@@ -357,6 +357,10 @@ class OutboxRelayIntegrationTest {
     @Test
     void holdsNoDatabaseConnectionTransactionOrLockWhileWaitingForAConfirm() throws Exception {
         bindDurableQueue();
+        accept("test-correlation_7-warm-up", bodyWithMarker(), null);
+        assertThat(relay.runOnce().dispatched())
+                .as("connection and channel open, whatever ran before")
+                .isEqualTo(1);
         UUID messageId = messageIdOf(jdbc, accept("test-correlation_7", bodyWithMarker(), null));
         HikariDataSource pool = (HikariDataSource) dataSource;
         CompletableFuture<RelayRun> waiting;
