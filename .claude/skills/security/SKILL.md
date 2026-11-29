@@ -54,7 +54,7 @@ http.authorizeHttpRequests(auth -> auth
 
 - One database user per service, owning only its own database; no superuser at runtime.
 - Internal APIs sit under `/internal/**` and are never routed by Nginx.
-- Images are pinned and run as a non-root user, with no secrets baked in. Only needed ports are published, bound to `127.0.0.1` in development.
+- Images are pinned to a version tag and its verified multi-platform index digest (`postgres:18.7-alpine@sha256:…`), run as a non-root user, and have no secrets baked in. Only needed ports are published, bound to `127.0.0.1` in development.
 
 ## Dependencies
 

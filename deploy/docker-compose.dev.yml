@@ -1,0 +1,27 @@
+# Development additions to docker-compose.yml: ports on this machine, bound to 127.0.0.1 only,
+# and the controlled test destination that deliveries are sent to.
+services:
+  postgres:
+    ports:
+      - "127.0.0.1:5433:5432" # 5433, because a local PostgreSQL often holds 5432
+
+  rabbitmq:
+    ports:
+      - "127.0.0.1:5672:5672" # AMQP
+      - "127.0.0.1:15672:15672" # management UI
+
+  test-destination:
+    image: wiremock/wiremock:3.13.2@sha256:0d4ecb3e4dc8213fd7a4d37d6a78f6e6b553a6d2e15bd51b0999781282ac61b3
+    restart: unless-stopped
+    user: "65534:65534" # nobody; the image would otherwise run as root
+    command: ["--disable-banner", "--max-request-journal-entries=1000"]
+    volumes:
+      - ./test-destination/mappings:/home/wiremock/mappings:ro
+    ports:
+      - "127.0.0.1:8099:8080"
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "--silent", "--output", "/dev/null", "http://localhost:8080/__admin/health"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 20s
