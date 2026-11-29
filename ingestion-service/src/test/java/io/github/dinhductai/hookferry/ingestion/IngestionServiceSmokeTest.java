@@ -13,6 +13,10 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.time.Duration;
 import org.junit.jupiter.api.Test;
+import org.springframework.amqp.core.Message;
+import org.springframework.amqp.core.MessageProperties;
+import org.springframework.amqp.rabbit.connection.CachingConnectionFactory;
+import org.springframework.amqp.rabbit.core.RabbitTemplate;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.server.LocalServerPort;
@@ -47,6 +51,12 @@ class IngestionServiceSmokeTest {
     @Autowired
     private IntakeProperties intake;
 
+    @Autowired
+    private CachingConnectionFactory rabbitConnections;
+
+    @Autowired
+    private RabbitTemplate rabbit;
+
     @Test
     void healthEndpointReportsUpWithCorrelationId() throws Exception {
         HttpRequest request = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + "/actuator/health"))
@@ -73,5 +83,15 @@ class IngestionServiceSmokeTest {
     @Test
     void acceptsBodiesUpToOneMebibyteByDefault() {
         assertThat(intake.maxBodyBytes()).isEqualTo(1024 * 1024);
+    }
+
+    @Test
+    void publishesWithCorrelatedConfirmsReturnsAndTheMandatoryFlag() {
+        // Correlated confirms; simple ones would not complete each publish's own CorrelationData.
+        assertThat(rabbitConnections.isPublisherConfirms()).isTrue();
+        assertThat(rabbitConnections.isSimplePublisherConfirms()).isFalse();
+        assertThat(rabbitConnections.isPublisherReturns()).isTrue();
+        assertThat(rabbit.isMandatoryFor(new Message(new byte[0], new MessageProperties())))
+                .isTrue();
     }
 }
