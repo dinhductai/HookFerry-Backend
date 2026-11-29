@@ -70,10 +70,16 @@ class ProblemDetailsAdvice extends ResponseEntityExceptionHandler {
                 request);
     }
 
-    /** Anything unexpected: logged once, here, with its correlation ID, and answered without internal details. */
+    /**
+     * Anything unexpected: logged once, here, with its correlation ID, the classes and stack frames of its cause chain
+     * and none of their messages (see {@link RedactedFailure}), and answered without internal details.
+     */
     @ExceptionHandler(Exception.class)
     ResponseEntity<ProblemDetail> unexpected(Exception failure, HttpServletRequest request) {
-        log.atError().setCause(failure).log("Request failed");
+        log.atError()
+                .addKeyValue("errorType", failure.getClass().getName())
+                .setCause(RedactedFailure.of(failure))
+                .log("Request failed");
         return Problems.response(
                 HttpStatus.INTERNAL_SERVER_ERROR,
                 "internal-server-error",
