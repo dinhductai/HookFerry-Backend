@@ -10,16 +10,24 @@ import org.springframework.http.HttpStatus;
 import org.springframework.http.HttpStatusCode;
 import org.springframework.http.MediaType;
 import org.springframework.http.client.JdkClientHttpRequestFactory;
+import org.springframework.http.converter.json.JacksonJsonHttpMessageConverter;
 import org.springframework.stereotype.Component;
 import org.springframework.web.client.RestClient;
 import org.springframework.web.client.RestClientException;
+import tools.jackson.core.StreamReadFeature;
+import tools.jackson.databind.DeserializationFeature;
+import tools.jackson.databind.MapperFeature;
+import tools.jackson.databind.cfg.CoercionAction;
+import tools.jackson.databind.cfg.CoercionInputShape;
+import tools.jackson.databind.json.JsonMapper;
+import tools.jackson.databind.type.LogicalType;
 
 /**
  * Reads Delivery's view of every endpoint from Management's internal configuration API. Only
  * {@link ConfigReconciler} calls it, never a request path or a delivery, so neither waits on Management.
  *
  * <p>Every call has a connect and a read timeout, never follows a redirect, and sends the internal token only in the
- * {@code Authorization} header. Only a 200 answer is read.
+ * {@code Authorization} header. Only a 200 answer is read, and only as strictly typed JSON.
  */
 @Component
 public class ManagementConfigClient implements DisposableBean {
@@ -28,6 +36,24 @@ public class ManagementConfigClient implements DisposableBean {
 
     /** The same rule Management applies: at least 43 characters, the shortest encoding of 32 random bytes. */
     private static final Pattern VALID_TOKEN = Pattern.compile("[A-Za-z0-9._~+/-]{43,}=*");
+
+    /**
+     * Reads the answer exactly as the contract types it: no number from a string or a fraction ({@code "8"} or
+     * {@code 8.9} as a configVersion), no string from a number (a number as a name or destination), and no repeated
+     * key, of which Jackson would otherwise keep the last. For this client only; unknown fields are still ignored, by
+     * the response records.
+     */
+    private static final JsonMapper STRICT_JSON = JsonMapper.builder()
+            .disable(MapperFeature.ALLOW_COERCION_OF_SCALARS)
+            .disable(DeserializationFeature.ACCEPT_FLOAT_AS_INT)
+            .enable(StreamReadFeature.STRICT_DUPLICATE_DETECTION)
+            // ALLOW_COERCION_OF_SCALARS does not cover number to string: Jackson keeps that unless told to fail.
+            .withCoercionConfig(
+                    LogicalType.Textual,
+                    textual -> textual.setCoercion(CoercionInputShape.Integer, CoercionAction.Fail)
+                            .setCoercion(CoercionInputShape.Float, CoercionAction.Fail)
+                            .setCoercion(CoercionInputShape.Boolean, CoercionAction.Fail))
+            .build();
 
     private final HttpClient httpClient;
     private final RestClient restClient;
@@ -49,6 +75,8 @@ public class ManagementConfigClient implements DisposableBean {
         this.restClient = RestClient.builder()
                 .requestFactory(requestFactory)
                 .baseUrl(properties.url())
+                .configureMessageConverters(
+                        converters -> converters.withJsonConverter(new JacksonJsonHttpMessageConverter(STRICT_JSON)))
                 .defaultHeaders(headers -> {
                     headers.setBearerAuth(token);
                     headers.setAccept(List.of(MediaType.APPLICATION_JSON));
@@ -63,7 +91,7 @@ public class ManagementConfigClient implements DisposableBean {
      * @return the answer as read, unchecked; {@code null} if it had no body
      * @throws UnexpectedStatusException if Management answers with a status other than 200 that is not an error
      * @throws RestClientException if Management cannot be reached, answers with an error status or sends something
-     *     that is not JSON. Its message can quote the URL and the response body, so never log it.
+     *     that is not strictly typed JSON. Its message can quote the URL and the response body, so never log it.
      */
     public @Nullable DeliveryEndpointList fetchDeliveryEndpoints(String correlationId) {
         return restClient

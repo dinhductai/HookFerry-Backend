@@ -37,6 +37,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -347,6 +348,41 @@ class ConfigReconcilerIntegrationTest {
         assertThat(outcome).isEqualTo(Outcome.FAILED);
         assertThat(replica()).containsExactly(new Row(A, HASH_A, "GENERIC", "ACTIVE", 1, T1));
         assertThat(output).contains("\"reason\":\"UNEXPECTED_STATUS\"", "\"httpStatus\":" + status);
+    }
+
+    /**
+     * Each body is a list with a valid new endpoint B and endpoint A at a newer version, where one value has the wrong
+     * JSON type for the contract. {@code %1$s} is A's ID, {@code %2$s} B's ID, {@code %3$s} a valid hash for A, and
+     * {@code %4$s} B's hash.
+     */
+    @ParameterizedTest(name = "{0}")
+    @CsvSource(delimiter = '|', textBlock = """
+            fractional configVersion | {"endpointId":"%1$s","configVersion":8.9,"status":"ACTIVE","sourceType":"GENERIC","ingestTokenSha256":"%3$s"}
+            integral float configVersion | {"endpointId":"%1$s","configVersion":8.0,"status":"ACTIVE","sourceType":"GENERIC","ingestTokenSha256":"%3$s"}
+            exponent configVersion | {"endpointId":"%1$s","configVersion":8e0,"status":"ACTIVE","sourceType":"GENERIC","ingestTokenSha256":"%3$s"}
+            string configVersion | {"endpointId":"%1$s","configVersion":"8","status":"ACTIVE","sourceType":"GENERIC","ingestTokenSha256":"%3$s"}
+            boolean configVersion | {"endpointId":"%1$s","configVersion":true,"status":"ACTIVE","sourceType":"GENERIC","ingestTokenSha256":"%3$s"}
+            numeric ingestTokenSha256 | {"endpointId":"%1$s","configVersion":8,"status":"ACTIVE","sourceType":"GENERIC","ingestTokenSha256":1111111111111111111111111111111111111111111111111111111111111111}
+            numeric status | {"endpointId":"%1$s","configVersion":8,"status":1,"sourceType":"GENERIC","ingestTokenSha256":"%3$s"}
+            numeric endpointId | {"endpointId":123,"configVersion":8,"status":"ACTIVE","sourceType":"GENERIC","ingestTokenSha256":"%3$s"}
+            repeated configVersion | {"endpointId":"%1$s","configVersion":1,"configVersion":8,"status":"ACTIVE","sourceType":"GENERIC","ingestTokenSha256":"%3$s"}
+            """)
+    void rejectsTheWholeListWhenAValueHasTheWrongJsonType(
+            String name, String malformedEndpoint, CapturedOutput output) {
+        answer(list(endpoint(A, 1, "ACTIVE", HASH_A)));
+        reconciler.reconcile();
+        String validB = endpoint(B, 1, "ACTIVE", HASH_B);
+        MANAGEMENT.stubFor(get(urlEqualTo(PATH))
+                .willReturn(okJson(list(validB, malformedEndpoint.formatted(A, B, HASH_A2, HASH_B)))));
+
+        Outcome outcome = reconciler.reconcile();
+
+        assertThat(outcome).isEqualTo(Outcome.FAILED);
+        assertThat(replica()).containsExactly(new Row(A, HASH_A, "GENERIC", "ACTIVE", 1, T1));
+        assertThat(warnings(output)).isOne();
+        assertThat(output)
+                .contains("\"reason\":\"INVALID_RESPONSE\"")
+                .doesNotContain(HASH_A2, HASH_B, "1".repeat(64), INTERNAL_TOKEN);
     }
 
     @Test

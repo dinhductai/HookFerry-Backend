@@ -37,6 +37,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.api.extension.RegisterExtension;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -342,6 +343,43 @@ class ConfigReconcilerIntegrationTest {
         assertThat(outcome).isEqualTo(Outcome.FAILED);
         assertThat(replica()).containsExactly(new Row(A, PROJECT, "Endpoint 1", "ACTIVE", DEST_A, 1, T1));
         assertThat(output).contains("\"reason\":\"UNEXPECTED_STATUS\"", "\"httpStatus\":" + status);
+    }
+
+    /**
+     * Each body is a list with a valid new endpoint B and endpoint A at a newer version, where one value has the wrong
+     * JSON type for the contract. {@code %1$s} is A's ID, {@code %2$s} the project ID, {@code %3$s} a valid destination
+     * for A.
+     */
+    @ParameterizedTest(name = "{0}")
+    @CsvSource(delimiter = '|', textBlock = """
+            fractional configVersion | {"endpointId":"%1$s","projectId":"%2$s","name":"N","configVersion":8.9,"status":"ACTIVE","destinationUrl":"%3$s"}
+            integral float configVersion | {"endpointId":"%1$s","projectId":"%2$s","name":"N","configVersion":8.0,"status":"ACTIVE","destinationUrl":"%3$s"}
+            exponent configVersion | {"endpointId":"%1$s","projectId":"%2$s","name":"N","configVersion":8e0,"status":"ACTIVE","destinationUrl":"%3$s"}
+            string configVersion | {"endpointId":"%1$s","projectId":"%2$s","name":"N","configVersion":"8","status":"ACTIVE","destinationUrl":"%3$s"}
+            boolean configVersion | {"endpointId":"%1$s","projectId":"%2$s","name":"N","configVersion":true,"status":"ACTIVE","destinationUrl":"%3$s"}
+            numeric name | {"endpointId":"%1$s","projectId":"%2$s","name":5,"configVersion":8,"status":"ACTIVE","destinationUrl":"%3$s"}
+            boolean name | {"endpointId":"%1$s","projectId":"%2$s","name":true,"configVersion":8,"status":"ACTIVE","destinationUrl":"%3$s"}
+            numeric destinationUrl | {"endpointId":"%1$s","projectId":"%2$s","name":"N","configVersion":8,"status":"ACTIVE","destinationUrl":8099}
+            numeric status | {"endpointId":"%1$s","projectId":"%2$s","name":"N","configVersion":8,"status":1,"destinationUrl":"%3$s"}
+            numeric projectId | {"endpointId":"%1$s","projectId":42,"name":"N","configVersion":8,"status":"ACTIVE","destinationUrl":"%3$s"}
+            repeated configVersion | {"endpointId":"%1$s","projectId":"%2$s","name":"N","configVersion":1,"configVersion":8,"status":"ACTIVE","destinationUrl":"%3$s"}
+            """)
+    void rejectsTheWholeListWhenAValueHasTheWrongJsonType(
+            String name, String malformedEndpoint, CapturedOutput output) {
+        answer(list(endpoint(A, 1, "ACTIVE", DEST_A)));
+        reconciler.reconcile();
+        String validB = endpoint(B, 1, "ACTIVE", DEST_B);
+        MANAGEMENT.stubFor(get(urlEqualTo(PATH))
+                .willReturn(okJson(list(validB, malformedEndpoint.formatted(A, PROJECT, DEST_A2)))));
+
+        Outcome outcome = reconciler.reconcile();
+
+        assertThat(outcome).isEqualTo(Outcome.FAILED);
+        assertThat(replica()).containsExactly(new Row(A, PROJECT, "Endpoint 1", "ACTIVE", DEST_A, 1, T1));
+        assertThat(warnings(output)).isOne();
+        assertThat(output)
+                .contains("\"reason\":\"INVALID_RESPONSE\"")
+                .doesNotContain(DESTINATION_MARKER, INTERNAL_TOKEN);
     }
 
     @Test
