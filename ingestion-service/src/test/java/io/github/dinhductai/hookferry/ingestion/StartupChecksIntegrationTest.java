@@ -41,7 +41,10 @@ class StartupChecksIntegrationTest {
                 .isEqualTo("Required secrets are missing: INGESTION_DB_PASSWORD."
                         + " Set them in deploy/.env (see README.md) or as environment variables.");
 
-        assertThat(output).as("no connection attempt").doesNotContain("HikariPool");
+        // Only the starting thread's lines: pools of other test classes' cached contexts log from their own threads.
+        assertThat(output.getOut().lines().filter(line -> line.contains("\"thread\":{\"name\":\"main\"}")))
+                .as("no connection attempt")
+                .noneMatch(line -> line.contains("HikariPool"));
     }
 
     @ParameterizedTest
