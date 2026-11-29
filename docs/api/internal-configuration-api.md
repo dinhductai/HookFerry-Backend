@@ -99,9 +99,19 @@ Errors are RFC 9457 Problem Details (`application/problem+json`) with `type`, `t
 }
 ```
 
+## Consumers
+
+Since S4, Ingestion and Delivery call their list request at startup and then every `HOOKFERRY_CONFIG_RECONCILE_INTERVAL` (60 s), never on a request path. Each consumer:
+
+- sends `X-Correlation-ID` with a new UUID per call, so both services' log lines for one call share it;
+- checks the whole list before applying any of it, and rejects the whole list if one endpoint has a missing field, a malformed UUID, a `configVersion` below 1, a `status` or `sourceType` it does not know, an `ingestTokenSha256` that is not 64 lowercase hexadecimal characters, or an `endpointId` (or, for Ingestion, a hash) that appears twice;
+- applies, in one transaction, only views whose `configVersion` is higher than the one it holds, and never deletes a row.
+
 ## Compatibility
 
 Within version 1, fields are only ever added, and consumers ignore fields they don't know. A breaking change becomes `/internal/v2`, served alongside version 1 until both consumers have moved.
+
+A new `status` or `sourceType` value is not an added field: a consumer that does not know it rejects the whole list and keeps its last state. So a new value, such as `GITHUB` in M2, ships to Management and its consumers in the same release.
 
 ## Try it
 
