@@ -16,7 +16,7 @@ import org.springframework.web.client.RestClientResponseException;
  * exception: messages of HTTP client exceptions quote the URL and the response body, and those of database exceptions
  * can quote values.
  *
- * @param httpStatus Management's status code, when it answered with an error
+ * @param httpStatus Management's status code, when it answered with an error or with a status other than 200
  * @param detail what was wrong with the answer, for {@link Reason#INVALID_RESPONSE}
  * @param errorType the class of the innermost cause, which names the failure without quoting any data
  */
@@ -31,6 +31,8 @@ record ReconciliationFailure(
         UNAUTHORIZED,
         /** Management answered with another error status. */
         ERROR_STATUS,
+        /** Management answered with a status other than 200 that is not an error, such as a redirect. */
+        UNEXPECTED_STATUS,
         /** No connection, or no complete answer, within the timeouts. */
         TIMEOUT,
         /** Nothing accepted the connection, or the host is unknown. */
@@ -59,6 +61,8 @@ record ReconciliationFailure(
                 Reason reason = status == 401 ? Reason.UNAUTHORIZED : Reason.ERROR_STATUS;
                 yield new ReconciliationFailure(reason, status, null, errorType);
             }
+            case UnexpectedStatusException unexpected ->
+                new ReconciliationFailure(Reason.UNEXPECTED_STATUS, unexpected.status(), null, errorType);
             case ResourceAccessException io -> new ReconciliationFailure(ofIoFailure(io), null, null, errorType);
             // Any other client failure happens while reading the answer: not JSON, or not the expected shape.
             case RestClientException unreadable ->
