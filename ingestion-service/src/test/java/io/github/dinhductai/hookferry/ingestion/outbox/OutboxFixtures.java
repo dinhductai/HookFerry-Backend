@@ -46,4 +46,26 @@ final class OutboxFixtures {
                         select status, publish_attempts, next_attempt_at, last_error, dispatched_at
                         from outbox_message where message_id = :messageId""").param("messageId", messageId).query().singleRow();
     }
+
+    static UUID messageIdOf(JdbcClient jdbc, UUID eventId) {
+        return jdbc.sql("select message_id from outbox_message where event_id = :eventId")
+                .param("eventId", eventId)
+                .query(UUID.class)
+                .single();
+    }
+
+    static Instant nextAttemptAt(JdbcClient jdbc, UUID messageId) {
+        return jdbc.sql("select next_attempt_at from outbox_message where message_id = :messageId")
+                .param("messageId", messageId)
+                .query(OffsetDateTime.class)
+                .single()
+                .toInstant();
+    }
+
+    static void setAttempts(JdbcClient jdbc, UUID messageId, int attempts) {
+        jdbc.sql("update outbox_message set publish_attempts = :attempts where message_id = :messageId")
+                .param("attempts", attempts)
+                .param("messageId", messageId)
+                .update();
+    }
 }
