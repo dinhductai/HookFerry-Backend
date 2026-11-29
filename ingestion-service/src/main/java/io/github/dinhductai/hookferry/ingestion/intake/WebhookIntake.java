@@ -48,8 +48,10 @@ public class WebhookIntake {
 
     /**
      * Stores the event and its PENDING {@code event.accepted} outbox record in one transaction. It returns only after
-     * the commit succeeded, so the caller may answer 200; any failure, the commit's included, rolls back both rows
-     * and is thrown.
+     * the commit succeeded, so the caller may answer 200. A failure before the commit, or a commit that PostgreSQL
+     * refuses, rolls back both rows and is thrown. If the connection fails during the commit, the exception is thrown
+     * too, but the outcome is unknown: the transaction may have committed. That is why a 503 never claims that
+     * nothing was stored.
      *
      * @return the new event's HookFerry Event ID
      */

@@ -114,12 +114,12 @@ Tests replace Management with WireMock 3.13.2 (test scope only) and switch the s
 | --- | --- | --- |
 | `200` with `{"eventId": "…"}` | The event and its `PENDING` `event.accepted` outbox record have committed together | One `intake_event`, one `outbox_message` |
 | `404` `endpoint-not-found` | No ACTIVE endpoint has the token: unknown, rotated, disabled and deleted endpoints get the same answer | Nothing |
-| `405` `method-not-allowed`, `Allow: POST` | Any other method, `HEAD`, `OPTIONS` and `TRACE` included, whatever the token | Nothing |
+| `405` `method-not-allowed`, `Allow: POST` | Any other method, `HEAD`, `OPTIONS` (a CORS preflight too) and `TRACE` included, whatever the token. No CORS header is ever sent | Nothing |
 | `413` `payload-too-large` | The body is over `HOOKFERRY_INGESTION_MAX_BODY_BYTES`, by its Content-Length or while streaming | Nothing |
 | `503` `storage-unavailable` | PostgreSQL cannot be reached, or an insert or the commit fails | Nothing acknowledged; see below |
 | `400` `bad-request` | The client stopped sending the body | Nothing |
 
-Errors are Problem Details with the request's `correlationId`; their `instance` is `/hooks/***`, never the token.
+Errors are Problem Details with the request's `correlationId`. Their `instance` never comes from the request path: it is `/hooks/***` when the request reached the webhook route, and `/` otherwise. Tomcat and Spring MVC route encoded and non-canonical spellings such as `/h%6Foks/{token}` or `/hooks;x=y/{token}` to the webhook handler too (TD-26). Requests Tomcat refuses before any servlet runs, such as an encoded slash in the path, get Tomcat's own fixed HTML 400 page, which shows no path.
 
 - **What is stored:**
   - the body as raw bytes, whatever its content type, never parsed, with its size and SHA-256;
@@ -133,11 +133,11 @@ Errors are Problem Details with the request's `correlationId`; their `instance` 
 - **The source address** is the TCP peer. `X-Forwarded-For` and `Forwarded` are stored as headers but never trusted (TD-22).
 - **The body limit** applies while the body streams, also without a Content-Length. A Content-Length over the limit is refused before any byte is read. For a body far over the limit, Tomcat reads at most 2 MB more after answering, then closes the connection; a client still sending may see the connection reset instead of the 413 (TD-24). Each 413 is logged as `Webhook rejected: body too large` with the endpoint ID; a stored per-endpoint counter arrives with Ingestion's status API (TD-20).
 - **A 503 or a lost answer does not prove that nothing was stored.** If the connection to PostgreSQL fails during the commit, or the client disconnects after the commit, the event may be stored although the provider saw no 200. A provider that sends it again then creates a second event. Delivery is at-least-once; deduplication of GitHub deliveries arrives in M2 (FR-17).
-- **Logs** never contain the token, the query string, a header value or the body: an accepted webhook logs its event ID, endpoint ID and body size. Two framework loggers that would quote a refused request's path, Spring MVC's `PageNotFound` and Tomcat's `Http11Processor`, are raised to `error` and `warn` in Ingestion, so their other diagnostic lines are not logged either.
+- **Logs** never contain the token, the query string, a header value or the body: an accepted webhook logs its event ID, endpoint ID and body size. An unexpected failure is logged with its class as `errorType` and the classes and stack frames of its cause chain, without any exception message, which could quote any of these; its `error.type` reads `RedactedFailure`. Two framework loggers that would quote a refused request's path, Spring MVC's `PageNotFound` and Tomcat's `Http11Processor`, are raised to `error` and `warn` in Ingestion, so their other diagnostic lines are not logged either.
 
 | Variable or setting | Default | Meaning |
 | --- | --- | --- |
-| `HOOKFERRY_INGESTION_MAX_BODY_BYTES` | `1048576` (1 MiB) | The largest body accepted |
+| `HOOKFERRY_INGESTION_MAX_BODY_BYTES` | `1048576` (1 MiB) | The largest body accepted. Each request being read holds its body in memory, so raise it with care (TD-25) |
 | `spring.datasource.hikari.connection-timeout` | `2000` ms | How long a request waits for a free database connection, so a webhook gets 503 quickly while PostgreSQL is down. It bounds connection acquisition only, not the whole request (TD-23). After PostgreSQL returns, the pool reconnects with a backoff of up to the same 2 s, so the first requests may still get 503 |
 
 Send a webhook to the development endpoint, in Git Bash from the repository root, with `compose_psql` from the replica section above. As with the internal API, the token goes to curl on standard input, in a curl config line, never in an argument:
