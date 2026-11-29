@@ -75,6 +75,8 @@ No other property is set: `priority` is `0`, and `correlation_id`, `reply_to`, `
 
 Timestamps are ISO-8601 in UTC with the precision they were stored with, up to microseconds. Every field is present in every message; the nullable ones are `null`, never missing.
 
+**Size.** A message is at most about 11.2 MB: Ingestion accepts bodies of at most 8 MiB (11,184,812 bytes in base64) and request heads of at most 8 KB, under RabbitMQ's default `max_message_size` of 16 MiB.
+
 ## Guarantees and compatibility
 
 - **At least once.** A message can arrive more than once, always with the same `message_id` and the same content: the outbox publishes it again after a crash, a failed status update or a confirm timeout. Consumers deduplicate on `message_id` (S7).

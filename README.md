@@ -137,7 +137,7 @@ Errors are Problem Details with the request's `correlationId`. Their `instance` 
 
 | Variable or setting | Default | Meaning |
 | --- | --- | --- |
-| `HOOKFERRY_INGESTION_MAX_BODY_BYTES` | `1048576` (1 MiB) | The largest body accepted. Each request being read holds its body in memory, so raise it with care (TD-25) |
+| `HOOKFERRY_INGESTION_MAX_BODY_BYTES` | `1048576` (1 MiB) | The largest body accepted, at most `8388608` (8 MiB); a larger value stops the service at startup. Every accepted webhook must fit in one RabbitMQ message, which is limited to 16 MiB by default, after base64 (see the outbox relay). Each request being read holds its body in memory, so raise it with care (TD-25) |
 | `spring.datasource.hikari.connection-timeout` | `2000` ms | How long a request waits for a free database connection, so a webhook gets 503 quickly while PostgreSQL is down. It bounds connection acquisition only, not the whole request (TD-23). After PostgreSQL returns, the pool reconnects with a backoff of up to the same 2 s, so the first requests may still get 503 |
 
 Send a webhook to the development endpoint, in Git Bash from the repository root, with `compose_psql` from the replica section above. As with the internal API, the token goes to curl on standard input, in a curl config line, never in an argument:
@@ -164,7 +164,7 @@ The relay publishes every `PENDING` outbox record as an [`event.accepted` v1 mes
 
   No database transaction, connection or row lock is held while it waits, and only one event's body is in memory at a time.
 - **Ingestion declares only `hookferry.events`**, each time a connection to RabbitMQ opens. Delivery declares its queue `delivery.events` (S7). Until then every message comes back as a return, and records stay `PENDING`.
-- **Retries.** The next attempt comes 1 s after the first, then 2 s, 4 s and so on, doubling up to 60 s, and repeats every 60 s for as long as it takes; nothing gives up on a record.
+- **Retries.** The next attempt comes 1 s after the first fails, then 2 s, 4 s and so on, doubling up to 60 s, and repeats every 60 s for as long as it takes; nothing gives up on a record. The delay counts from the end of the failed attempt, so a publish that waited 5 s for its confirm still waits its full backoff. If an attempt never reports back (the service stops, or the database fails), the delay counts from its start, set before anything was published.
 - **At least once.** If the service stops, or the `DISPATCHED` update fails, after RabbitMQ has confirmed a message, the record stays `PENDING` and the same message, with the same `message_id`, is published again after its backoff. A confirm timeout can do the same, because RabbitMQ may still have the message. Delivery ignores a message ID it has already processed (S7).
 
 | `last_error` | Meaning | The run |
@@ -178,6 +178,8 @@ The relay publishes every `PENDING` outbox record as an [`event.accepted` v1 mes
 
 A run that stops leaves the remaining records due for the next run without counting an attempt, so a broker that is down is waited on once per run, not once per record.
 
+- **Message size.** RabbitMQ refuses a message over its `max_message_size`, 16 MiB by default in the pinned 4.4.1 image, by closing the channel; the record then fails with `NACKED`. Base64 makes the largest accepted body, 8 MiB, 11,184,812 bytes; the request line and headers, at most 8 KB (`server.max-http-request-header-size`), at most double in JSON; the rest of the envelope is under 1 KiB. Every webhook Ingestion accepts therefore fits, with about 5 MiB to spare, as a test against the real broker shows.
+- **A record too large for the broker** can exist only if it was accepted before this limit, under a larger body limit. It stays `PENDING` with `last_error = NACKED` and is tried again every 60 s, logging one warning each time. It is never discarded and never marked `DISPATCHED`, and the records behind it are still published. Find such records with `select o.message_id, e.body_size from outbox_message o join intake_event e using (event_id) where o.status = 'PENDING' and e.body_size > 8388608`. Releasing them needs an operator decision; the tools for it arrive with M2's recovery work (TD-32).
 - **While RabbitMQ is down**, webhooks still get 200, and the health endpoint stays `UP`: Ingestion's health has no RabbitMQ check, because the broker does not stop it from accepting (TD-31). Each run tries one record, and that attempt logs Spring's `Attempting to connect` and one warning (TD-28). Once RabbitMQ is back, every waiting record is published at its next attempt, at most 60 s later.
 - **Required settings:** `RABBITMQ_DEFAULT_USER`, `RABBITMQ_DEFAULT_PASS` and `RABBITMQ_DEFAULT_VHOST` from `deploy/.env`, the values Compose gives RabbitMQ. Without one of them the service does not start, with a message that names the variable and never its value. A broker that is configured but down does not stop it: nothing connects at startup.
 - **Logs:** `Outbox record dispatched` (info) and `Outbox publish failed; the record stays pending` (warning) carry `messageId`, `eventId`, `attempt` and, for a failure, `reason` and `nextAttemptAt`, with the record's `correlationId`. They never carry the body, a header, the query string or an exception message. Spring logs the AMQP user and virtual host when it connects, never the password.
