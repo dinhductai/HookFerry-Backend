@@ -21,6 +21,7 @@ import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
+import org.springframework.test.annotation.DirtiesContext;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.testcontainers.junit.jupiter.Container;
@@ -35,6 +36,9 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
 @Testcontainers
 @ExtendWith(OutputCaptureExtension.class)
+// These tests break the pool's connections on purpose: close the context afterwards, so its pool does not log about
+// them while later test classes run.
+@DirtiesContext
 class WebhookStorageFailureIntegrationTest {
 
     @Container
@@ -120,7 +124,13 @@ class WebhookStorageFailureIntegrationTest {
         Duration answeredAfter = Duration.between(start, Instant.now());
         admin().sql("alter database " + POSTGRES.getDatabaseName() + " with allow_connections true")
                 .update();
+        // The pool reconnects with a backoff of up to its 2 s timeout, so the first requests after recovery may still
+        // get 503. Each attempt is a real request, and each 503 one waits for the pool, so the loop needs no sleep.
+        Instant recoveryDeadline = Instant.now().plusSeconds(20);
         HttpResponse<String> afterRecovery = post();
+        while (afterRecovery.statusCode() == 503 && Instant.now().isBefore(recoveryDeadline)) {
+            afterRecovery = post();
+        }
 
         assertStorageUnavailable(whileDown, output);
         assertThat(answeredAfter)

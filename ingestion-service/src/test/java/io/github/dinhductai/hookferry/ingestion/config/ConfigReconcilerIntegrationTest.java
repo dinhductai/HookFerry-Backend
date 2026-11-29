@@ -522,12 +522,18 @@ class ConfigReconcilerIntegrationTest {
     @Test
     void noRequestToTheServiceCallsManagement() throws Exception {
         answer(list(endpoint(A, 1, "ACTIVE", HASH_A)));
+        reconciler.reconcile();
+        MANAGEMENT.resetRequests();
 
-        int health = statusOf("/actuator/health");
-        int unknown = statusOf("/hooks/test-only-unknown-token");
+        int health = statusOf("GET", "/actuator/health");
+        int accepted = statusOf("POST", "/hooks/test-only-token-a");
+        int unknown = statusOf("POST", "/hooks/test-only-unknown-token");
+        int wrongMethod = statusOf("GET", "/hooks/test-only-token-a");
 
         assertThat(health).isEqualTo(200);
+        assertThat(accepted).as("the webhook path, with the replica's endpoint").isEqualTo(200);
         assertThat(unknown).isEqualTo(404);
+        assertThat(wrongMethod).isEqualTo(405);
         MANAGEMENT.verify(0, anyRequestedFor(anyUrl()));
     }
 
@@ -551,10 +557,11 @@ class ConfigReconcilerIntegrationTest {
                 .update();
     }
 
-    private int statusOf(String path) throws Exception {
+    private int statusOf(String method, String path) throws Exception {
         try (HttpClient client = HttpClient.newHttpClient()) {
             return client.send(
                             HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + path))
+                                    .method(method, HttpRequest.BodyPublishers.noBody())
                                     .build(),
                             HttpResponse.BodyHandlers.discarding())
                     .statusCode();
