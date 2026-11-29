@@ -57,6 +57,9 @@ server:
   # The source address stored with an event is the TCP peer. X-Forwarded-For and Forwarded are stored as headers but
   # never trusted; which proxy to trust is decided with the edge (S13).
   forward-headers-strategy: none
+  # Spring Boot's default, stated because the event.accepted message carries the request line and headers: with the
+  # body limit of at most 8 MiB, every accepted webhook fits in one RabbitMQ message (IntakeProperties).
+  max-http-request-header-size: 8KB
 
 management:
   endpoints:
