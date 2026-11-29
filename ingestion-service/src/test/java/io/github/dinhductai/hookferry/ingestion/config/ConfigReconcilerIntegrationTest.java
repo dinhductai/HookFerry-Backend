@@ -1,0 +1,494 @@
+package io.github.dinhductai.hookferry.ingestion.config;
+
+import static com.github.tomakehurst.wiremock.client.WireMock.aResponse;
+import static com.github.tomakehurst.wiremock.client.WireMock.anyRequestedFor;
+import static com.github.tomakehurst.wiremock.client.WireMock.anyUrl;
+import static com.github.tomakehurst.wiremock.client.WireMock.equalTo;
+import static com.github.tomakehurst.wiremock.client.WireMock.get;
+import static com.github.tomakehurst.wiremock.client.WireMock.getRequestedFor;
+import static com.github.tomakehurst.wiremock.client.WireMock.matching;
+import static com.github.tomakehurst.wiremock.client.WireMock.okJson;
+import static com.github.tomakehurst.wiremock.client.WireMock.urlEqualTo;
+import static com.github.tomakehurst.wiremock.core.WireMockConfiguration.wireMockConfig;
+import static io.github.dinhductai.hookferry.ingestion.config.IngestionAnswers.INTERNAL_TOKEN;
+import static io.github.dinhductai.hookferry.ingestion.config.IngestionAnswers.PATH;
+import static io.github.dinhductai.hookferry.ingestion.config.IngestionAnswers.endpoint;
+import static io.github.dinhductai.hookferry.ingestion.config.IngestionAnswers.list;
+import static io.github.dinhductai.hookferry.ingestion.config.IngestionAnswers.sha256Hex;
+import static org.assertj.core.api.Assertions.assertThat;
+
+import com.github.tomakehurst.wiremock.http.Fault;
+import com.github.tomakehurst.wiremock.junit5.WireMockExtension;
+import com.github.tomakehurst.wiremock.verification.LoggedRequest;
+import io.github.dinhductai.hookferry.ingestion.TestDatabase;
+import io.github.dinhductai.hookferry.ingestion.config.ConfigReconciler.Outcome;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.time.Instant;
+import java.time.OffsetDateTime;
+import java.util.HexFormat;
+import java.util.List;
+import java.util.UUID;
+import java.util.regex.Pattern;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.api.extension.RegisterExtension;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.context.TestConfiguration;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
+import org.springframework.boot.test.web.server.LocalServerPort;
+import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Primary;
+import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
+import org.testcontainers.junit.jupiter.Container;
+import org.testcontainers.junit.jupiter.Testcontainers;
+import org.testcontainers.postgresql.PostgreSQLContainer;
+
+/**
+ * One reconciliation at a time, against a real PostgreSQL and a WireMock that stands in for Management. The schedule is
+ * off (src/test/resources/config/application.yaml), so each test runs its reconciliations itself.
+ */
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
+@Testcontainers
+@ExtendWith(OutputCaptureExtension.class)
+class ConfigReconcilerIntegrationTest {
+
+    @Container
+    static final PostgreSQLContainer POSTGRES = TestDatabase.newContainer();
+
+    @RegisterExtension
+    static final WireMockExtension MANAGEMENT = WireMockExtension.newInstance()
+            .options(wireMockConfig().bindAddress("127.0.0.1").dynamicPort())
+            .build();
+
+    /** Shorter than the default 5 s, so the timeout test is quick; the smoke test checks the defaults. */
+    private static final int READ_TIMEOUT_MILLIS = 1000;
+
+    @DynamicPropertySource
+    static void dataSourceAndManagement(DynamicPropertyRegistry registry) {
+        TestDatabase.registerDataSource(POSTGRES, registry);
+        registry.add("hookferry.management.url", MANAGEMENT::baseUrl);
+        registry.add("hookferry.management.read-timeout", () -> READ_TIMEOUT_MILLIS + "ms");
+    }
+
+    @TestConfiguration
+    static class FixedClock {
+        @Bean
+        @Primary
+        MutableClock testClock() {
+            return new MutableClock(T1);
+        }
+    }
+
+    private static final Instant T1 = Instant.parse("2026-11-29T10:00:00Z");
+    private static final Instant T2 = Instant.parse("2026-11-29T10:01:00Z");
+    private static final Instant T3 = Instant.parse("2026-11-29T10:02:00Z");
+
+    private static final UUID A = UUID.fromString("1a000000-0000-4000-8000-000000000001");
+    private static final UUID B = UUID.fromString("1b000000-0000-4000-8000-000000000002");
+    private static final UUID C = UUID.fromString("1c000000-0000-4000-8000-000000000003");
+    private static final String HASH_A = sha256Hex("test-only-token-a");
+    private static final String HASH_A2 = sha256Hex("test-only-token-a-rotated");
+    private static final String HASH_B = sha256Hex("test-only-token-b");
+    private static final String HASH_C = sha256Hex("test-only-token-c");
+
+    private static final String FAILED = "Configuration reconciliation failed";
+    private static final Pattern UUID_PATTERN =
+            Pattern.compile("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}");
+
+    private final JdbcClient jdbc = TestDatabase.jdbcClient(POSTGRES);
+
+    @Autowired
+    private ConfigReconciler reconciler;
+
+    @Autowired
+    private MutableClock clock;
+
+    @LocalServerPort
+    private int port;
+
+    @BeforeEach
+    void emptyReplicaAndNoStubs() {
+        jdbc.sql("drop trigger if exists reject_test_endpoint on endpoint_replica")
+                .update();
+        jdbc.sql("drop function if exists reject_test_endpoint()").update();
+        jdbc.sql("truncate endpoint_replica").update();
+        MANAGEMENT.resetAll();
+        clock.set(T1);
+    }
+
+    @Test
+    void firstReconciliationStoresEveryEndpointIncludingDisabledAndDeletedOnes(CapturedOutput output) {
+        answer(list(
+                endpoint(A, 3, "ACTIVE", HASH_A),
+                endpoint(B, 1, "DISABLED", HASH_B),
+                endpoint(C, 7, "DELETED", HASH_C)));
+
+        Outcome outcome = reconciler.reconcile();
+
+        assertThat(outcome).isEqualTo(Outcome.SUCCEEDED);
+        assertThat(replica())
+                .containsExactly(
+                        new Row(A, HASH_A, "GENERIC", "ACTIVE", 3, T1),
+                        new Row(B, HASH_B, "GENERIC", "DISABLED", 1, T1),
+                        new Row(C, HASH_C, "GENERIC", "DELETED", 7, T1));
+        assertThat(jdbc.sql("select octet_length(ingest_token_sha256) from endpoint_replica")
+                        .query(Integer.class)
+                        .list())
+                .containsOnly(32);
+        assertThat(output).contains("Configuration replica reconciled").doesNotContain(FAILED, HASH_A, INTERNAL_TOKEN);
+    }
+
+    @Test
+    void appliesAStrictlyNewerVersionAndRecordsWhenItWasApplied() {
+        answer(list(endpoint(A, 1, "ACTIVE", HASH_A)));
+        reconciler.reconcile();
+        clock.set(T2);
+        reconciler.reconcile();
+        Row unchanged = replica().getFirst();
+        answer(list(endpoint(A, 2, "DISABLED", HASH_A2)));
+        clock.set(T3);
+
+        reconciler.reconcile();
+
+        assertThat(unchanged)
+                .as("synced_at is when a version was applied, not when Management was last asked")
+                .isEqualTo(new Row(A, HASH_A, "GENERIC", "ACTIVE", 1, T1));
+        assertThat(replica()).containsExactly(new Row(A, HASH_A2, "GENERIC", "DISABLED", 2, T3));
+    }
+
+    @ParameterizedTest
+    @ValueSource(longs = {1, 2})
+    void neverOverwritesWithAnEqualOrOlderVersion(long incomingVersion) {
+        answer(list(endpoint(A, 2, "ACTIVE", HASH_A)));
+        reconciler.reconcile();
+        answer(list(endpoint(A, incomingVersion, "DELETED", HASH_A2)));
+        clock.set(T2);
+
+        Outcome outcome = reconciler.reconcile();
+
+        assertThat(outcome).isEqualTo(Outcome.SUCCEEDED);
+        assertThat(replica()).containsExactly(new Row(A, HASH_A, "GENERIC", "ACTIVE", 2, T1));
+    }
+
+    @Test
+    void keepsEndpointsTheAnswerNoLongerLists() {
+        answer(list(endpoint(A, 1, "ACTIVE", HASH_A), endpoint(B, 1, "ACTIVE", HASH_B)));
+        reconciler.reconcile();
+        answer(list(endpoint(B, 2, "DELETED", HASH_B)));
+        clock.set(T2);
+
+        reconciler.reconcile();
+
+        assertThat(replica())
+                .containsExactly(
+                        new Row(A, HASH_A, "GENERIC", "ACTIVE", 1, T1),
+                        new Row(B, HASH_B, "GENERIC", "DELETED", 2, T2));
+    }
+
+    @Test
+    void ignoresFieldsItDoesNotKnow() {
+        answer("""
+                {"endpoints":[{"endpointId":"%s","configVersion":1,"status":"ACTIVE","sourceType":"GENERIC",
+                "ingestTokenSha256":"%s","addedLater":{"x":1}}],"nextCursor":null}""".formatted(A, HASH_A));
+
+        Outcome outcome = reconciler.reconcile();
+
+        assertThat(outcome).isEqualTo(Outcome.SUCCEEDED);
+        assertThat(replica()).containsExactly(new Row(A, HASH_A, "GENERIC", "ACTIVE", 1, T1));
+    }
+
+    @ParameterizedTest
+    @ValueSource(
+            strings = {
+                "{\"endpointId\":\"" + "1b000000-0000-4000-8000-000000000002"
+                        + "\",\"configVersion\":1,\"status\":\"PAUSED\",\"sourceType\":\"GENERIC\","
+                        + "\"ingestTokenSha256\":\"" + "%s" + "\"}",
+                "{\"endpointId\":\"1b000000-0000-4000-8000-000000000002\",\"configVersion\":1,\"status\":\"ACTIVE\","
+                        + "\"sourceType\":\"GITHUB\",\"ingestTokenSha256\":\"%s\"}",
+                "{\"endpointId\":\"1b000000-0000-4000-8000-000000000002\",\"status\":\"ACTIVE\","
+                        + "\"sourceType\":\"GENERIC\",\"ingestTokenSha256\":\"%s\"}",
+                "{\"endpointId\":\"1b000000-0000-4000-8000-000000000002\",\"configVersion\":1,\"status\":\"ACTIVE\","
+                        + "\"sourceType\":\"GENERIC\",\"ingestTokenSha256\":\"%s00\"}"
+            })
+    void rejectsTheWholeAnswerWhenOneEndpointIsInvalid(String invalidEndpoint, CapturedOutput output) {
+        answer(list(endpoint(A, 1, "ACTIVE", HASH_A)));
+        reconciler.reconcile();
+        answer(list(endpoint(A, 2, "DISABLED", HASH_A2), invalidEndpoint.formatted(HASH_B)));
+
+        Outcome outcome = reconciler.reconcile();
+
+        assertThat(outcome).isEqualTo(Outcome.FAILED);
+        assertThat(replica()).containsExactly(new Row(A, HASH_A, "GENERIC", "ACTIVE", 1, T1));
+        assertThat(warnings(output)).isOne();
+        assertThat(output)
+                .contains("\"reason\":\"INVALID_RESPONSE\"", "\"detail\":\"endpoints[1].")
+                .doesNotContain(HASH_A2, HASH_B, INTERNAL_TOKEN);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"not json", "[]", "{}", "{\"endpoints\":null}", "{\"endpoints\":[null]}"})
+    void rejectsAnAnswerThatIsNotAnEndpointList(String body, CapturedOutput output) {
+        MANAGEMENT.stubFor(get(urlEqualTo(PATH))
+                .willReturn(aResponse()
+                        .withStatus(200)
+                        .withHeader("Content-Type", "application/json")
+                        .withBody(body)));
+
+        Outcome outcome = reconciler.reconcile();
+
+        assertThat(outcome).isEqualTo(Outcome.FAILED);
+        assertThat(replica()).isEmpty();
+        assertThat(warnings(output)).isOne();
+        assertThat(output).contains("\"reason\":\"INVALID_RESPONSE\"");
+    }
+
+    @Test
+    void leavesTheReplicaUnchangedWhenManagementRefusesTheToken(CapturedOutput output) {
+        answer(list(endpoint(A, 1, "ACTIVE", HASH_A)));
+        reconciler.reconcile();
+        MANAGEMENT.stubFor(get(urlEqualTo(PATH))
+                .willReturn(aResponse()
+                        .withStatus(401)
+                        .withHeader("Content-Type", "application/problem+json")
+                        .withBody("{\"title\":\"Unauthorized\",\"detail\":\"response-body-marker\"}")));
+
+        Outcome outcome = reconciler.reconcile();
+
+        assertThat(outcome).isEqualTo(Outcome.FAILED);
+        assertThat(replica()).containsExactly(new Row(A, HASH_A, "GENERIC", "ACTIVE", 1, T1));
+        assertThat(warnings(output)).isOne();
+        assertThat(output)
+                .contains("\"reason\":\"UNAUTHORIZED\"", "\"httpStatus\":401", "keeping the last applied configuration")
+                .doesNotContain("response-body-marker", INTERNAL_TOKEN, MANAGEMENT.baseUrl(), HASH_A);
+    }
+
+    @Test
+    void leavesTheReplicaUnchangedOnAnErrorStatus(CapturedOutput output) {
+        answer(list(endpoint(A, 1, "ACTIVE", HASH_A)));
+        reconciler.reconcile();
+        MANAGEMENT.stubFor(
+                get(urlEqualTo(PATH)).willReturn(aResponse().withStatus(500).withBody("response-body-marker")));
+
+        Outcome outcome = reconciler.reconcile();
+
+        assertThat(outcome).isEqualTo(Outcome.FAILED);
+        assertThat(replica()).containsExactly(new Row(A, HASH_A, "GENERIC", "ACTIVE", 1, T1));
+        assertThat(warnings(output)).isOne();
+        assertThat(output)
+                .contains("\"reason\":\"ERROR_STATUS\"", "\"httpStatus\":500")
+                .doesNotContain("response-body-marker");
+    }
+
+    @Test
+    void leavesTheReplicaUnchangedWhenManagementTimesOut(CapturedOutput output) {
+        answer(list(endpoint(A, 1, "ACTIVE", HASH_A)));
+        reconciler.reconcile();
+        MANAGEMENT.stubFor(get(urlEqualTo(PATH))
+                .willReturn(okJson(list(endpoint(A, 2, "DELETED", HASH_A2))).withFixedDelay(3 * READ_TIMEOUT_MILLIS)));
+
+        Outcome outcome = reconciler.reconcile();
+
+        assertThat(outcome).isEqualTo(Outcome.FAILED);
+        assertThat(replica()).containsExactly(new Row(A, HASH_A, "GENERIC", "ACTIVE", 1, T1));
+        assertThat(warnings(output)).isOne();
+        assertThat(output).contains("\"reason\":\"TIMEOUT\"");
+    }
+
+    @Test
+    void leavesTheReplicaUnchangedWhenTheConnectionBreaks(CapturedOutput output) {
+        answer(list(endpoint(A, 1, "ACTIVE", HASH_A)));
+        reconciler.reconcile();
+        MANAGEMENT.stubFor(get(urlEqualTo(PATH)).willReturn(aResponse().withFault(Fault.CONNECTION_RESET_BY_PEER)));
+
+        Outcome outcome = reconciler.reconcile();
+
+        assertThat(outcome).isEqualTo(Outcome.FAILED);
+        assertThat(replica()).containsExactly(new Row(A, HASH_A, "GENERIC", "ACTIVE", 1, T1));
+        assertThat(warnings(output)).isOne();
+        assertThat(output).contains("\"reason\":\"IO_ERROR\"");
+    }
+
+    @Test
+    void rollsBackEveryRowWhenOneWriteFailsAndAppliesThemOnceItWorksAgain(CapturedOutput output) {
+        answer(list(endpoint(A, 1, "ACTIVE", HASH_A)));
+        reconciler.reconcile();
+        rejectWritesOf(C);
+        answer(list(
+                endpoint(A, 2, "DISABLED", HASH_A2),
+                endpoint(B, 1, "ACTIVE", HASH_B),
+                endpoint(C, 1, "ACTIVE", HASH_C)));
+        clock.set(T2);
+
+        Outcome failed = reconciler.reconcile();
+        List<Row> afterFailure = replica();
+        jdbc.sql("drop trigger reject_test_endpoint on endpoint_replica").update();
+        clock.set(T3);
+        Outcome recovered = reconciler.reconcile();
+
+        assertThat(failed).isEqualTo(Outcome.FAILED);
+        assertThat(afterFailure)
+                .as("the update of A and the insert of B, written before C failed, are rolled back")
+                .containsExactly(new Row(A, HASH_A, "GENERIC", "ACTIVE", 1, T1));
+        assertThat(output).contains("\"reason\":\"DATABASE\"").doesNotContain("test-only write failure");
+        assertThat(recovered).isEqualTo(Outcome.SUCCEEDED);
+        assertThat(replica())
+                .containsExactly(
+                        new Row(A, HASH_A2, "GENERIC", "DISABLED", 2, T3),
+                        new Row(B, HASH_B, "GENERIC", "ACTIVE", 1, T3),
+                        new Row(C, HASH_C, "GENERIC", "ACTIVE", 1, T3));
+    }
+
+    @Test
+    void refusesAHashAnotherEndpointHoldsBeforeTheDatabaseCanLogIt(CapturedOutput output) {
+        answer(list(endpoint(A, 1, "ACTIVE", HASH_A)));
+        reconciler.reconcile();
+        answer(list(endpoint(A, 2, "ACTIVE", HASH_A2), endpoint(B, 1, "ACTIVE", HASH_A)));
+
+        Outcome outcome = reconciler.reconcile();
+
+        assertThat(outcome).isEqualTo(Outcome.FAILED);
+        assertThat(replica()).containsExactly(new Row(A, HASH_A, "GENERIC", "ACTIVE", 1, T1));
+        assertThat(output).contains("\"reason\":\"REPLICA_CONFLICT\"").doesNotContain(HASH_A, HASH_A2);
+        assertThat(POSTGRES.getLogs()).doesNotContain(HASH_A).doesNotContain("duplicate key");
+    }
+
+    @Test
+    void recoversOnceManagementAnswersAgain(CapturedOutput output) {
+        MANAGEMENT.stubFor(get(urlEqualTo(PATH)).willReturn(aResponse().withStatus(503)));
+        Outcome failed = reconciler.reconcile();
+        answer(list(endpoint(A, 1, "ACTIVE", HASH_A)));
+
+        Outcome recovered = reconciler.reconcile();
+
+        assertThat(failed).isEqualTo(Outcome.FAILED);
+        assertThat(recovered).isEqualTo(Outcome.SUCCEEDED);
+        assertThat(replica()).containsExactly(new Row(A, HASH_A, "GENERIC", "ACTIVE", 1, T1));
+        assertThat(output.getOut().indexOf("Configuration replica reconciled"))
+                .isGreaterThan(output.getOut().indexOf(FAILED));
+    }
+
+    @Test
+    void saysWhetherAnyConfigurationHasBeenAppliedWhenManagementIsDown(CapturedOutput output) {
+        MANAGEMENT.stubFor(get(urlEqualTo(PATH)).willReturn(aResponse().withStatus(503)));
+        reconciler.reconcile();
+        String whileEmpty = output.getOut();
+        answer(list(endpoint(A, 1, "ACTIVE", HASH_A)));
+        reconciler.reconcile();
+        MANAGEMENT.stubFor(get(urlEqualTo(PATH)).willReturn(aResponse().withStatus(503)));
+
+        reconciler.reconcile();
+
+        String afterApplying = output.getOut().substring(whileEmpty.length());
+        assertThat(whileEmpty)
+                .contains("no configuration has been applied yet", "\"replicaState\":\"EMPTY\"")
+                .doesNotContain("keeping the last applied configuration");
+        assertThat(afterApplying)
+                .contains(
+                        "keeping the last applied configuration",
+                        "\"replicaState\":\"LAST_APPLIED\"",
+                        "\"replicaEndpoints\":1",
+                        "\"lastAppliedAt\":\"2026-11-29T10:00Z\"")
+                .doesNotContain("no configuration has been applied yet");
+    }
+
+    @Test
+    void sendsTheTokenOnlyInTheAuthorizationHeaderWithACorrelationIdItAlsoLogs(CapturedOutput output) {
+        answer(list(endpoint(A, 1, "ACTIVE", HASH_A)));
+
+        reconciler.reconcile();
+        reconciler.reconcile();
+
+        List<LoggedRequest> requests = MANAGEMENT.findAll(getRequestedFor(urlEqualTo(PATH)));
+        assertThat(requests).hasSize(2);
+        MANAGEMENT.verify(
+                2,
+                getRequestedFor(urlEqualTo(PATH))
+                        .withHeader("Authorization", equalTo("Bearer " + INTERNAL_TOKEN))
+                        .withHeader("Accept", equalTo("application/json"))
+                        .withHeader("X-Correlation-ID", matching(UUID_PATTERN.pattern())));
+        String first = requests.get(0).getHeader("X-Correlation-ID");
+        String second = requests.get(1).getHeader("X-Correlation-ID");
+        assertThat(first).isNotEqualTo(second);
+        assertThat(requests.getFirst().getUrl()).isEqualTo(PATH);
+        assertThat(output).contains("\"correlationId\":\"" + first + "\"").doesNotContain(INTERNAL_TOKEN);
+    }
+
+    @Test
+    void noRequestToTheServiceCallsManagement() throws Exception {
+        answer(list(endpoint(A, 1, "ACTIVE", HASH_A)));
+
+        int health = statusOf("/actuator/health");
+        int unknown = statusOf("/hooks/test-only-unknown-token");
+
+        assertThat(health).isEqualTo(200);
+        assertThat(unknown).isEqualTo(404);
+        MANAGEMENT.verify(0, anyRequestedFor(anyUrl()));
+    }
+
+    private void answer(String json) {
+        MANAGEMENT.stubFor(get(urlEqualTo(PATH)).willReturn(okJson(json)));
+    }
+
+    /** A test-only trigger: any write of this endpoint fails, as a persistence failure partway through would. */
+    private void rejectWritesOf(UUID endpointId) {
+        jdbc.sql("""
+                        create function reject_test_endpoint() returns trigger language plpgsql as $$
+                        begin
+                            if new.endpoint_id = '%s' then
+                                raise exception 'test-only write failure';
+                            end if;
+                            return new;
+                        end
+                        $$""".formatted(endpointId)).update();
+        jdbc.sql("create trigger reject_test_endpoint before insert or update on endpoint_replica"
+                        + " for each row execute function reject_test_endpoint()")
+                .update();
+    }
+
+    private int statusOf(String path) throws Exception {
+        try (HttpClient client = HttpClient.newHttpClient()) {
+            return client.send(
+                            HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + path))
+                                    .build(),
+                            HttpResponse.BodyHandlers.discarding())
+                    .statusCode();
+        }
+    }
+
+    private static long warnings(CapturedOutput output) {
+        return output.getOut().lines().filter(line -> line.contains(FAILED)).count();
+    }
+
+    private List<Row> replica() {
+        return jdbc.sql("""
+                        select endpoint_id, ingest_token_sha256, source_type, status, config_version, synced_at
+                        from endpoint_replica order by endpoint_id
+                        """)
+                .query((row, rowNumber) -> new Row(
+                        row.getObject("endpoint_id", UUID.class),
+                        HexFormat.of().formatHex(row.getBytes("ingest_token_sha256")),
+                        row.getString("source_type"),
+                        row.getString("status"),
+                        row.getLong("config_version"),
+                        row.getObject("synced_at", OffsetDateTime.class).toInstant()))
+                .list();
+    }
+
+    private record Row(
+            UUID endpointId,
+            String ingestTokenSha256,
+            String sourceType,
+            String status,
+            long configVersion,
+            Instant syncedAt) {}
+}

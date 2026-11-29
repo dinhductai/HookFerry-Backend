@@ -1,0 +1,89 @@
+package io.github.dinhductai.hookferry.ingestion;
+
+import static org.assertj.core.api.Assertions.as;
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+import java.util.stream.Stream;
+import org.assertj.core.api.InstanceOfAssertFactories;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
+import org.springframework.boot.builder.SpringApplicationBuilder;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
+import org.springframework.context.ConfigurableApplicationContext;
+import org.springframework.core.NestedExceptionUtils;
+import org.testcontainers.junit.jupiter.Container;
+import org.testcontainers.junit.jupiter.Testcontainers;
+import org.testcontainers.postgresql.PostgreSQLContainer;
+
+/** What stops the service at startup, and that the message names the setting without printing a secret. */
+@Testcontainers
+@ExtendWith(OutputCaptureExtension.class)
+class StartupChecksIntegrationTest {
+
+    @Container
+    static final PostgreSQLContainer POSTGRES = TestDatabase.newContainer();
+
+    @Test
+    void stopsBeforeConnectingWhenTheDatabasePasswordIsMissing(CapturedOutput output) {
+        String[] withoutPassword = {
+            "--spring.datasource.url=" + POSTGRES.getJdbcUrl(),
+            "--spring.datasource.username=" + POSTGRES.getUsername(),
+            "--server.port=0"
+        };
+
+        assertThatThrownBy(() -> startAndStopWith(withoutPassword))
+                .extracting(NestedExceptionUtils::getMostSpecificCause)
+                .extracting(Throwable::getMessage)
+                .isEqualTo("Required secrets are missing: INGESTION_DB_PASSWORD."
+                        + " Set them in deploy/.env (see README.md) or as environment variables.");
+
+        assertThat(output).as("no connection attempt").doesNotContain("HikariPool");
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+        "'', Required secrets are missing: HOOKFERRY_INTERNAL_TOKEN.",
+        "test-only-short-secret, HOOKFERRY_INTERNAL_TOKEN must be at least 43 characters"
+    })
+    void stopsWithoutAValidInternalTokenAndWithoutPrintingIt(
+            String internalToken, String message, CapturedOutput output) {
+        assertThatThrownBy(() -> startAndStop("--hookferry.internal-api.token=" + internalToken))
+                .extracting(NestedExceptionUtils::getMostSpecificCause)
+                .extracting(Throwable::getMessage, as(InstanceOfAssertFactories.STRING))
+                .startsWith(message);
+
+        assertThat(output).doesNotContain("test-only-short-secret");
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+        "hookferry.management.url, ftp://127.0.0.1:8091, hookferry.management.url (HOOKFERRY_MANAGEMENT_URL) must be",
+        "hookferry.management.read-timeout, 0s, hookferry.management.read-timeout must be a positive duration",
+        "hookferry.management.connect-timeout, -1s, hookferry.management.connect-timeout must be a positive duration",
+        "hookferry.config-replica.reconcile-interval, 0s, hookferry.config-replica.reconcile-interval"
+    })
+    void stopsOnAnInvalidClientOrScheduleSetting(String property, String value, String message) {
+        assertThatThrownBy(() -> startAndStop("--" + property + "=" + value))
+                .extracting(NestedExceptionUtils::getMostSpecificCause)
+                .extracting(Throwable::getMessage, as(InstanceOfAssertFactories.STRING))
+                .startsWith(message);
+    }
+
+    private static void startAndStop(String... settings) {
+        startAndStopWith(
+                Stream.of(TestDatabase.dataSourceArguments(POSTGRES), new String[] {"--server.port=0"}, settings)
+                        .flatMap(Stream::of)
+                        .toArray(String[]::new));
+    }
+
+    private static void startAndStopWith(String... arguments) {
+        try (ConfigurableApplicationContext ignored =
+                new SpringApplicationBuilder(IngestionServiceApplication.class).run(arguments)) {
+            // Started; closing it ends the test's run.
+        }
+    }
+}

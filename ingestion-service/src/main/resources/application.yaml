@@ -1,6 +1,17 @@
 spring:
   application:
     name: ingestion-service
+  datasource:
+    # The Compose PostgreSQL, for runs on this machine; containers set SPRING_DATASOURCE_URL (S13).
+    url: jdbc:postgresql://localhost:5433/hookferry_ingestion
+    username: ingestion_svc
+    # Required: the service does not start without it (RequiredSecrets).
+    password: ${INGESTION_DB_PASSWORD:}
+    hikari:
+      data-source-properties:
+        # Keeps PostgreSQL's error detail, which can quote column values such as a token hash in a unique-key
+        # violation, out of exception messages and logs.
+        logServerErrorDetail: false
 
 server:
   # No authentication until M1-4, so listen on loopback only.
@@ -19,3 +30,31 @@ logging:
     format:
       # JSON log lines in Elastic Common Schema; MDC values such as correlationId become fields.
       console: ecs
+
+hookferry:
+  internal-api:
+    # Required: sent to Management as a Bearer token, and the service does not start without it.
+    # At least 43 characters, from at least 32 random bytes; the same value Management checks.
+    token: ${HOOKFERRY_INTERNAL_TOKEN:}
+  management:
+    # Management's internal configuration API; http://management-service:8080 in Compose (S13).
+    url: ${HOOKFERRY_MANAGEMENT_URL:http://localhost:8091}
+    connect-timeout: 2s
+    read-timeout: 5s
+  config-replica:
+    # Time from the end of one reconciliation to the start of the next. The first one starts with the service.
+    reconcile-interval: ${HOOKFERRY_CONFIG_RECONCILE_INTERVAL:60s}
+    # Tests switch the schedule off and run each reconciliation themselves.
+    scheduled: true
+
+---
+# Runs on this machine also read the git-ignored deploy/.env, so local secrets live in one file. The two paths cover
+# both working directories: the repository root, and this module's folder (./mvnw spring-boot:run, most IDEs).
+# Environment variables still win over its values. Tests never read it: their classpath activates the test profile.
+spring:
+  config:
+    activate:
+      on-profile: "!test"
+    import:
+      - optional:file:./deploy/.env[.properties]
+      - optional:file:../deploy/.env[.properties]
