@@ -3,7 +3,9 @@ package io.github.dinhductai.hookferry.ingestion.correlation;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import jakarta.servlet.DispatcherType;
 import jakarta.servlet.FilterChain;
+import jakarta.servlet.RequestDispatcher;
 import jakarta.servlet.ServletException;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicReference;
@@ -77,6 +79,20 @@ class CorrelationIdFilterTest {
     }
 
     @Test
+    void keepsTheSameIdDuringTheErrorDispatch() throws Exception {
+        filter.doFilter(request, response, (req, res) -> {});
+        String requestId = response.getHeader(CorrelationIdFilter.HEADER);
+        simulateErrorDispatch();
+        AtomicReference<String> seenByErrorPage = new AtomicReference<>();
+
+        filter.doFilter(request, response, (req, res) -> seenByErrorPage.set(MDC.get(CorrelationIdFilter.MDC_KEY)));
+
+        assertThat(seenByErrorPage).hasValue(requestId);
+        assertThat(response.getHeader(CorrelationIdFilter.HEADER)).isEqualTo(requestId);
+        assertThat(MDC.get(CorrelationIdFilter.MDC_KEY)).isNull();
+    }
+
+    @Test
     void clearsLoggingContextWhenRequestFails() {
         FilterChain failingChain = (req, res) -> {
             throw new ServletException("handler failed");
@@ -86,6 +102,13 @@ class CorrelationIdFilterTest {
                 .isInstanceOf(ServletException.class);
 
         assertThat(MDC.get(CorrelationIdFilter.MDC_KEY)).isNull();
+    }
+
+    /** What the servlet container does after an error: it forwards the same request to the error page. */
+    private void simulateErrorDispatch() {
+        request.setDispatcherType(DispatcherType.ERROR);
+        request.setAttribute(RequestDispatcher.ERROR_REQUEST_URI, request.getRequestURI());
+        request.setAttribute(RequestDispatcher.ERROR_STATUS_CODE, 404);
     }
 
     private static void assertUuid(String value) {
