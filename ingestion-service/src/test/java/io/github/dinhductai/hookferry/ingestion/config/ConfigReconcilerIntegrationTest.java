@@ -102,6 +102,7 @@ class ConfigReconcilerIntegrationTest {
     private static final String HASH_C = sha256Hex("test-only-token-c");
 
     private static final String FAILED = "Configuration reconciliation failed";
+    private static final String REDIRECT_TARGET = "/test-only-redirect-target";
     private static final Pattern UUID_PATTERN =
             Pattern.compile("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}");
 
@@ -287,6 +288,65 @@ class ConfigReconcilerIntegrationTest {
         assertThat(output)
                 .contains("\"reason\":\"ERROR_STATUS\"", "\"httpStatus\":500")
                 .doesNotContain("response-body-marker");
+    }
+
+    @Test
+    void rejectsARedirectWithoutFollowingIt(CapturedOutput output) {
+        answer(list(endpoint(A, 1, "ACTIVE", HASH_A)));
+        reconciler.reconcile();
+        String newer = list(endpoint(A, 8, "DELETED", HASH_A2));
+        MANAGEMENT.stubFor(get(urlEqualTo(PATH))
+                .willReturn(aResponse()
+                        .withStatus(302)
+                        .withHeader("Location", MANAGEMENT.baseUrl() + REDIRECT_TARGET)
+                        .withHeader("Content-Type", "application/json")
+                        .withBody(newer)));
+        MANAGEMENT.stubFor(get(urlEqualTo(REDIRECT_TARGET)).willReturn(okJson(newer)));
+
+        Outcome outcome = reconciler.reconcile();
+
+        assertThat(outcome).isEqualTo(Outcome.FAILED);
+        assertThat(replica()).containsExactly(new Row(A, HASH_A, "GENERIC", "ACTIVE", 1, T1));
+        MANAGEMENT.verify(0, getRequestedFor(urlEqualTo(REDIRECT_TARGET)));
+        assertThat(warnings(output)).isOne();
+        assertThat(output)
+                .contains("\"reason\":\"UNEXPECTED_STATUS\"", "\"httpStatus\":302")
+                .doesNotContain(REDIRECT_TARGET, HASH_A2, INTERNAL_TOKEN);
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {201, 202, 203, 206, 300, 301, 302, 303, 307, 308})
+    void rejectsEveryStatusOtherThan200EvenWithAValidNewerList(int status, CapturedOutput output) {
+        answer(list(endpoint(A, 1, "ACTIVE", HASH_A)));
+        reconciler.reconcile();
+        MANAGEMENT.stubFor(get(urlEqualTo(PATH))
+                .willReturn(aResponse()
+                        .withStatus(status)
+                        .withHeader("Content-Type", "application/json")
+                        .withBody(list(endpoint(A, 8, "DELETED", HASH_A2), endpoint(B, 1, "ACTIVE", HASH_B)))));
+
+        Outcome outcome = reconciler.reconcile();
+
+        assertThat(outcome).isEqualTo(Outcome.FAILED);
+        assertThat(replica()).containsExactly(new Row(A, HASH_A, "GENERIC", "ACTIVE", 1, T1));
+        assertThat(warnings(output)).isOne();
+        assertThat(output)
+                .contains("\"reason\":\"UNEXPECTED_STATUS\"", "\"httpStatus\":" + status)
+                .doesNotContain(HASH_A2, HASH_B);
+    }
+
+    @ParameterizedTest
+    @ValueSource(ints = {204, 304})
+    void rejectsAStatusWithoutABody(int status, CapturedOutput output) {
+        answer(list(endpoint(A, 1, "ACTIVE", HASH_A)));
+        reconciler.reconcile();
+        MANAGEMENT.stubFor(get(urlEqualTo(PATH)).willReturn(aResponse().withStatus(status)));
+
+        Outcome outcome = reconciler.reconcile();
+
+        assertThat(outcome).isEqualTo(Outcome.FAILED);
+        assertThat(replica()).containsExactly(new Row(A, HASH_A, "GENERIC", "ACTIVE", 1, T1));
+        assertThat(output).contains("\"reason\":\"UNEXPECTED_STATUS\"", "\"httpStatus\":" + status);
     }
 
     @Test

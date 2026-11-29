@@ -45,6 +45,7 @@ class ReconciliationFailureTest {
                         HttpClientErrorException.create(
                                 HttpStatus.NOT_FOUND, SECRET, HttpHeaders.EMPTY, SECRET.getBytes(), null),
                         Reason.ERROR_STATUS),
+                failure("302", new UnexpectedStatusException(302), Reason.UNEXPECTED_STATUS),
                 failure("read timeout", io(new HttpTimeoutException(SECRET)), Reason.TIMEOUT),
                 failure("connect timeout", io(new HttpConnectTimeoutException(SECRET)), Reason.TIMEOUT),
                 failure("refused", io(new ConnectException(SECRET)), Reason.UNREACHABLE),
