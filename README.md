@@ -13,7 +13,7 @@ This repository holds the Java services. The dashboard lives in [HookFerry-Front
 | `delivery-service` | 8093 | Delivers accepted events to their destinations, with retries and crash recovery |
 | `contracts` | — | Message records and names shared by the services; no Spring, no business logic |
 
-The services are walking-skeleton applications for now: each starts, reports its health and adds a correlation ID to every request. Features arrive task by task (S2 onwards).
+The services are walking-skeleton applications for now: each starts, reports its health and adds a correlation ID to every request. Management also stores endpoints in its own PostgreSQL database and seeds one development endpoint (S3). The other features arrive task by task.
 
 ## Prerequisites
 
@@ -39,13 +39,32 @@ curl http://127.0.0.1:8091/actuator/health       # {"groups":["liveness","readin
 
 Use `ingestion-service` on 8092 or `delivery-service` on 8093 the same way. In PowerShell, use `curl.exe`. `spring-boot:run` reads `contracts` from the local Maven repository, which is why `install` comes first; it cannot be combined with `-am`.
 
+- Management needs the [local infrastructure](#local-infrastructure) running and `deploy/.env` created; see [Management](#management).
 - The services listen on `127.0.0.1` only, because they have no authentication yet (it arrives in M1-4). Set `SERVER_ADDRESS` to change this, as the containers will in S13.
 - Only the `health` Actuator endpoint is exposed.
-- Logs are JSON lines in Elastic Common Schema. Every request gets an `X-Correlation-ID`: a caller's value is kept if it is 1 to 64 letters, digits, `-` or `_`, and a UUID is generated otherwise. The ID is returned in the response header and logged as `correlationId`.
+- Logs are JSON lines in Elastic Common Schema. Every request gets an `X-Correlation-ID`: a caller's value is kept if it is 1 to 64 letters, digits, `-` or `_`, and a UUID is generated otherwise. The ID is returned in the response header and logged as `correlationId`, also while an error page is produced.
+
+### Management
+
+Management connects to `hookferry_management` on `127.0.0.1:5433` as `management_svc`, and Flyway creates its tables (`src/main/resources/db/migration/`) at the first start.
+
+- **Configuration from `deploy/.env`.** Runs on this machine read the git-ignored `deploy/.env`, so its secrets live in one file. The import works whether the run starts in the repository root or in `management-service/`, which is where `spring-boot:run` and most IDEs start it. Environment variables override its values. An invalid seed setting stops the service at startup with a message that names the variable and never its value.
+- **Development seed.** With `HOOKFERRY_DEV_SEED_ENABLED=true`, as `deploy/.env.example` sets it, every start creates or updates one project and one Generic endpoint with fixed IDs. The endpoint uses `HOOKFERRY_DEV_SEED_TOKEN` as its ingest token and `HOOKFERRY_DEV_SEED_DESTINATION` as its destination. A start with unchanged settings changes nothing, and a changed token or destination raises the endpoint's `config_version` by 1. The seed is off when the variable is unset.
+
+```bash
+./mvnw -pl management-service spring-boot:run
+docker compose -f deploy/docker-compose.yml -f deploy/docker-compose.dev.yml exec postgres \
+  psql -U postgres -d hookferry_management -c 'select status, config_version from endpoint'
+#  status | config_version
+# --------+----------------
+#  ACTIVE |              1
+```
+
+- **Tests never read `deploy/.env` and never touch the local databases.** Their classpath activates the `test` profile, which turns the import off, and every integration test class starts its own PostgreSQL in Testcontainers. The image is the local stack's `postgres:18.7-alpine`, pinned by digest. Testcontainers also starts its clean-up helper, `testcontainers/ryuk:0.14.0`. Docker must be running for `./mvnw verify`.
 
 ## Local infrastructure
 
-PostgreSQL, RabbitMQ and a test destination for deliveries (WireMock) run in Docker Compose. Every port listens on `127.0.0.1` only. The services do not use them yet; they connect from S3 onwards.
+PostgreSQL, RabbitMQ and a test destination for deliveries (WireMock) run in Docker Compose. Every port listens on `127.0.0.1` only. Management uses PostgreSQL from S3; Ingestion and Delivery connect from S4 onwards.
 
 | Container | On this machine | What it holds |
 | --- | --- | --- |
@@ -63,16 +82,34 @@ Prerequisite: Docker Desktop running.
 cd deploy
 [ -e .env ] || while IFS= read -r line; do
   case "$line" in
-    [A-Z]*=) printf '%s%s\n' "$line" "$(openssl rand -hex 24)" ;;
+    [A-Z]*=) printf '%s%s\n' "$line" "$(openssl rand -hex 32)" ;;
     *)       printf '%s\n' "$line" ;;
   esac
 done < .env.example > .env
 cd ..
 ```
 
-- It copies `.env.example` and fills every empty value with a random secret.
+- It copies `.env.example` and fills every empty value with a random secret: 32 bytes from OpenSSL's random generator, as 64 hexadecimal characters.
 - It never overwrites an existing `deploy/.env`. PostgreSQL and RabbitMQ keep the credentials they were initialised with, so a new `.env` would lock the services out of the existing data.
 - Never paste `deploy/.env` into an issue, a log or a chat.
+
+When `.env.example` gains keys (S3 added the `HOOKFERRY_*` ones), add them to an existing `deploy/.env`. This appends only the keys that are missing, generates the empty ones, and leaves every existing line as it is; running it again changes nothing:
+
+```bash
+cd deploy
+[ -z "$(tail -c 1 .env)" ] || echo >> .env
+while IFS= read -r line; do
+  case "$line" in
+    [A-Z]*=*)
+      grep -q "^${line%%=*}=" .env && continue
+      case "$line" in
+        *=) printf '%s%s\n' "$line" "$(openssl rand -hex 32)" ;;
+        *)  printf '%s\n' "$line" ;;
+      esac >> .env ;;
+  esac
+done < .env.example
+cd ..
+```
 
 ### 2. Run it
 
