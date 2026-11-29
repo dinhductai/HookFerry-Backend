@@ -1,0 +1,21 @@
+spring:
+  application:
+    name: management-service
+
+server:
+  # No authentication until M1-4, so listen on loopback only.
+  # Containers override this with SERVER_ADDRESS=0.0.0.0 (S13).
+  address: 127.0.0.1
+  port: 8091
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health
+
+logging:
+  structured:
+    format:
+      # JSON log lines in Elastic Common Schema; MDC values such as correlationId become fields.
+      console: ecs
