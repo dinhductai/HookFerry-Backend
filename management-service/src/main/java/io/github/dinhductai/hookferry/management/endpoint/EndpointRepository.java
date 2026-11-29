@@ -63,6 +63,19 @@ public class EndpointRepository {
     }
 
     /**
+     * Whether an endpoint other than this one has this ingest token. A caller checks first and refuses a duplicate
+     * itself: the unique constraint would refuse it too, but PostgreSQL then quotes the token in its own server log,
+     * in the error's detail.
+     */
+    public boolean isIngestTokenUsedByAnotherEndpoint(UUID endpointId, String ingestToken) {
+        return jdbc.sql("select exists (select 1 from endpoint where ingest_token = :ingestToken and id <> :id)")
+                .param("ingestToken", ingestToken)
+                .param("id", endpointId)
+                .query(Boolean.class)
+                .single();
+    }
+
+    /**
      * Stores the endpoint: a new one gets config_version 1; an existing one is updated, and its config_version raised
      * by 1, only if a value differs.
      *

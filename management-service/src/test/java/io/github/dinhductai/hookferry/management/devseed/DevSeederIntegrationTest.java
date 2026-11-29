@@ -3,6 +3,7 @@ package io.github.dinhductai.hookferry.management.devseed;
 import static org.assertj.core.api.Assertions.as;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.assertj.core.api.Assertions.catchThrowable;
 
 import io.github.dinhductai.hookferry.management.ManagementServiceApplication;
 import io.github.dinhductai.hookferry.management.TestDatabase;
@@ -67,6 +68,7 @@ class DevSeederIntegrationTest {
         assertThat(output)
                 .contains("Development endpoint seeded", "Development endpoint already up to date")
                 .doesNotContain(token, "localhost:8099", INTERNAL_TOKEN, "generated security password");
+        assertThat(POSTGRES.getLogs()).doesNotContain(token);
     }
 
     @Test
@@ -78,20 +80,24 @@ class DevSeederIntegrationTest {
     }
 
     @Test
-    void storesNeitherProjectNorEndpointWhenTheEndpointCannotBeStored(CapturedOutput output) {
+    void refusesATokenThatAnotherEndpointUsesWithoutAnyLogQuotingIt(CapturedOutput output) {
         startAndStop();
         insertOtherEndpointWithToken(token);
 
-        assertThatThrownBy(() -> startAndStop(seed(token, DESTINATION)))
-                .rootCause()
-                .hasMessageContaining("endpoint_ingest_token_key");
+        Throwable failure = catchThrowable(() -> startAndStop(seed(token, DESTINATION)));
 
+        // PostgreSQL's own log quotes the value of a duplicate key, so the seeder must refuse before the insert.
+        assertThat(POSTGRES.getLogs()).doesNotContain(token);
+        assertThat(output).doesNotContain(token);
+        assertThat(NestedExceptionUtils.getMostSpecificCause(failure))
+                .hasMessage("HOOKFERRY_DEV_SEED_TOKEN is already the ingest token of another endpoint;"
+                        + " choose another value");
         assertThat(jdbc.sql("select count(*) from project where id = :id")
                         .param("id", DevSeeder.PROJECT_ID)
                         .query(Long.class)
                         .single())
+                .as("the project stored in the same transaction is rolled back")
                 .isZero();
-        assertThat(output).doesNotContain(token);
     }
 
     @Test

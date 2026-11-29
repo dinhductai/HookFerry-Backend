@@ -2,8 +2,11 @@ package io.github.dinhductai.hookferry.management.devseed;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 import io.github.dinhductai.hookferry.management.endpoint.EndpointRepository;
@@ -95,7 +98,23 @@ class DevSeederTest {
 
         InOrder order = inOrder(projects, endpoints);
         order.verify(projects).insertIfAbsent(DevSeeder.PROJECT_ID, "Development");
+        order.verify(endpoints).isIngestTokenUsedByAnotherEndpoint(DevSeeder.ENDPOINT_ID, SHORTEST_TOKEN);
         order.verify(endpoints).upsert(expectedSettings());
+    }
+
+    @Test
+    void refusesATokenThatAnotherEndpointUsesBeforeStoringIt() {
+        when(endpoints.isIngestTokenUsedByAnotherEndpoint(DevSeeder.ENDPOINT_ID, SHORTEST_TOKEN))
+                .thenReturn(true);
+        DevSeeder seeder = seeder(SHORTEST_TOKEN, DESTINATION);
+
+        assertThatThrownBy(() -> seeder.run(new DefaultApplicationArguments()))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessage("HOOKFERRY_DEV_SEED_TOKEN is already the ingest token of another endpoint;"
+                        + " choose another value")
+                .message()
+                .doesNotContain(SHORTEST_TOKEN);
+        verify(endpoints, never()).upsert(any());
     }
 
     private static EndpointSettings expectedSettings() {

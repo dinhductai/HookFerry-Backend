@@ -161,6 +161,20 @@ class EndpointRepositoryIntegrationTest {
     }
 
     @Test
+    void tellsWhetherAnotherEndpointUsesAnIngestToken() {
+        EndpointSettings stored = settings(EndpointStatus.ACTIVE, "http://localhost:8099/hook");
+        endpoints.upsert(stored);
+
+        boolean usedByAnother = endpoints.isIngestTokenUsedByAnotherEndpoint(UUID.randomUUID(), stored.ingestToken());
+        boolean usedByItself = endpoints.isIngestTokenUsedByAnotherEndpoint(stored.id(), stored.ingestToken());
+        boolean unused = endpoints.isIngestTokenUsedByAnotherEndpoint(stored.id(), newToken());
+
+        assertThat(usedByAnother).isTrue();
+        assertThat(usedByItself).isFalse();
+        assertThat(unused).isFalse();
+    }
+
+    @Test
     void rejectsAnEndpointWithoutItsProject() {
         EndpointSettings orphan = new EndpointSettings(
                 UUID.randomUUID(),

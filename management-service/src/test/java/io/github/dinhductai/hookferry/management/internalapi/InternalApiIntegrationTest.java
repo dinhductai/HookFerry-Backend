@@ -283,6 +283,7 @@ class InternalApiIntegrationTest {
 
         assertThat(output)
                 .doesNotContain(internalToken, "test-only-wrong-token", INGEST_TOKEN, INGEST_TOKEN_SHA256, "8099");
+        assertThat(POSTGRES.getLogs()).doesNotContain(internalToken, INGEST_TOKEN);
     }
 
     private static Map<String, Object> expectedIngestionView() {

@@ -62,11 +62,18 @@ public class DevSeeder implements ApplicationRunner {
                 requireValidDestination(properties.destination()));
     }
 
-    /** Applies the seed in one transaction: the project and the endpoint are stored together or not at all. */
+    /**
+     * Applies the seed in one transaction: the project and the endpoint are stored together or not at all. A token
+     * that another endpoint already uses is refused here, before the insert, so that PostgreSQL never logs it.
+     */
     @Override
     @Transactional
     public void run(ApplicationArguments args) {
         projects.insertIfAbsent(PROJECT_ID, PROJECT_NAME);
+        if (endpoints.isIngestTokenUsedByAnotherEndpoint(ENDPOINT_ID, seed.ingestToken())) {
+            throw new IllegalStateException("HOOKFERRY_DEV_SEED_TOKEN is already the ingest token of another endpoint;"
+                    + " choose another value");
+        }
         OptionalLong storedVersion = endpoints.upsert(seed);
         if (storedVersion.isPresent()) {
             log.atInfo()
