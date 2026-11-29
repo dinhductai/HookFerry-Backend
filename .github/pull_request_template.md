@@ -30,4 +30,4 @@
 - [ ] Tests added or updated, including failure paths
 - [ ] No secrets, generated files or local configuration committed
 - [ ] README, contracts or ADR updated where needed
-- [ ] Self-reviewed with the `code-review` skill
+- [ ] Self-reviewed with the `review-checklist` skill

@@ -32,7 +32,7 @@ Approved sources of truth (28 Nov 2026). Never change their decisions silently:
 | `testing` | Writing tests, running suites, reporting results |
 | `security` | Endpoints, authentication, outbound HTTP, logging, secrets, Docker, dependencies |
 | `documentation` | README, ADRs, API or message contracts, Javadoc |
-| `code-review` | Self-review before reporting any task as done |
+| `review-checklist` | Self-review before reporting any task as done |
 
 ## Conventions
 
@@ -49,7 +49,7 @@ Approved sources of truth (28 Nov 2026). Never change their decisions silently:
 2. Create a branch from an up-to-date `main`.
 3. Implement only the task's scope, in small steps.
 4. Run the task's verification steps and `./mvnw verify`, and record the actual output.
-5. Self-review with the `code-review` skill and fix the findings.
+5. Self-review with the `review-checklist` skill and fix the findings.
 6. Report the files changed, the verification results (verified versus assumed), blockers and open issues.
 7. Stop. Wait for the owner's review before starting the next task.
 

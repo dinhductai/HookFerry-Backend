@@ -46,6 +46,6 @@ Avoid vague or personal comments such as "this is wrong" or "why would you do th
 
 - [ ] The description is complete and links the task.
 - [ ] CI is green, or local results are reported if CI is not set up yet.
-- [ ] Self-review done with the `code-review` skill.
+- [ ] Self-review done with the `review-checklist` skill.
 - [ ] No secrets, generated files or unrelated changes.
 - [ ] Docs, README or ADR updated where needed.

@@ -7,7 +7,7 @@ Proposed on 28 Nov 2026 and approved for S1 on 29 Nov 2026. Versions were checke
 | Spotless with Palantir Java Format | Active since S1 |
 | GitHub Actions build | Active since S1; first run after the owner approves a push |
 | Awaitility | Pending approval, needed from S6 |
-| Dependabot | Proposed for M4 |
+| Dependabot for GitHub Actions | Active since S10 (`.github/dependabot.yml`) |
 
 ## Formatting: Spotless with Palantir Java Format
 
@@ -56,7 +56,7 @@ One automatic Java style, enforced in CI, removes style discussion from reviews.
 - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
 ```
 
-- To update an action, resolve the new release's commit (`git ls-remote --tags https://github.com/actions/checkout.git`) and replace both the SHA and the comment. Dependabot, proposed for M4, would open these updates automatically.
+- Dependabot checks the actions weekly and opens one grouped pull request (`ci:` commits) that updates each SHA and its version comment. To update one by hand, resolve the new release's commit (`git ls-remote --tags https://github.com/actions/checkout.git`) and replace both the SHA and the comment. Maven dependencies are not covered; they change only through reviewed version updates.
 
 ## Build integrity
 

@@ -60,7 +60,7 @@ http.authorizeHttpRequests(auth -> auth
 
 - Use only approved, pinned dependencies. Before proposing a new one, check its maintenance, licence and known vulnerabilities.
 - Keep Spring Boot and Spring Cloud on current patch releases.
-- Pin GitHub Actions to full commit SHAs with the release in a comment (`uses: actions/checkout@<sha> # v7.0.1`), never to a tag or branch.
+- Pin GitHub Actions to full commit SHAs with the release in a comment (`uses: actions/checkout@<sha> # v7.0.1`), never to a tag or branch. Dependabot proposes updates weekly.
 - The Maven Wrapper keeps the Maven distribution's SHA-256 (`distributionSha256Sum`); update it whenever the Maven version changes.
 
 ## Checklist

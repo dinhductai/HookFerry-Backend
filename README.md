@@ -111,4 +111,4 @@ GitHub Actions runs `./mvnw verify` on every pull request and every push to `mai
 
 ## Contributing
 
-Engineering conventions are in [`CLAUDE.md`](CLAUDE.md) and [`.claude/skills/`](.claude/skills); tooling decisions are in [`docs/engineering/quality-tooling.md`](docs/engineering/quality-tooling.md).
+Engineering conventions are in [`CLAUDE.md`](CLAUDE.md) and [`.claude/skills/`](.claude/skills); tooling decisions are in [`docs/engineering/quality-tooling.md`](docs/engineering/quality-tooling.md). Accepted shortcuts and open review findings are tracked in [`docs/engineering/tech-debt.md`](docs/engineering/tech-debt.md).
