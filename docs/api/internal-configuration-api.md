@@ -38,7 +38,7 @@ Management serves each endpoint's configuration to the two services that keep co
 
 - To store it in `endpoint_replica.ingest_token_sha256 bytea`, decode the hexadecimal to its 32 bytes, for example with `HexFormat.of().parseHex(value)`.
 - To match a webhook, compute SHA-256 over the UTF-8 bytes of the `{token}` in `/hooks/{token}` and look up those 32 bytes.
-- To check a value by hand: `printf %s "$TOKEN" | sha256sum`.
+- To check the development seed's value by hand, without the token in any argument: `sed -n 's/^HOOKFERRY_DEV_SEED_TOKEN=//p' deploy/.env | tr -d '\n' | sha256sum`.
 
 ```json
 {
@@ -108,10 +108,14 @@ Within version 1, fields are only ever added, and consumers ignore fields they d
 With the local infrastructure and Management running, in Git Bash from the repository root:
 
 ```bash
-INTERNAL_TOKEN=$(sed -n 's/^HOOKFERRY_INTERNAL_TOKEN=//p' deploy/.env)
-curl -s -H "Authorization: Bearer $INTERNAL_TOKEN" http://127.0.0.1:8091/internal/v1/ingestion/endpoints
-curl -s -H "Authorization: Bearer $INTERNAL_TOKEN" http://127.0.0.1:8091/internal/v1/delivery/endpoints
+internal_api() {
+  sed -n 's/^HOOKFERRY_INTERNAL_TOKEN=/Authorization: Bearer /p' deploy/.env | curl -s -H @- "http://127.0.0.1:8091$1"
+}
+internal_api /internal/v1/ingestion/endpoints
+internal_api /internal/v1/delivery/endpoints
 curl -s -i http://127.0.0.1:8091/internal/v1/delivery/endpoints     # 401 without the token
 ```
+
+Never put the token in a command's arguments, as in `curl -H "Authorization: Bearer $TOKEN"`: other programs on the machine, and on most systems other users, can read a running program's arguments (`ps`, Task Manager, `/proc/<pid>/cmdline`). `internal_api` lets `sed` turn the line in `deploy/.env` into the header and hands it to curl on standard input (`-H @-`), so the token is in no argument and no shell variable. Define it once per Git Bash session, from the repository root. Windows PowerShell 5.1 changes what it pipes to `curl.exe`, so use Git Bash for these calls.
 
 The OpenAPI description (springdoc) is not generated yet; this page is the contract until it is.

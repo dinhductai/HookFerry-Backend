@@ -65,11 +65,16 @@ docker compose -f deploy/docker-compose.yml -f deploy/docker-compose.dev.yml exe
 - **Errors** are RFC 9457 Problem Details with a `type` of `urn:hookferry:problem:<code>` and the request's `correlationId`, also for requests that never reach a controller.
 
 ```bash
-INTERNAL_TOKEN=$(sed -n 's/^HOOKFERRY_INTERNAL_TOKEN=//p' deploy/.env)
-curl -s -H "Authorization: Bearer $INTERNAL_TOKEN" http://127.0.0.1:8091/internal/v1/ingestion/endpoints
+internal_api() {
+  sed -n 's/^HOOKFERRY_INTERNAL_TOKEN=/Authorization: Bearer /p' deploy/.env | curl -s -H @- "http://127.0.0.1:8091$1"
+}
+internal_api /internal/v1/ingestion/endpoints
 # {"endpoints":[{"endpointId":"edc2df1c-…","configVersion":1,"status":"ACTIVE","sourceType":"GENERIC","ingestTokenSha256":"…"}]}
-curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8091/internal/v1/ingestion/endpoints   # 401
+internal_api /internal/v1/delivery/endpoints/edc2df1c-cc35-4cef-a36d-48edc088de06
+curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8091/internal/v1/ingestion/endpoints   # 401 without the token
 ```
+
+Never put the token in a command's arguments, as in `curl -H "Authorization: Bearer $TOKEN"`: other programs on the machine, and on most systems other users, can read a running program's arguments (`ps`, Task Manager, `/proc/<pid>/cmdline`). `internal_api` lets `sed` turn the line in `deploy/.env` into the header and hands it to curl on standard input (`-H @-`), so the token is in no argument and no shell variable. Define it once per Git Bash session, from the repository root. Windows PowerShell 5.1 changes what it pipes to `curl.exe`, so use Git Bash for these calls.
 
 - **Tests never read `deploy/.env` and never touch the local databases.** Their classpath activates the `test` profile, which turns the import off, and every integration test class starts its own PostgreSQL in Testcontainers. The image is the local stack's `postgres:18.7-alpine`, pinned by digest. Testcontainers also starts its clean-up helper, `testcontainers/ryuk:0.14.0`. Docker must be running for `./mvnw verify`.
 
