@@ -1,0 +1,53 @@
+# HookFerry infrastructure: PostgreSQL and RabbitMQ.
+# During development, combine it with docker-compose.dev.yml; README.md lists the exact commands.
+# Secrets come from deploy/.env (git-ignored, created from .env.example). A missing value stops Compose.
+#
+# Images are pinned to a version tag and its multi-platform index digest. To update one, resolve the new
+# tag's digest (docker buildx imagetools inspect <image>:<tag>) and replace both.
+name: hookferry
+
+services:
+  postgres:
+    image: postgres:18.7-alpine@sha256:0115267ab5a509022df9319c77be365cef335adb71556c75f60f5360ee247e71
+    restart: unless-stopped
+    environment:
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in deploy/.env}
+      # Read only by postgres/init/10-databases.sh, when the data volume is first initialised.
+      MANAGEMENT_DB_PASSWORD: ${MANAGEMENT_DB_PASSWORD:?set MANAGEMENT_DB_PASSWORD in deploy/.env}
+      INGESTION_DB_PASSWORD: ${INGESTION_DB_PASSWORD:?set INGESTION_DB_PASSWORD in deploy/.env}
+      DELIVERY_DB_PASSWORD: ${DELIVERY_DB_PASSWORD:?set DELIVERY_DB_PASSWORD in deploy/.env}
+    volumes:
+      # PostgreSQL 18 images keep their data under /var/lib/postgresql/18/docker, so the volume mounts one level up.
+      - postgres-data:/var/lib/postgresql
+      - ./postgres/init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      # Over TCP on purpose: the temporary server used during initialisation listens only on the Unix socket,
+      # so the container turns healthy only once initialisation has finished.
+      test: ["CMD", "pg_isready", "--host=127.0.0.1", "--username=postgres", "--dbname=postgres"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 30s
+
+  rabbitmq:
+    image: rabbitmq:4.4.1-management-alpine@sha256:ad4bab5e9f3a2651ef2e0533721e5a52864e884e27986c4e02967ebd7e96f387
+    restart: unless-stopped
+    # RabbitMQ names its node, and the node's data directory, after the hostname. A fixed hostname lets a
+    # recreated container find its existing queues, messages and users in the volume.
+    hostname: rabbitmq
+    environment:
+      RABBITMQ_DEFAULT_USER: ${RABBITMQ_DEFAULT_USER:?set RABBITMQ_DEFAULT_USER in deploy/.env}
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_DEFAULT_PASS:?set RABBITMQ_DEFAULT_PASS in deploy/.env}
+      RABBITMQ_DEFAULT_VHOST: ${RABBITMQ_DEFAULT_VHOST:?set RABBITMQ_DEFAULT_VHOST in deploy/.env}
+    volumes:
+      - rabbitmq-data:/var/lib/rabbitmq
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "--quiet", "check_port_connectivity"]
+      interval: 10s
+      timeout: 10s
+      retries: 12
+      start_period: 30s
+
+volumes:
+  postgres-data:
+  rabbitmq-data:
