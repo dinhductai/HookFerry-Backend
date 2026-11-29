@@ -32,6 +32,9 @@
         <!-- Versions that Spring Boot does not manage are pinned here. -->
         <spotless-maven-plugin.version>3.12.0</spotless-maven-plugin.version>
         <palantir-java-format.version>2.103.0</palantir-java-format.version>
+        <!-- Test only: stands in for Management in the Ingestion and Delivery tests (S4). The standalone jar shades
+             its own Jetty and Jackson, so they cannot clash with Spring Boot's. -->
+        <wiremock.version>3.13.2</wiremock.version>
     </properties>
 
     <dependencyManagement>
@@ -40,6 +43,11 @@
                 <groupId>io.github.dinhductai.hookferry</groupId>
                 <artifactId>contracts</artifactId>
                 <version>${project.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>org.wiremock</groupId>
+                <artifactId>wiremock-standalone</artifactId>
+                <version>${wiremock.version}</version>
             </dependency>
         </dependencies>
     </dependencyManagement>

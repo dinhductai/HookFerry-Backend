@@ -1,0 +1,17 @@
+# Tests only. The test profile switches off the import of deploy/.env in application.yaml, so tests never see local
+# secrets or reach the local databases: each integration test runs against its own Testcontainers PostgreSQL.
+spring:
+  profiles:
+    active: test
+
+hookferry:
+  internal-api:
+    # A fixed dummy for tests, not a secret.
+    token: test-only-internal-token-not-a-secret-0123456789
+  management:
+    # Nothing listens on the discard port, so no test reaches a Management running on this machine. Tests that talk
+    # to Management point this at their own WireMock.
+    url: http://127.0.0.1:9
+  config-replica:
+    # Tests run each reconciliation themselves; the lifecycle test switches the schedule back on.
+    scheduled: false

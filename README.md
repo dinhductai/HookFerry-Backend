@@ -13,7 +13,7 @@ This repository holds the Java services. The dashboard lives in [HookFerry-Front
 | `delivery-service` | 8093 | Delivers accepted events to their destinations, with retries and crash recovery |
 | `contracts` | — | Message records and names shared by the services; no Spring, no business logic |
 
-The services are walking-skeleton applications for now: each starts, reports its health and adds a correlation ID to every request. Management also stores endpoints in its own PostgreSQL database, seeds one development endpoint and serves the internal configuration API (S3). The other features arrive task by task.
+The services are walking-skeleton applications for now: each starts, reports its health and adds a correlation ID to every request. Management also stores endpoints in its own PostgreSQL database, seeds one development endpoint and serves the internal configuration API (S3). Ingestion and Delivery keep their own copies of that configuration, reconciled from Management at startup and every 60 seconds (S4). The other features arrive task by task.
 
 ## Prerequisites
 
@@ -39,7 +39,7 @@ curl http://127.0.0.1:8091/actuator/health       # {"groups":["liveness","readin
 
 Use `ingestion-service` on 8092 or `delivery-service` on 8093 the same way. In PowerShell, use `curl.exe`. `spring-boot:run` reads `contracts` from the local Maven repository, which is why `install` comes first; it cannot be combined with `-am`.
 
-- Management needs the [local infrastructure](#local-infrastructure) running and `deploy/.env` created; see [Management](#management).
+- Every service needs the [local infrastructure](#local-infrastructure) running and `deploy/.env` created; see [Management](#management) and [Ingestion and Delivery](#ingestion-and-delivery-configuration-replicas).
 - The services listen on `127.0.0.1` only, because they have no authentication yet (it arrives in M1-4). Set `SERVER_ADDRESS` to change this, as the containers will in S13.
 - Only the `health` Actuator endpoint is exposed.
 - Logs are JSON lines in Elastic Common Schema. Every request gets an `X-Correlation-ID`: a caller's value is kept if it is 1 to 64 letters, digits, `-` or `_`, and a UUID is generated otherwise. The ID is returned in the response header and logged as `correlationId`, also while an error page is produced.
@@ -78,9 +78,37 @@ Never put the token in a command's arguments, as in `curl -H "Authorization: Bea
 
 - **Tests never read `deploy/.env` and never touch the local databases.** Their classpath activates the `test` profile, which turns the import off, and every integration test class starts its own PostgreSQL in Testcontainers. The image is the local stack's `postgres:18.7-alpine`, pinned by digest. Testcontainers also starts its clean-up helper, `testcontainers/ryuk:0.14.0`. Docker must be running for `./mvnw verify`.
 
+### Ingestion and Delivery: configuration replicas
+
+Ingestion and Delivery each keep a copy of what they need from every endpoint's configuration in their own database, in the table `endpoint_replica`: Ingestion in `hookferry_ingestion` as `ingestion_svc`, Delivery in `hookferry_delivery` as `delivery_svc`. Flyway creates the table at the first start. Ingestion's copy holds the ingest token only as its SHA-256 hash; Delivery's holds the destination URL.
+
+- **Configuration from `deploy/.env`**, as for Management. A missing `INGESTION_DB_PASSWORD` or `DELIVERY_DB_PASSWORD`, or a missing or malformed `HOOKFERRY_INTERNAL_TOKEN`, stops the service at startup with a message that names the variable and never its value.
+- **Reconciliation.** The first run starts in the background as the service starts, so startup never waits for Management. The next starts `HOOKFERRY_CONFIG_RECONCILE_INTERVAL` after the previous one ended, and two runs never overlap. Each run:
+  1. Fetches the whole list from Management's internal API, outside any database transaction, with a connect timeout of 2 s and a read timeout of 5 s (`hookferry.management.*` in `application.yaml`). Only a 200 answer is read, and only as strictly typed JSON; a redirect is never followed.
+  2. Checks the whole answer: required fields, UUIDs, positive versions, known status and source type values, no repeated endpoint, and for Ingestion a 32-byte SHA-256 hash, held by no other endpoint. One invalid endpoint rejects the whole answer.
+  3. Applies it in one transaction. An endpoint is written only if its `configVersion` is higher than the stored one, and `synced_at` records when that version was applied. Rows are never deleted: disabled and deleted endpoints stay, deleted ones as tombstones. Any failure rolls back the whole run.
+- **When Management is down**, or answers with any status but 200 or with something invalid, the replica keeps its last state and the service keeps running. Each failed run logs one warning, `Configuration reconciliation failed`, with a `reason` (such as `UNAUTHORIZED`, `UNEXPECTED_STATUS`, `TIMEOUT`, `UNREACHABLE`, `INVALID_RESPONSE` or `DATABASE`) and a `replicaState`: `LAST_APPLIED`, with the number of endpoints and when the last version was applied, or `EMPTY` when no configuration has been applied yet. The warning never includes the token, a hash, a URL, Management's answer or an exception message. The next run tries again; nothing is retried within a run.
+- **No request path calls Management.** Only the reconciler does, so a webhook (S5) or a delivery (S8) never waits on it. A change in Management reaches both copies within one interval, 60 s by default.
+
+| Variable | Default | Meaning |
+| --- | --- | --- |
+| `HOOKFERRY_MANAGEMENT_URL` | `http://localhost:8091` | Management's base URL; `http://management-service:8080` in Compose (S13) |
+| `HOOKFERRY_CONFIG_RECONCILE_INTERVAL` | `60s` | Time from the end of one reconciliation to the start of the next |
+
+Check that both copies match Management, with Management, Ingestion and Delivery running:
+
+```bash
+compose_psql() { docker compose -f deploy/docker-compose.yml -f deploy/docker-compose.dev.yml exec -T postgres psql -U postgres "$@"; }
+compose_psql -d hookferry_management -c 'select id, status, config_version from endpoint'
+compose_psql -d hookferry_ingestion -c 'select endpoint_id, status, config_version, synced_at from endpoint_replica'
+compose_psql -d hookferry_delivery -c 'select endpoint_id, status, config_version, synced_at from endpoint_replica'
+```
+
+Tests replace Management with WireMock 3.13.2 (test scope only) and switch the schedule off (`hookferry.config-replica.scheduled=false`), so each test runs its reconciliations itself; one test switches it back on to check that the first run starts without delaying startup.
+
 ## Local infrastructure
 
-PostgreSQL, RabbitMQ and a test destination for deliveries (WireMock) run in Docker Compose. Every port listens on `127.0.0.1` only. Management uses PostgreSQL from S3; Ingestion and Delivery connect from S4 onwards.
+PostgreSQL, RabbitMQ and a test destination for deliveries (WireMock) run in Docker Compose. Every port listens on `127.0.0.1` only. Management uses PostgreSQL since S3, Ingestion and Delivery since S4.
 
 | Container | On this machine | What it holds |
 | --- | --- | --- |
