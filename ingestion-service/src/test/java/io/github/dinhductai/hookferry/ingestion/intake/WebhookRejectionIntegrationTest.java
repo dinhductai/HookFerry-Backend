@@ -18,6 +18,7 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
+import java.util.Locale;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.AfterEach;
@@ -102,6 +103,27 @@ class WebhookRejectionIntegrationTest {
             assertThat(JsonPath.<String>read(response.body(), "$.instance")).isEqualTo("/hooks/***");
             assertThat(response.body()).doesNotContain(token);
         }
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"POST", "PUT", "TRACE"})
+    void answersACorsPreflightWith405AndNoCorsHeaders(String requestedMethod) throws Exception {
+        HttpResponse<String> response = http.send(
+                HttpRequest.newBuilder(uri("/hooks/" + ACTIVE_TOKEN))
+                        .method("OPTIONS", HttpRequest.BodyPublishers.noBody())
+                        .header("Origin", "https://test-only-origin.example")
+                        .header("Access-Control-Request-Method", requestedMethod)
+                        .header("Access-Control-Request-Headers", "content-type")
+                        .build(),
+                HttpResponse.BodyHandlers.ofString());
+
+        assertThat(response.statusCode()).isEqualTo(405);
+        assertThat(response.headers().firstValue("Allow")).hasValue("POST");
+        assertThat(JsonPath.<String>read(response.body(), "$.type"))
+                .isEqualTo("urn:hookferry:problem:method-not-allowed");
+        assertThat(response.body()).doesNotContain(ACTIVE_TOKEN);
+        assertThat(response.headers().map().keySet())
+                .noneMatch(name -> name.toLowerCase(Locale.ROOT).startsWith("access-control-"));
     }
 
     @Test
