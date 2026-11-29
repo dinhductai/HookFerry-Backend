@@ -23,3 +23,6 @@ hookferry:
   config-replica:
     # Tests run each reconciliation themselves; the lifecycle test switches the schedule back on.
     scheduled: false
+  outbox:
+    # Tests run each relay run themselves; the schedule tests switch the relay back on.
+    scheduled: false

@@ -30,12 +30,11 @@ spring:
     # it to confirms (Spring's default is 10 min). The AMQP handshake keeps the client's own 10 s limit.
     connection-timeout: 5s
     channel-rpc-timeout: 5s
-    # Every publish is confirmed or refused by the broker, correlated with its own CorrelationData, and published with
-    # the mandatory flag, so a message no queue takes comes back as a return instead of being dropped.
+    # Every publish is confirmed or refused by the broker, correlated with its own CorrelationData, and the broker may
+    # return it. The relay's own template sets the mandatory flag, so a message no queue takes comes back as a return
+    # instead of being dropped.
     publisher-confirm-type: correlated
     publisher-returns: true
-    template:
-      mandatory: true
   servlet:
     multipart:
       # Webhook bodies are stored as raw bytes; a multipart/form-data body must reach the controller unparsed.
@@ -99,6 +98,15 @@ hookferry:
     # Time from the end of one reconciliation to the start of the next. The first one starts with the service.
     reconcile-interval: ${HOOKFERRY_CONFIG_RECONCILE_INTERVAL:60s}
     # Tests switch the schedule off and run each reconciliation themselves.
+    scheduled: true
+  outbox:
+    # Time from the end of one relay run to the start of the next.
+    poll-interval: ${HOOKFERRY_OUTBOX_POLL_INTERVAL:500ms}
+    # The most records one run publishes, one after the other.
+    batch-size: 50
+    # How long one publish waits for the broker's confirm before it counts as TIMEOUT.
+    confirm-timeout: 5s
+    # Tests switch the relay off and run each relay run themselves.
     scheduled: true
 
 ---
