@@ -32,6 +32,23 @@ class CorrelationIdFilterTest {
     }
 
     @Test
+    void exposesTheChosenIdToCodeInsideTheRequest() throws Exception {
+        request.addHeader(CorrelationIdFilter.HEADER, "not valid!");
+        AtomicReference<String> chosen = new AtomicReference<>();
+
+        filter.doFilter(request, response, (req, res) -> chosen.set(CorrelationIdFilter.chosenFor(request)));
+
+        assertThat(chosen.get()).isEqualTo(response.getHeader(CorrelationIdFilter.HEADER));
+        assertUuid(chosen.get());
+    }
+
+    @Test
+    void refusesToNameAnIdTheFilterNeverChose() {
+        assertThatThrownBy(() -> CorrelationIdFilter.chosenFor(new MockHttpServletRequest()))
+                .isInstanceOf(IllegalStateException.class);
+    }
+
+    @Test
     void boundaryIdsHaveTheExpectedLengths() {
         assertThat(LONGEST_VALID_ID).hasSize(64);
         assertThat(ONE_CHARACTER_TOO_LONG).hasSize(65);

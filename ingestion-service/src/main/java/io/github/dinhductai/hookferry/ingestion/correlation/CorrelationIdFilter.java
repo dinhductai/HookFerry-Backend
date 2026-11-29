@@ -36,6 +36,19 @@ public final class CorrelationIdFilter extends OncePerRequestFilter {
     /** Holds the chosen ID on the request, for the error dispatch that may follow. */
     private static final String ID_ATTRIBUTE = CorrelationIdFilter.class.getName() + ".ID";
 
+    /**
+     * The ID this filter chose for the request, for code that stores it, such as the webhook intake. Reusing it keeps
+     * the stored ID, the response header and every log line of the request the same.
+     *
+     * @throws IllegalStateException if the filter has not run for this request
+     */
+    public static String chosenFor(HttpServletRequest request) {
+        if (request.getAttribute(ID_ATTRIBUTE) instanceof String chosen) {
+            return chosen;
+        }
+        throw new IllegalStateException("The correlation filter has not run for this request");
+    }
+
     @Override
     protected boolean shouldNotFilterErrorDispatch() {
         return false;
