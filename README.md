@@ -13,7 +13,7 @@ This repository holds the Java services. The dashboard lives in [HookFerry-Front
 | `delivery-service` | 8093 | Delivers accepted events to their destinations, with retries and crash recovery |
 | `contracts` | — | Message records and names shared by the services; no Spring, no business logic |
 
-The services are walking-skeleton applications for now: each starts, reports its health and adds a correlation ID to every request. Management also stores endpoints in its own PostgreSQL database, seeds one development endpoint and serves the internal configuration API (S3). Ingestion and Delivery keep their own copies of that configuration, reconciled from Management at startup and every 60 seconds (S4). The other features arrive task by task.
+The services are walking-skeleton applications for now: each starts, reports its health and adds a correlation ID to every request. Management also stores endpoints in its own PostgreSQL database, seeds one development endpoint and serves the internal configuration API (S3). Ingestion and Delivery keep their own copies of that configuration, reconciled from Management at startup and every 60 seconds (S4). Ingestion accepts webhooks durably at `POST /hooks/{token}` (S5). The other features arrive task by task.
 
 ## Prerequisites
 
@@ -105,6 +105,52 @@ compose_psql -d hookferry_delivery -c 'select endpoint_id, status, config_versio
 ```
 
 Tests replace Management with WireMock 3.13.2 (test scope only) and switch the schedule off (`hookferry.config-replica.scheduled=false`), so each test runs its reconciliations itself; one test switches it back on to check that the first run starts without delaying startup.
+
+### Ingestion: durable webhook acceptance
+
+`POST http://127.0.0.1:8092/hooks/{token}` accepts a webhook for the ACTIVE endpoint whose ingest token is `{token}`; the edge publishes it on port 8081 from S13. Ingestion finds the endpoint in its local replica only, so it keeps accepting webhooks while Management is down. Nothing is published yet: the outbox relay arrives in S6.
+
+| Answer | When | Stored |
+| --- | --- | --- |
+| `200` with `{"eventId": "…"}` | The event and its `PENDING` `event.accepted` outbox record have committed together | One `intake_event`, one `outbox_message` |
+| `404` `endpoint-not-found` | No ACTIVE endpoint has the token: unknown, rotated, disabled and deleted endpoints get the same answer | Nothing |
+| `405` `method-not-allowed`, `Allow: POST` | Any other method, `HEAD`, `OPTIONS` and `TRACE` included, whatever the token | Nothing |
+| `413` `payload-too-large` | The body is over `HOOKFERRY_INGESTION_MAX_BODY_BYTES`, by its Content-Length or while streaming | Nothing |
+| `503` `storage-unavailable` | PostgreSQL cannot be reached, or an insert or the commit fails | Nothing acknowledged; see below |
+| `400` `bad-request` | The client stopped sending the body | Nothing |
+
+Errors are Problem Details with the request's `correlationId`; their `instance` is `/hooks/***`, never the token.
+
+- **What is stored:**
+  - the body as raw bytes, whatever its content type, never parsed, with its size and SHA-256;
+  - every header line, duplicates kept;
+  - the raw query string;
+  - the receive time;
+  - the source address;
+  - the correlation ID the response carries;
+  - the request's `traceparent`, on the outbox record, only if it is one valid W3C version 00 value. A trace context that is invalid, all zeros or sent twice is dropped, and the webhook is still accepted.
+- **The order of headers:** Tomcat hands headers over grouped by name, in the order each name first arrived, with each name's values in arrival order. Lines sent as `A`, `B`, `A` are stored as `A`, `A`, `B`, and every line carries the case of its name's first occurrence (TD-21).
+- **The source address** is the TCP peer. `X-Forwarded-For` and `Forwarded` are stored as headers but never trusted (TD-22).
+- **The body limit** applies while the body streams, also without a Content-Length. A Content-Length over the limit is refused before any byte is read. For a body far over the limit, Tomcat reads at most 2 MB more after answering, then closes the connection; a client still sending may see the connection reset instead of the 413 (TD-24). Each 413 is logged as `Webhook rejected: body too large` with the endpoint ID; a stored per-endpoint counter arrives with Ingestion's status API (TD-20).
+- **A 503 or a lost answer does not prove that nothing was stored.** If the connection to PostgreSQL fails during the commit, or the client disconnects after the commit, the event may be stored although the provider saw no 200. A provider that sends it again then creates a second event. Delivery is at-least-once; deduplication of GitHub deliveries arrives in M2 (FR-17).
+- **Logs** never contain the token, the query string, a header value or the body: an accepted webhook logs its event ID, endpoint ID and body size.
+
+| Variable or setting | Default | Meaning |
+| --- | --- | --- |
+| `HOOKFERRY_INGESTION_MAX_BODY_BYTES` | `1048576` (1 MiB) | The largest body accepted |
+| `spring.datasource.hikari.connection-timeout` | `2000` ms | How long a request waits for a free database connection, so a webhook gets 503 quickly while PostgreSQL is down. It bounds connection acquisition only, not the whole request (TD-23). After PostgreSQL returns, the pool reconnects with a backoff of up to the same 2 s, so the first requests may still get 503 |
+
+Send a webhook to the development endpoint, in Git Bash from the repository root, with `compose_psql` from the replica section above. As with the internal API, the token goes to curl on standard input, in a curl config line, never in an argument:
+
+```bash
+webhook() {
+  sed -n 's#^HOOKFERRY_DEV_SEED_TOKEN=\(.*\)#url = "http://127.0.0.1:8092/hooks/\1"#p' deploy/.env | curl -s -K - "$@"
+}
+printf '{"action":"opened"}' > sample.json
+webhook -i -H 'Content-Type: application/json' --data-binary @sample.json   # 200 {"eventId":"…"}
+compose_psql -d hookferry_ingestion -c "select event_id, body_size, encode(body_sha256, 'hex') from intake_event"
+sha256sum sample.json                                                         # the same hash
+```
 
 ## Local infrastructure
 
