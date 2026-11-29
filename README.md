@@ -13,7 +13,7 @@ This repository holds the Java services. The dashboard lives in [HookFerry-Front
 | `delivery-service` | 8093 | Delivers accepted events to their destinations, with retries and crash recovery |
 | `contracts` | — | Message records and names shared by the services; no Spring, no business logic |
 
-The services are walking-skeleton applications for now: each starts, reports its health and adds a correlation ID to every request. Management also stores endpoints in its own PostgreSQL database and seeds one development endpoint (S3). The other features arrive task by task.
+The services are walking-skeleton applications for now: each starts, reports its health and adds a correlation ID to every request. Management also stores endpoints in its own PostgreSQL database, seeds one development endpoint and serves the internal configuration API (S3). The other features arrive task by task.
 
 ## Prerequisites
 
@@ -48,7 +48,7 @@ Use `ingestion-service` on 8092 or `delivery-service` on 8093 the same way. In P
 
 Management connects to `hookferry_management` on `127.0.0.1:5433` as `management_svc`, and Flyway creates its tables (`src/main/resources/db/migration/`) at the first start.
 
-- **Configuration from `deploy/.env`.** Runs on this machine read the git-ignored `deploy/.env`, so its secrets live in one file. The import works whether the run starts in the repository root or in `management-service/`, which is where `spring-boot:run` and most IDEs start it. Environment variables override its values. An invalid seed setting stops the service at startup with a message that names the variable and never its value.
+- **Configuration from `deploy/.env`.** Runs on this machine read the git-ignored `deploy/.env`, so its secrets live in one file. The import works whether the run starts in the repository root or in `management-service/`, which is where `spring-boot:run` and most IDEs start it. Environment variables override its values. A missing `MANAGEMENT_DB_PASSWORD` or `HOOKFERRY_INTERNAL_TOKEN`, or an invalid token or seed setting, stops the service at startup with a message that names the variable and never its value.
 - **Development seed.** With `HOOKFERRY_DEV_SEED_ENABLED=true`, as `deploy/.env.example` sets it, every start creates or updates one project and one Generic endpoint with fixed IDs. The endpoint uses `HOOKFERRY_DEV_SEED_TOKEN` as its ingest token and `HOOKFERRY_DEV_SEED_DESTINATION` as its destination. A start with unchanged settings changes nothing, and a changed token or destination raises the endpoint's `config_version` by 1. The seed is off when the variable is unset.
 
 ```bash
@@ -58,6 +58,17 @@ docker compose -f deploy/docker-compose.yml -f deploy/docker-compose.dev.yml exe
 #  status | config_version
 # --------+----------------
 #  ACTIVE |              1
+```
+
+- **Internal configuration API.** `GET /internal/v1/ingestion/endpoints` and `/internal/v1/delivery/endpoints`, each also with `/{endpointId}`, give Ingestion and Delivery their own view of every endpoint. The ingestion view carries the ingest token only as its SHA-256 hash, and the delivery view carries the destination and nothing of the token. Every request needs `Authorization: Bearer <HOOKFERRY_INTERNAL_TOKEN>`; the contract, including the hash encoding and the errors, is in [`docs/api/internal-configuration-api.md`](docs/api/internal-configuration-api.md).
+- **Security.** Spring Security, stateless and deny-by-default: only `GET /actuator/health` (and its `liveness` and `readiness` groups) is open, the internal API needs the token, and anything else gets 401, or 403 with the token. There is no login, session or cookie. A missing or malformed `HOOKFERRY_INTERNAL_TOKEN` stops the service at startup; it must be at least 43 characters, from at least 32 random bytes.
+- **Errors** are RFC 9457 Problem Details with a `type` of `urn:hookferry:problem:<code>` and the request's `correlationId`, also for requests that never reach a controller.
+
+```bash
+INTERNAL_TOKEN=$(sed -n 's/^HOOKFERRY_INTERNAL_TOKEN=//p' deploy/.env)
+curl -s -H "Authorization: Bearer $INTERNAL_TOKEN" http://127.0.0.1:8091/internal/v1/ingestion/endpoints
+# {"endpoints":[{"endpointId":"edc2df1c-…","configVersion":1,"status":"ACTIVE","sourceType":"GENERIC","ingestTokenSha256":"…"}]}
+curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8091/internal/v1/ingestion/endpoints   # 401
 ```
 
 - **Tests never read `deploy/.env` and never touch the local databases.** Their classpath activates the `test` profile, which turns the import off, and every integration test class starts its own PostgreSQL in Testcontainers. The image is the local stack's `postgres:18.7-alpine`, pinned by digest. Testcontainers also starts its clean-up helper, `testcontainers/ryuk:0.14.0`. Docker must be running for `./mvnw verify`.

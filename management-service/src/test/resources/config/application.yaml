@@ -3,3 +3,8 @@
 spring:
   profiles:
     active: test
+
+hookferry:
+  internal-api:
+    # A fixed dummy for tests, not a secret.
+    token: test-only-internal-token-not-a-secret-0123456789

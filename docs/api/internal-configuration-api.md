@@ -1,0 +1,117 @@
+# Internal configuration API, version 1
+
+Management serves each endpoint's configuration to the two services that keep copies of it: Ingestion and Delivery (S4). Each gets its own view, holding only what it needs. Since S3.
+
+## Access
+
+- Only on Management's own port: `127.0.0.1:8091` on this machine, and the internal network from S13. The edge never routes `/internal/**`.
+- Every request sends `Authorization: Bearer <HOOKFERRY_INTERNAL_TOKEN>`. The scheme name may be in any case. Management compares the SHA-256 digests of the presented and configured tokens in constant time.
+- A missing or wrong token gets `401` with `WWW-Authenticate: Bearer`.
+- Only the four `GET` requests below are allowed. Any other path or method gets `401` without the token and `403` with it.
+- No sessions: Management sets no cookie, and every request authenticates on its own.
+- M1-4 replaces the shared token with OAuth2 client credentials and the scope `config.read`.
+
+## Requests
+
+| Request | Answer |
+| --- | --- |
+| `GET /internal/v1/ingestion/endpoints` | `200` with `{"endpoints": [ingestion view, …]}` |
+| `GET /internal/v1/ingestion/endpoints/{endpointId}` | `200` with one ingestion view |
+| `GET /internal/v1/delivery/endpoints` | `200` with `{"endpoints": [delivery view, …]}` |
+| `GET /internal/v1/delivery/endpoints/{endpointId}` | `200` with one delivery view |
+
+- Lists hold every endpoint, `DISABLED` and `DELETED` ones included: a deleted endpoint stays as a tombstone, so copies learn of the deletion. They are ordered by `endpointId` and not paged; a list is an object so that a page cursor can be added later.
+- `configVersion` starts at 1 and rises by 1 with every change to an endpoint. A consumer applies a view only if its `configVersion` is higher than the one it holds.
+- Responses are `application/json`. The examples use the development seed's IDs and made-up token values.
+
+### Ingestion view
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `endpointId` | UUID | The endpoint |
+| `configVersion` | integer | Version of this configuration |
+| `status` | `ACTIVE`, `DISABLED` or `DELETED` | Only `ACTIVE` endpoints accept webhooks |
+| `sourceType` | `GENERIC` | `GITHUB` arrives in M2 |
+| `ingestTokenSha256` | string | The hash of the ingest token, never the token |
+
+`ingestTokenSha256` is **SHA-256 over the token's UTF-8 bytes, as 64 lowercase hexadecimal characters**.
+
+- To store it in `endpoint_replica.ingest_token_sha256 bytea`, decode the hexadecimal to its 32 bytes, for example with `HexFormat.of().parseHex(value)`.
+- To match a webhook, compute SHA-256 over the UTF-8 bytes of the `{token}` in `/hooks/{token}` and look up those 32 bytes.
+- To check a value by hand: `printf %s "$TOKEN" | sha256sum`.
+
+```json
+{
+  "endpoints": [
+    {
+      "endpointId": "edc2df1c-cc35-4cef-a36d-48edc088de06",
+      "configVersion": 1,
+      "status": "ACTIVE",
+      "sourceType": "GENERIC",
+      "ingestTokenSha256": "50089b62e3e055198ea7a9b04b597203e56cc6a080b90aeb0a5a532922138910"
+    }
+  ]
+}
+```
+
+### Delivery view
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `endpointId` | UUID | The endpoint |
+| `projectId` | UUID | Its project |
+| `name` | string, at most 100 characters | Its name |
+| `configVersion` | integer | Version of this configuration |
+| `status` | `ACTIVE`, `DISABLED` or `DELETED` | |
+| `destinationUrl` | string | Where events are delivered. It may hold credentials, so never log it |
+
+```json
+{
+  "endpointId": "edc2df1c-cc35-4cef-a36d-48edc088de06",
+  "projectId": "421da14a-2bca-4fd7-b7d5-954265e1f82b",
+  "name": "Development endpoint",
+  "configVersion": 1,
+  "status": "ACTIVE",
+  "destinationUrl": "http://localhost:8099/hook"
+}
+```
+
+## Errors
+
+Errors are RFC 9457 Problem Details (`application/problem+json`) with `type`, `title`, `status`, `detail`, `instance` and `correlationId`; `correlationId` equals the response's `X-Correlation-ID` header.
+
+| Status | `type` | When |
+| --- | --- | --- |
+| 400 | `urn:hookferry:problem:bad-request` | `endpointId` is not a UUID, or the path is malformed (for example it contains `;`) |
+| 401 | `urn:hookferry:problem:unauthorized` | The token is missing or wrong |
+| 403 | `urn:hookferry:problem:forbidden` | A valid token, but a path or method without a rule |
+| 404 | `urn:hookferry:problem:endpoint-not-found` | No endpoint has this ID |
+| 500 | `urn:hookferry:problem:internal-server-error` | Anything unexpected, for example the database is down |
+
+```json
+{
+  "type": "urn:hookferry:problem:endpoint-not-found",
+  "title": "Not Found",
+  "status": 404,
+  "detail": "No endpoint has this ID.",
+  "instance": "/internal/v1/delivery/endpoints/0b9e5a1c-3d2f-4e6a-8b7c-9d0e1f2a3b4c",
+  "correlationId": "5f0c3a8e-2b1d-4c6e-9a7f-8e1d2c3b4a59"
+}
+```
+
+## Compatibility
+
+Within version 1, fields are only ever added, and consumers ignore fields they don't know. A breaking change becomes `/internal/v2`, served alongside version 1 until both consumers have moved.
+
+## Try it
+
+With the local infrastructure and Management running, in Git Bash from the repository root:
+
+```bash
+INTERNAL_TOKEN=$(sed -n 's/^HOOKFERRY_INTERNAL_TOKEN=//p' deploy/.env)
+curl -s -H "Authorization: Bearer $INTERNAL_TOKEN" http://127.0.0.1:8091/internal/v1/ingestion/endpoints
+curl -s -H "Authorization: Bearer $INTERNAL_TOKEN" http://127.0.0.1:8091/internal/v1/delivery/endpoints
+curl -s -i http://127.0.0.1:8091/internal/v1/delivery/endpoints     # 401 without the token
+```
+
+The OpenAPI description (springdoc) is not generated yet; this page is the contract until it is.

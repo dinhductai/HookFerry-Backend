@@ -5,8 +5,8 @@ spring:
     # The Compose PostgreSQL, for runs on this machine; containers set SPRING_DATASOURCE_URL (S13).
     url: jdbc:postgresql://localhost:5433/hookferry_management
     username: management_svc
-    # Required: the service does not start without it.
-    password: ${MANAGEMENT_DB_PASSWORD}
+    # Required: the service does not start without it (RequiredSecrets).
+    password: ${MANAGEMENT_DB_PASSWORD:}
     hikari:
       data-source-properties:
         # Keeps PostgreSQL's error detail, which can quote column values such as an ingest token in a
@@ -32,6 +32,10 @@ logging:
       console: ecs
 
 hookferry:
+  internal-api:
+    # Required: Ingestion and Delivery send it as a Bearer token, and the service does not start without it.
+    # At least 43 characters, from at least 32 random bytes.
+    token: ${HOOKFERRY_INTERNAL_TOKEN:}
   dev-seed:
     # Off unless HOOKFERRY_DEV_SEED_ENABLED=true; then the token and destination are required.
     enabled: ${HOOKFERRY_DEV_SEED_ENABLED:false}
