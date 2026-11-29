@@ -148,6 +148,7 @@ docker compose -f deploy/docker-compose.yml -f deploy/docker-compose.dev.yml dow
 
 - Compose reads `deploy/.env` automatically, because it sits next to the first Compose file. A missing or empty value stops Compose with an error that names the variable.
 - `config` without `--quiet`, and `docker inspect`, print the secrets in plain text.
+- PostgreSQL starts with `log_error_verbosity=terse`, `log_parameter_max_length_on_error=0`, `log_parameter_max_length=0` and `log_statement=none`. Its log then no longer quotes stored values in the detail of a constraint error, nor bind parameters, nor successful statements. A failed statement's text is still logged, so SQL typed by hand with literal values is quoted, and so is a value that fails to parse; never type a secret into `psql`. TD-14 in [`docs/engineering/tech-debt.md`](docs/engineering/tech-debt.md) lists what remains. A change to these settings applies when the container is recreated: `up -d --wait` recreates only `postgres` and keeps its volume.
 - **Reset, which deletes every stored event and message:** `docker compose -f deploy/docker-compose.yml -f deploy/docker-compose.dev.yml down -v` removes the volumes `hookferry_postgres-data` and `hookferry_rabbitmq-data`. Only then do PostgreSQL (through `deploy/postgres/init/`) and RabbitMQ take new credentials from `deploy/.env`.
 
 ### 3. Connect
