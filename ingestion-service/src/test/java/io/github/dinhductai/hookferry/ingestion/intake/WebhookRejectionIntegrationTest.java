@@ -134,6 +134,27 @@ class WebhookRejectionIntegrationTest {
     }
 
     @Test
+    void logsNoTokenForAPathWithAnExtraSegment(CapturedOutput output) throws Exception {
+        HttpResponse<String> response = send("POST", "/hooks/" + ACTIVE_TOKEN + "/extra", "{}");
+
+        assertThat(response.statusCode()).isEqualTo(404);
+        assertThat(output).doesNotContain(ACTIVE_TOKEN);
+    }
+
+    @Test
+    void logsNoTokenForARequestTargetTomcatRefuses(CapturedOutput output) throws Exception {
+        RawHttp.Response response = RawHttp.exchange(
+                port,
+                "POST /hooks/" + ACTIVE_TOKEN + "?filter={a|b} HTTP/1.1\r\nHost: localhost\r\nContent-Length: 0\r\n"
+                        + "Connection: close\r\n",
+                new byte[0]);
+
+        assertThat(response.status()).isEqualTo(400);
+        assertThat(response.body()).doesNotContain(ACTIVE_TOKEN);
+        assertThat(output).doesNotContain(ACTIVE_TOKEN);
+    }
+
+    @Test
     void refusesADeclaredBodyOneByteOverTheLimit(CapturedOutput output) throws Exception {
         HttpResponse<String> response = http.send(
                 HttpRequest.newBuilder(uri("/hooks/" + ACTIVE_TOKEN))

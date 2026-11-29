@@ -133,7 +133,7 @@ Errors are Problem Details with the request's `correlationId`; their `instance` 
 - **The source address** is the TCP peer. `X-Forwarded-For` and `Forwarded` are stored as headers but never trusted (TD-22).
 - **The body limit** applies while the body streams, also without a Content-Length. A Content-Length over the limit is refused before any byte is read. For a body far over the limit, Tomcat reads at most 2 MB more after answering, then closes the connection; a client still sending may see the connection reset instead of the 413 (TD-24). Each 413 is logged as `Webhook rejected: body too large` with the endpoint ID; a stored per-endpoint counter arrives with Ingestion's status API (TD-20).
 - **A 503 or a lost answer does not prove that nothing was stored.** If the connection to PostgreSQL fails during the commit, or the client disconnects after the commit, the event may be stored although the provider saw no 200. A provider that sends it again then creates a second event. Delivery is at-least-once; deduplication of GitHub deliveries arrives in M2 (FR-17).
-- **Logs** never contain the token, the query string, a header value or the body: an accepted webhook logs its event ID, endpoint ID and body size.
+- **Logs** never contain the token, the query string, a header value or the body: an accepted webhook logs its event ID, endpoint ID and body size. Two framework loggers that would quote a refused request's path, Spring MVC's `PageNotFound` and Tomcat's `Http11Processor`, are raised to `error` and `warn` in Ingestion, so their other diagnostic lines are not logged either.
 
 | Variable or setting | Default | Meaning |
 | --- | --- | --- |

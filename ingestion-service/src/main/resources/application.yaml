@@ -50,6 +50,12 @@ logging:
     format:
       # JSON log lines in Elastic Common Schema; MDC values such as correlationId become fields.
       console: ecs
+  level:
+    # Both would quote the request path, and a webhook's path holds its ingest token: Spring MVC logs "No mapping for
+    # POST /hooks/<token>/extra" at WARN, and Tomcat logs the request target it refuses, such as one with an
+    # unencoded '{' in the query string, at INFO. Their other lines are lost with them; the answers stay the same.
+    org.springframework.web.servlet.PageNotFound: error
+    org.apache.coyote.http11.Http11Processor: warn
 
 hookferry:
   ingestion:
