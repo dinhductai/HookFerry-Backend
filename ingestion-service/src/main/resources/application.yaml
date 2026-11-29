@@ -12,12 +12,32 @@ spring:
         # Keeps PostgreSQL's error detail, which can quote column values such as a token hash in a unique-key
         # violation, out of exception messages and logs.
         logServerErrorDetail: false
+      # Milliseconds a request waits for a free database connection before it fails, so a webhook gets 503 quickly
+      # while PostgreSQL is down. It bounds connection acquisition only, not the whole request: reading the body and
+      # running the statements are not limited by it.
+      connection-timeout: 2000
+  servlet:
+    multipart:
+      # Webhook bodies are stored as raw bytes; a multipart/form-data body must reach the controller unparsed.
+      enabled: false
+  mvc:
+    formcontent:
+      filter:
+        # The filter would read a PUT, PATCH or DELETE form body into memory without a limit before the 405.
+        enabled: false
+  web:
+    resources:
+      # No static files: an unknown path is a plain 404, without the path in the error.
+      add-mappings: false
 
 server:
   # No authentication until M1-4, so listen on loopback only.
   # Containers override this with SERVER_ADDRESS=0.0.0.0 (S13).
   address: 127.0.0.1
   port: 8092
+  # The source address stored with an event is the TCP peer. X-Forwarded-For and Forwarded are stored as headers but
+  # never trusted; which proxy to trust is decided with the edge (S13).
+  forward-headers-strategy: none
 
 management:
   endpoints:
@@ -30,8 +50,17 @@ logging:
     format:
       # JSON log lines in Elastic Common Schema; MDC values such as correlationId become fields.
       console: ecs
+  level:
+    # Both would quote the request path, and a webhook's path holds its ingest token: Spring MVC logs "No mapping for
+    # POST /hooks/<token>/extra" at WARN, and Tomcat logs the request target it refuses, such as one with an
+    # unencoded '{' in the query string, at INFO. Their other lines are lost with them; the answers stay the same.
+    org.springframework.web.servlet.PageNotFound: error
+    org.apache.coyote.http11.Http11Processor: warn
 
 hookferry:
+  ingestion:
+    # Bytes; a larger body gets 413 and is not stored (FR-13). 1 MiB.
+    max-body-size: ${HOOKFERRY_INGESTION_MAX_BODY_BYTES:1048576}
   internal-api:
     # Required: sent to Management as a Bearer token, and the service does not start without it.
     # At least 43 characters, from at least 32 random bytes; the same value Management checks.
