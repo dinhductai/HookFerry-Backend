@@ -13,7 +13,7 @@ This repository holds the Java services. The dashboard lives in [HookFerry-Front
 | `delivery-service` | 8093 | Delivers accepted events to their destinations, with retries and crash recovery |
 | `contracts` | — | Message records and names shared by the services; no Spring, no business logic |
 
-The services are walking-skeleton applications for now: each starts, reports its health and adds a correlation ID to every request. Management also stores endpoints in its own PostgreSQL database, seeds one development endpoint and serves the internal configuration API (S3). Ingestion and Delivery keep their own copies of that configuration, reconciled from Management at startup and every 60 seconds (S4). Ingestion accepts webhooks durably at `POST /hooks/{token}` (S5). The other features arrive task by task.
+The services are walking-skeleton applications for now: each starts, reports its health and adds a correlation ID to every request. Management also stores endpoints in its own PostgreSQL database, seeds one development endpoint and serves the internal configuration API (S3). Ingestion and Delivery keep their own copies of that configuration, reconciled from Management at startup and every 60 seconds (S4). Ingestion accepts webhooks durably at `POST /hooks/{token}` (S5) and publishes each one to RabbitMQ through its outbox (S6). The other features arrive task by task.
 
 ## Prerequisites
 
@@ -108,7 +108,7 @@ Tests replace Management with WireMock 3.13.2 (test scope only) and switch the s
 
 ### Ingestion: durable webhook acceptance
 
-`POST http://127.0.0.1:8092/hooks/{token}` accepts a webhook for the ACTIVE endpoint whose ingest token is `{token}`; the edge publishes it on port 8081 from S13. Ingestion finds the endpoint in its local replica only, so it keeps accepting webhooks while Management is down. Nothing is published yet: the outbox relay arrives in S6.
+`POST http://127.0.0.1:8092/hooks/{token}` accepts a webhook for the ACTIVE endpoint whose ingest token is `{token}`; the edge publishes it on port 8081 from S13. Ingestion finds the endpoint in its local replica only, so it keeps accepting webhooks while Management or RabbitMQ is down. The [outbox relay](#ingestion-outbox-relay) publishes each accepted event.
 
 | Answer | When | Stored |
 | --- | --- | --- |
@@ -151,6 +151,72 @@ webhook -i -H 'Content-Type: application/json' --data-binary @sample.json   # 20
 compose_psql -d hookferry_ingestion -c "select event_id, body_size, encode(body_sha256, 'hex') from intake_event"
 sha256sum sample.json                                                         # the same hash
 ```
+
+### Ingestion: outbox relay
+
+The relay publishes every `PENDING` outbox record as an [`event.accepted` v1 message](docs/api/event-accepted-v1.md) and marks it `DISPATCHED` only after RabbitMQ has confirmed the message and has not returned it. It runs on a thread of its own, `outbox-relay`: one run as the service starts, then `HOOKFERRY_OUTBOX_POLL_INTERVAL` after the end of each run, so runs never overlap. Configuration reconciliation runs on Spring's scheduler thread, so neither delays the other.
+
+- **A run** takes up to 50 due records, the earliest due first, and handles them one after the other. For each, it:
+  1. puts the record's stored correlation ID into the logging context;
+  2. counts the attempt and sets the next one's time, before anything is published;
+  3. loads the event, builds the message and publishes it to the durable topic exchange `hookferry.events` with the routing key `event.accepted`: persistent, with the mandatory flag and a correlated publisher confirm;
+  4. waits up to 5 s for the confirm, then marks the record `DISPATCHED` and clears `last_error`, or stores the reason and leaves it `PENDING`.
+
+  No database transaction, connection or row lock is held while it waits, and only one event's body is in memory at a time.
+- **Ingestion declares only `hookferry.events`**, each time a connection to RabbitMQ opens. Delivery declares its queue `delivery.events` (S7). Until then every message comes back as a return, and records stay `PENDING`.
+- **Retries.** The next attempt comes 1 s after the first, then 2 s, 4 s and so on, doubling up to 60 s, and repeats every 60 s for as long as it takes; nothing gives up on a record.
+- **At least once.** If the service stops, or the `DISPATCHED` update fails, after RabbitMQ has confirmed a message, the record stays `PENDING` and the same message, with the same `message_id`, is published again after its backoff. A confirm timeout can do the same, because RabbitMQ may still have the message. Delivery ignores a message ID it has already processed (S7).
+
+| `last_error` | Meaning | The run |
+| --- | --- | --- |
+| `RETURNED` | Confirmed, but returned first: no queue is bound for `event.accepted`, for example before Delivery has declared `delivery.events` | Goes on |
+| `NACKED` | RabbitMQ refused the message, or its channel closed before the confirm, for example because `hookferry.events` is missing (TD-29) | Goes on |
+| `TIMEOUT` | No confirm within 5 s | Stops |
+| `CONNECTION_FAILED` | No connection could be opened: RabbitMQ is down or unreachable, the TCP connect or AMQP handshake timed out, or the login or virtual host was refused | Stops |
+| `PUBLISH_FAILED` | The connection was open but sending failed: a channel could not be opened in time, or an I/O error | Stops |
+| `UNEXPECTED` | Any other error while building or sending the message: a bug, logged with its stack frames and no message | Goes on |
+
+A run that stops leaves the remaining records due for the next run without counting an attempt, so a broker that is down is waited on once per run, not once per record.
+
+- **While RabbitMQ is down**, webhooks still get 200, and the health endpoint stays `UP`: Ingestion's health has no RabbitMQ check, because the broker does not stop it from accepting (TD-31). Each run tries one record, and that attempt logs Spring's `Attempting to connect` and one warning (TD-28). Once RabbitMQ is back, every waiting record is published at its next attempt, at most 60 s later.
+- **Required settings:** `RABBITMQ_DEFAULT_USER`, `RABBITMQ_DEFAULT_PASS` and `RABBITMQ_DEFAULT_VHOST` from `deploy/.env`, the values Compose gives RabbitMQ. Without one of them the service does not start, with a message that names the variable and never its value. A broker that is configured but down does not stop it: nothing connects at startup.
+- **Logs:** `Outbox record dispatched` (info) and `Outbox publish failed; the record stays pending` (warning) carry `messageId`, `eventId`, `attempt` and, for a failure, `reason` and `nextAttemptAt`, with the record's `correlationId`. They never carry the body, a header, the query string or an exception message. Spring logs the AMQP user and virtual host when it connects, never the password.
+
+| Limit | Value | Bounds |
+| --- | --- | --- |
+| `spring.rabbitmq.connection-timeout` | 5 s | The TCP connect; the client's default is 60 s |
+| AMQP handshake | 10 s | Logging in once connected; the client's default |
+| `spring.rabbitmq.channel-rpc-timeout` | 5 s | Each channel request, such as opening a channel or switching it to confirms; Spring's default is 10 min |
+| `hookferry.outbox.confirm-timeout` | 5 s | The wait for one publish's confirm |
+| Writing the message | None | A broker that blocks publishers, for example on a memory or disk alarm, holds the write until the alarm ends (TD-27) |
+
+| Variable or setting | Default | Meaning |
+| --- | --- | --- |
+| `HOOKFERRY_OUTBOX_POLL_INTERVAL` | `500ms` | Time from the end of one relay run to the start of the next |
+| `hookferry.outbox.batch-size` | `50` | The most records one run publishes |
+| `hookferry.outbox.confirm-timeout` | `5s` | How long one publish waits for its confirm |
+
+Watch the outbox, and see a message arrive before Delivery exists, in Git Bash from the repository root, with `compose_psql` and `webhook` from the sections above. `rabbitmqadmin` runs inside the RabbitMQ container and takes the login from that container's own environment, so no password appears in a command:
+
+```bash
+compose_rabbitmqadmin() {
+  docker compose -f deploy/docker-compose.yml -f deploy/docker-compose.dev.yml exec -T rabbitmq sh -c \
+    'RABBITMQADMIN_USERNAME="$RABBITMQ_DEFAULT_USER" RABBITMQADMIN_PASSWORD="$RABBITMQ_DEFAULT_PASS" RABBITMQADMIN_TARGET_VHOST="$RABBITMQ_DEFAULT_VHOST" rabbitmqadmin --non-interactive "$@"' \
+    rabbitmqadmin "$@"
+}
+webhook -H 'Content-Type: application/json' --data-binary @sample.json
+compose_psql -d hookferry_ingestion -c 'select message_id, status, last_error, publish_attempts, next_attempt_at from outbox_message'
+# PENDING and RETURNED, publish_attempts growing: no queue yet
+compose_rabbitmqadmin declare queue --name delivery.events --durable true
+compose_rabbitmqadmin declare binding --source hookferry.events --destination-type queue --destination delivery.events --routing-key 'event.*'
+# DISPATCHED at the record's next attempt
+compose_rabbitmqadmin get messages --queue delivery.events --count 1 --ack-mode ack_requeue_true
+compose_rabbitmqadmin delete queue --name delivery.events
+```
+
+Delete the queue afterwards: Delivery declares `delivery.events` with its dead-letter settings in S7, and RabbitMQ refuses to declare an existing queue again with other arguments.
+
+Tests use a RabbitMQ from the same pinned image (Testcontainers) and switch the relay's schedule off (`hookferry.outbox.scheduled=false`), so each test runs the relay itself; the schedule tests switch it back on. A paused container stands in for a broker that stops answering.
 
 ## Local infrastructure
 
