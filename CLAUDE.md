@@ -38,7 +38,7 @@ Approved sources of truth (28 Nov 2026). Never change their decisions silently:
 
 - Java packages live under `io.github.dinhductai.hookferry.<service>` and are organised by feature.
 - Commits follow Conventional Commits. Scopes: `management`, `ingestion`, `delivery`, `bff`, `discovery`, `contracts`, `deploy`, `build`, `ci`, `docs`.
-- Branches are named like `feature/s1-backend-build-skeleton`, one task per branch.
+- Branches are named like `feature/s5-durable-acceptance` or `chore/s1-backend-build-skeleton`, one task per branch (prefixes in the `git-workflow` skill).
 - Code, comments, docs and commit messages are in English.
 - No secrets in code, configuration, tests or commits. `.env` files and `deploy/secrets/` are git-ignored.
 - Commands are written for Git Bash. In PowerShell, use `.\mvnw.cmd` and `curl.exe`. Docker's PostgreSQL is on host port 5433, because 5432 is taken locally.
@@ -56,7 +56,7 @@ Approved sources of truth (28 Nov 2026). Never change their decisions silently:
 ## Definition of Done
 
 - The task's acceptance criteria and verification steps pass.
-- `./mvnw verify` passes, including the formatting check once it is enabled.
+- `./mvnw verify` passes, including the Spotless formatting check (`./mvnw spotless:apply` fixes formatting).
 - The self-review is done, and its findings are fixed or reported.
 - The diff has no secrets, generated artifacts or unrelated changes.
 - Docs are updated where behaviour, contracts, setup or decisions changed, with an ADR when a decision had alternatives.
