@@ -116,4 +116,48 @@ class IntakeRepositoriesIntegrationTest {
                         UUID.randomUUID(), UUID.randomUUID(), null, OffsetDateTime.now(ZoneOffset.UTC)))
                 .isInstanceOf(DataIntegrityViolationException.class);
     }
+
+    @Test
+    void readsTheStoredEventBackExactly() {
+        UUID eventId = UUID.randomUUID();
+        byte[] hash = new byte[32];
+        hash[0] = 1;
+        hash[31] = (byte) 0xff;
+        ReceivedWebhook webhook = new ReceivedWebhook(
+                UUID.randomUUID(),
+                RECEIVED,
+                "test-correlation_2",
+                "203.0.113.7",
+                "a=1&a=2",
+                List.of(
+                        new ReceivedHeader("X-Test", "first"),
+                        new ReceivedHeader("X-Test", "second"),
+                        new ReceivedHeader("X-Quote", "\"quoted\" \\ value")),
+                null,
+                BODY,
+                null);
+        events.insert(eventId, webhook, hash);
+
+        StoredEvent stored = events.findStored(eventId).orElseThrow();
+
+        assertThat(stored.eventId()).isEqualTo(eventId);
+        assertThat(stored.endpointId()).isEqualTo(webhook.endpointId());
+        assertThat(stored.receivedAt()).isEqualTo(RECEIVED);
+        assertThat(stored.sourceAddress()).isEqualTo("203.0.113.7");
+        assertThat(stored.queryString()).isEqualTo("a=1&a=2");
+        assertThat(stored.headers())
+                .containsExactly(
+                        List.of("X-Test", "first"),
+                        List.of("X-Test", "second"),
+                        List.of("X-Quote", "\"quoted\" \\ value"));
+        assertThat(stored.contentType()).isNull();
+        assertThat(stored.body()).isEqualTo(BODY);
+        assertThat(stored.bodySha256()).isEqualTo(hash);
+        assertThat(stored.toString()).doesNotContain("quoted", "a=1");
+    }
+
+    @Test
+    void findsNoStoredEventForAnUnknownId() {
+        assertThat(events.findStored(UUID.randomUUID())).isEmpty();
+    }
 }
