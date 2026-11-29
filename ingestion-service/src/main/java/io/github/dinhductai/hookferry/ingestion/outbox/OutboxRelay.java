@@ -55,7 +55,14 @@ public class OutboxRelay {
         this.batchSize = properties.batchSize();
     }
 
-    /** What a run did. */
+    /**
+     * What a run did.
+     *
+     * @param dispatched records this run changed to DISPATCHED
+     * @param failed attempts that ended without that change: a failed publish, an interruption, a storage failure, or
+     *     a record that changed while it was published
+     * @param skipped whether the run did nothing because another one was still going on
+     */
     public record RelayRun(int dispatched, int failed, boolean skipped) {
 
         static final RelayRun SKIPPED = new RelayRun(0, 0, true);
@@ -167,19 +174,19 @@ public class OutboxRelay {
     }
 
     private Result dispatched(DueOutboxRecord record, int attempt, PublishOutcome outcome) {
-        if (outbox.markDispatched(record.messageId(), attempt, utc(clock.instant()))) {
-            log.atInfo()
-                    .addKeyValue("messageId", record.messageId())
-                    .addKeyValue("eventId", record.eventId())
-                    .addKeyValue("attempt", attempt)
-                    .addKeyValue("attemptId", outcome.attemptId())
-                    .log("Outbox record dispatched");
-        } else {
+        if (!outbox.markDispatched(record.messageId(), attempt, utc(clock.instant()))) {
             log.atWarn()
                     .addKeyValue("messageId", record.messageId())
                     .addKeyValue("attempt", attempt)
                     .log("Outbox record changed during its attempt; it was published and left as it is");
+            return new Result(true, false, Next.CONTINUE);
         }
+        log.atInfo()
+                .addKeyValue("messageId", record.messageId())
+                .addKeyValue("eventId", record.eventId())
+                .addKeyValue("attempt", attempt)
+                .addKeyValue("attemptId", outcome.attemptId())
+                .log("Outbox record dispatched");
         return new Result(true, true, Next.CONTINUE);
     }
 

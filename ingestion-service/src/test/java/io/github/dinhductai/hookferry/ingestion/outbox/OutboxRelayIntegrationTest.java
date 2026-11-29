@@ -128,6 +128,8 @@ class OutboxRelayIntegrationTest {
         clock.set(T0);
         jdbc.sql("drop trigger if exists test_only_refuse_dispatch on outbox_message")
                 .update();
+        jdbc.sql("drop trigger if exists test_only_skip_dispatch on outbox_message")
+                .update();
         jdbc.sql("truncate outbox_message, intake_event").update();
         if (!direct.isOpen()) {
             direct = TestBroker.directConnection(BROKER);
@@ -421,6 +423,25 @@ class OutboxRelayIntegrationTest {
         assertThat(nextAttemptAt(jdbc, messageId))
                 .as("1 s after the failure, not 1 s after the start")
                 .isEqualTo(T0.plusSeconds(8));
+    }
+
+    @Test
+    void countsNoDispatchWhenTheRecordWasNotMarkedDispatched() throws Exception {
+        bindDurableQueue();
+        UUID messageId = messageIdOf(jdbc, accept("test-correlation_9", bodyWithMarker(), null));
+        // A BEFORE trigger that returns null skips the update, as a record changed by someone else would.
+        jdbc.sql("""
+                        create or replace function test_only_skip_dispatch() returns trigger language plpgsql as $$
+                        begin return null; end $$""").update();
+        jdbc.sql("""
+                        create trigger test_only_skip_dispatch before update on outbox_message for each row
+                        when (new.status = 'DISPATCHED') execute function test_only_skip_dispatch()""").update();
+
+        RelayRun run = relay.runOnce();
+
+        assertThat(channel.messageCount(QUEUE)).as("published and confirmed").isEqualTo(1);
+        assertThat(outboxRow(jdbc, messageId)).containsEntry("status", "PENDING");
+        assertThat(run).as("no record became DISPATCHED").isEqualTo(new RelayRun(0, 1, false));
     }
 
     private UUID accept(String correlationId, byte[] body, String traceparent) {
