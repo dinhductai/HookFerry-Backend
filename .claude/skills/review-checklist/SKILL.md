@@ -1,9 +1,9 @@
 ---
-name: code-review
+name: review-checklist
 description: "How to review a HookFerry change and report findings by severity with file and line references. Use for the self-review before reporting a task as done, when the owner asks for a review, or when reviewing a pull request."
 ---
 
-# Code review
+# Review checklist
 
 Review the diff against the task card, the architecture rules in `CLAUDE.md`, and the stack skill (`backend-development` or `frontend-development`). Report real findings only; "No findings" is a valid result.
 
