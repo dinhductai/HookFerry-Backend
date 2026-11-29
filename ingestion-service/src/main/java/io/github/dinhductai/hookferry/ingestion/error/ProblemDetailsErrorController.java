@@ -20,10 +20,8 @@ class ProblemDetailsErrorController implements ErrorController {
     @RequestMapping("${server.error.path:${error.path:/error}}")
     ResponseEntity<ProblemDetail> error(HttpServletRequest request) {
         HttpStatus status = statusOf(request);
-        String failedPath = request.getAttribute(RequestDispatcher.ERROR_REQUEST_URI) instanceof String path
-                ? path
-                : request.getRequestURI();
-        return Problems.response(status, Problems.codeOf(status.value()), null, failedPath);
+        // The instance is the fixed "/": the failed request's path is never reflected (see Problems).
+        return Problems.response(status, Problems.codeOf(status.value()), null, request);
     }
 
     private static HttpStatus statusOf(HttpServletRequest request) {
