@@ -16,6 +16,26 @@ spring:
       # while PostgreSQL is down. It bounds connection acquisition only, not the whole request: reading the body and
       # running the statements are not limited by it.
       connection-timeout: 2000
+  rabbitmq:
+    # The Compose RabbitMQ, for runs on this machine; containers set SPRING_RABBITMQ_HOST (S13). Only the outbox relay
+    # talks to it: webhooks are accepted while it is down.
+    host: localhost
+    port: 5672
+    # Required: the service does not start without them (RequiredSecrets). The values Compose gives RabbitMQ.
+    username: ${RABBITMQ_DEFAULT_USER:}
+    password: ${RABBITMQ_DEFAULT_PASS:}
+    virtual-host: ${RABBITMQ_DEFAULT_VHOST:}
+    # Bounds on reaching the broker, separate from the relay's confirm timeout (hookferry.outbox.confirm-timeout):
+    # the TCP connect (the client's default is 60 s), and each channel request such as opening a channel or switching
+    # it to confirms (Spring's default is 10 min). The AMQP handshake keeps the client's own 10 s limit.
+    connection-timeout: 5s
+    channel-rpc-timeout: 5s
+    # Every publish is confirmed or refused by the broker, correlated with its own CorrelationData, and published with
+    # the mandatory flag, so a message no queue takes comes back as a return instead of being dropped.
+    publisher-confirm-type: correlated
+    publisher-returns: true
+    template:
+      mandatory: true
   servlet:
     multipart:
       # Webhook bodies are stored as raw bytes; a multipart/form-data body must reach the controller unparsed.
@@ -44,6 +64,11 @@ management:
     web:
       exposure:
         include: health
+  health:
+    rabbit:
+      # Ingestion keeps accepting webhooks while RabbitMQ is down, so the broker must not turn its health DOWN; the
+      # records waiting in the outbox are reported from M1-9 (pending-ingestion indicator) and M1-10 (metrics).
+      enabled: false
 
 logging:
   structured:
