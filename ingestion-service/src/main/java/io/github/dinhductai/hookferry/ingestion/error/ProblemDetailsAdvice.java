@@ -1,5 +1,8 @@
 package io.github.dinhductai.hookferry.ingestion.error;
 
+import io.github.dinhductai.hookferry.ingestion.intake.PayloadTooLargeException;
+import io.github.dinhductai.hookferry.ingestion.intake.UnknownEndpointException;
+import io.github.dinhductai.hookferry.ingestion.intake.UnreadableBodyException;
 import jakarta.servlet.http.HttpServletRequest;
 import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
@@ -28,6 +31,34 @@ import org.springframework.web.servlet.mvc.method.annotation.ResponseEntityExcep
 class ProblemDetailsAdvice extends ResponseEntityExceptionHandler {
 
     private static final Logger log = LoggerFactory.getLogger(ProblemDetailsAdvice.class);
+
+    /** FR-12: unknown, rotated, disabled and deleted endpoints get the same answer, and nothing is stored. */
+    @ExceptionHandler(UnknownEndpointException.class)
+    ResponseEntity<ProblemDetail> unknownEndpoint(UnknownEndpointException exception, HttpServletRequest request) {
+        return Problems.response(
+                HttpStatus.NOT_FOUND,
+                "endpoint-not-found",
+                "No endpoint accepts webhooks at this address.",
+                request.getRequestURI());
+    }
+
+    /** FR-13: the body is over the limit; nothing is stored. The controller has logged the rejection. */
+    @ExceptionHandler(PayloadTooLargeException.class)
+    ResponseEntity<ProblemDetail> payloadTooLarge(PayloadTooLargeException tooLarge, HttpServletRequest request) {
+        return Problems.response(
+                HttpStatus.CONTENT_TOO_LARGE,
+                "payload-too-large",
+                "The body is larger than the limit of " + tooLarge.limitBytes() + " bytes.",
+                request.getRequestURI());
+    }
+
+    /** The client stopped sending, so the answer most likely never reaches it; nothing is stored. */
+    @ExceptionHandler(UnreadableBodyException.class)
+    ResponseEntity<ProblemDetail> unreadableBody(UnreadableBodyException exception, HttpServletRequest request) {
+        log.atInfo().log("Webhook body could not be read");
+        return Problems.response(
+                HttpStatus.BAD_REQUEST, "bad-request", "The request body could not be read.", request.getRequestURI());
+    }
 
     /**
      * The database could not be reached, a statement failed, or the commit failed: nothing was acknowledged. A failure
