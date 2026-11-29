@@ -17,6 +17,7 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.web.HttpRequestMethodNotSupportedException;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestMethod;
 import org.springframework.web.bind.annotation.RestController;
 
 /**
@@ -48,10 +49,21 @@ class WebhookController {
     }
 
     /**
-     * Mapped for every method, so this handler answers each one itself: with a POST-only mapping, Spring MVC would
-     * answer OPTIONS with 200 on its own, and FR-12 allows only POST.
+     * Mapped for every method, so this handler answers each one itself (FR-12 allows only POST). OPTIONS must be
+     * listed: Spring MVC answers it with 200 on its own unless a mapping declares it. Tomcat refuses TRACE before
+     * Spring MVC sees it.
      */
-    @RequestMapping("/hooks/{token}")
+    @RequestMapping(
+            path = "/hooks/{token}",
+            method = {
+                RequestMethod.POST,
+                RequestMethod.GET,
+                RequestMethod.HEAD,
+                RequestMethod.PUT,
+                RequestMethod.PATCH,
+                RequestMethod.DELETE,
+                RequestMethod.OPTIONS
+            })
     ResponseEntity<AcceptedWebhook> receive(@PathVariable String token, HttpServletRequest request)
             throws HttpRequestMethodNotSupportedException {
         if (!HttpMethod.POST.matches(request.getMethod())) {
