@@ -392,6 +392,37 @@ class OutboxRelayIntegrationTest {
         assertThat(outboxRow(jdbc, messageId).get("publish_attempts")).isEqualTo(1);
     }
 
+    @Test
+    void backsOffFromTheEndOfAFailedPublishNotFromItsStart() throws Exception {
+        bindDurableQueue();
+        accept("test-correlation_8-warm-up", bodyWithMarker(), null);
+        assertThat(relay.runOnce().dispatched())
+                .as("connection and channel open")
+                .isEqualTo(1);
+        UUID messageId = messageIdOf(jdbc, accept("test-correlation_8", bodyWithMarker(), null));
+        RelayRun run;
+
+        TestBroker.pause(BROKER);
+        try {
+            CompletableFuture<RelayRun> waiting = CompletableFuture.supplyAsync(relay::runOnce);
+            await().atMost(Duration.ofSeconds(5)).until(() -> publisher.unconfirmedCount() == 1);
+            // The publish outlasts its 1 s backoff: it fails 7 s after the attempt started.
+            clock.set(T0.plusSeconds(7));
+            run = waiting.get(15, TimeUnit.SECONDS);
+        } finally {
+            TestBroker.unpause(BROKER);
+        }
+
+        assertThat(run).isEqualTo(new RelayRun(0, 1, false));
+        assertThat(outboxRow(jdbc, messageId))
+                .containsEntry("status", "PENDING")
+                .containsEntry("publish_attempts", 1)
+                .containsEntry("last_error", "TIMEOUT");
+        assertThat(nextAttemptAt(jdbc, messageId))
+                .as("1 s after the failure, not 1 s after the start")
+                .isEqualTo(T0.plusSeconds(8));
+    }
+
     private UUID accept(String correlationId, byte[] body, String traceparent) {
         ReceivedWebhook webhook = new ReceivedWebhook(
                 OutboxFixtures.ENDPOINT,

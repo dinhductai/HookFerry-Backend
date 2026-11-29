@@ -112,7 +112,7 @@ class OutboxMessageRepositoryIntegrationTest {
     void marksDispatchedAndClearsTheLastErrorOnlyAtTheSameAttempt() {
         UUID messageId = pending(NOW, "correlation-dispatch", null);
         outbox.startAttempt(messageId, 0, 1, utc(NOW.plusSeconds(1)));
-        outbox.recordFailure(messageId, 1, PublishFailure.RETURNED);
+        outbox.recordFailure(messageId, 1, PublishFailure.RETURNED, utc(NOW.plusSeconds(1)));
         outbox.startAttempt(messageId, 1, 2, utc(NOW.plusSeconds(2)));
 
         assertThat(outbox.markDispatched(messageId, 1, utc(NOW)))
@@ -129,24 +129,30 @@ class OutboxMessageRepositoryIntegrationTest {
         assertThat(outbox.markDispatched(messageId, 2, utc(NOW)))
                 .as("already dispatched")
                 .isFalse();
-        assertThat(outbox.recordFailure(messageId, 2, PublishFailure.TIMEOUT))
+        assertThat(outbox.recordFailure(messageId, 2, PublishFailure.TIMEOUT, utc(NOW.plusSeconds(9))))
                 .as("a late failure")
                 .isFalse();
         assertThat(outboxRow(jdbc, messageId)).containsEntry("last_error", null);
     }
 
     @Test
-    void recordsAFailureAndKeepsTheRecordPending() {
+    void recordsAFailureWithItsNextAttemptAndKeepsTheRecordPending() {
         UUID messageId = pending(NOW, "correlation-failure", null);
         outbox.startAttempt(messageId, 0, 1, utc(NOW.plusSeconds(1)));
 
-        assertThat(outbox.recordFailure(messageId, 1, PublishFailure.NACKED)).isTrue();
+        assertThat(outbox.recordFailure(messageId, 1, PublishFailure.NACKED, utc(NOW.plusSeconds(6))))
+                .isTrue();
 
-        assertThat(outboxRow(jdbc, messageId))
+        Map<String, Object> row = outboxRow(jdbc, messageId);
+        assertThat(row)
                 .containsEntry("status", "PENDING")
                 .containsEntry("publish_attempts", 1)
                 .containsEntry("last_error", "NACKED")
                 .containsEntry("dispatched_at", null);
+        assertThat(((Timestamp) row.get("next_attempt_at")).toInstant()).isEqualTo(NOW.plusSeconds(6));
+        assertThat(outbox.recordFailure(messageId, 2, PublishFailure.TIMEOUT, utc(NOW)))
+                .as("another attempt's failure")
+                .isFalse();
     }
 
     private UUID pending(Instant createdAt, String correlationId, String traceparent) {

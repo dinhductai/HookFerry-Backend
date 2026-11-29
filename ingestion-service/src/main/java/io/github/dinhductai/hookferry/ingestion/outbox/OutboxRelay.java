@@ -126,9 +126,11 @@ public class OutboxRelay {
 
     private Result attempt(DueOutboxRecord record) {
         int attempt = OutboxBackoff.nextAttempt(record.publishAttempts());
-        Instant nextAttemptAt = clock.instant().plus(OutboxBackoff.delayAfter(attempt));
+        // Stands if the attempt never reports back (a crash, an interruption, a failed update): the record is due
+        // again only after its backoff. A known failure measures the backoff from its own end instead.
+        Instant dueIfNoOutcome = clock.instant().plus(OutboxBackoff.delayAfter(attempt));
         try {
-            if (!outbox.startAttempt(record.messageId(), record.publishAttempts(), attempt, utc(nextAttemptAt))) {
+            if (!outbox.startAttempt(record.messageId(), record.publishAttempts(), attempt, utc(dueIfNoOutcome))) {
                 log.atDebug()
                         .addKeyValue("messageId", record.messageId())
                         .log("Outbox record skipped: it changed since it was read");
@@ -141,7 +143,7 @@ public class OutboxRelay {
             if (outcome.dispatched()) {
                 return dispatched(record, attempt, outcome);
             }
-            return failed(record, attempt, outcome.failure(), nextAttemptAt);
+            return failed(record, attempt, outcome.failure());
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             log.atInfo()
@@ -181,8 +183,9 @@ public class OutboxRelay {
         return new Result(true, true, Next.CONTINUE);
     }
 
-    private Result failed(DueOutboxRecord record, int attempt, PublishFailure failure, Instant nextAttemptAt) {
-        outbox.recordFailure(record.messageId(), attempt, failure);
+    private Result failed(DueOutboxRecord record, int attempt, PublishFailure failure) {
+        Instant nextAttemptAt = afterBackoff(attempt);
+        outbox.recordFailure(record.messageId(), attempt, failure, utc(nextAttemptAt));
         log.atWarn()
                 .addKeyValue("messageId", record.messageId())
                 .addKeyValue("eventId", record.eventId())
@@ -195,12 +198,17 @@ public class OutboxRelay {
 
     private Result recordUnexpected(DueOutboxRecord record, int attempt) {
         try {
-            outbox.recordFailure(record.messageId(), attempt, PublishFailure.UNEXPECTED);
+            outbox.recordFailure(record.messageId(), attempt, PublishFailure.UNEXPECTED, utc(afterBackoff(attempt)));
         } catch (DataAccessException e) {
             logStorageUnavailable(e);
             return new Result(true, false, Next.STOP);
         }
         return new Result(true, false, Next.CONTINUE);
+    }
+
+    /** The attempt's backoff, measured from now: the end of the failed attempt. */
+    private Instant afterBackoff(int attempt) {
+        return clock.instant().plus(OutboxBackoff.delayAfter(attempt));
     }
 
     private static void logStorageUnavailable(DataAccessException e) {

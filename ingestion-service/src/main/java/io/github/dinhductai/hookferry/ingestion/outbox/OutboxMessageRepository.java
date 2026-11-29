@@ -45,7 +45,7 @@ public class OutboxMessageRepository {
 
     private static final String RECORD_FAILURE = """
             update outbox_message
-            set last_error = :reason
+            set last_error = :reason, next_attempt_at = :nextAttemptAt
             where message_id = :messageId and status = 'PENDING' and publish_attempts = :attempt
             """;
 
@@ -124,15 +124,18 @@ public class OutboxMessageRepository {
     }
 
     /**
-     * Records why this attempt failed; the record stays PENDING until its next attempt.
+     * Records why this attempt failed and when the next one is due, measured from the failure: a publish that waited
+     * for its confirm must not use up its own backoff. The record stays PENDING. When the outcome is not known, for
+     * example after a crash, nothing calls this, and the time {@link #startAttempt} set stays.
      *
      * @return {@code false} if the record is no longer PENDING at this attempt
      */
-    boolean recordFailure(UUID messageId, int attempt, PublishFailure reason) {
+    boolean recordFailure(UUID messageId, int attempt, PublishFailure reason, OffsetDateTime nextAttemptAt) {
         return jdbc.sql(RECORD_FAILURE)
                         .param("messageId", messageId)
                         .param("attempt", attempt)
                         .param("reason", reason.name())
+                        .param("nextAttemptAt", nextAttemptAt)
                         .update()
                 == 1;
     }
