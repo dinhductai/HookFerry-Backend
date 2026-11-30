@@ -131,6 +131,30 @@ class EventAcceptedConsumerIntegrationTest {
     }
 
     @Test
+    void deadLettersAKnownMessageIdCarryingAnotherStoredEvent() throws Exception {
+        UUID messageA = UUID.randomUUID();
+        UUID eventA = UUID.randomUUID();
+        UUID eventB = UUID.randomUUID();
+        publish(TestMessages.valid(messageA, eventA, utf8("{\"a\":1}")));
+        publish(TestMessages.valid(UUID.randomUUID(), eventB, utf8("{\"b\":2}")));
+        await().atMost(WAIT).until(() -> count("delivery_run") == 2);
+
+        // Message A's ID, carrying event B exactly as Delivery stored it.
+        publish(TestMessages.valid(messageA, eventB, utf8("{\"b\":2}")));
+
+        await().atMost(WAIT).until(() -> deadLetters() == 1 && drained());
+        assertThat(counts()).isEqualTo(List.of(2L, 2L, 2L, 0L));
+        assertThat(jdbc.sql("select event_id from processed_message where message_id = :id")
+                        .param("id", messageA)
+                        .query(UUID.class)
+                        .single())
+                .as("still event A")
+                .isEqualTo(eventA);
+        GetResponse deadLetter = channel.basicGet(Messaging.DELIVERY_EVENTS_DEAD_LETTER_QUEUE, true);
+        assertThat(deadLetter.getProps().getMessageId()).isEqualTo(messageA.toString());
+    }
+
+    @Test
     void deadLettersAMalformedMessageAndGoesOnWithTheNext() throws Exception {
         UUID malformedId = UUID.randomUUID();
         UUID eventId = UUID.randomUUID();
