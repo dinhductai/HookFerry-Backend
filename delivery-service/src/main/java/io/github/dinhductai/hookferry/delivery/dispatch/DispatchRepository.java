@@ -1,0 +1,266 @@
+package io.github.dinhductai.hookferry.delivery.dispatch;
+
+import java.time.OffsetDateTime;
+import java.util.List;
+import java.util.Optional;
+import java.util.UUID;
+import org.jspecify.annotations.Nullable;
+import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.stereotype.Repository;
+import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.json.JsonMapper;
+
+/**
+ * The dispatcher's SQL on {@code delivery_run} and {@code delivery_attempt}. Every state change is a conditional
+ * update on the run's status and attempt number, so a worker or recovery that acts on an outdated view changes
+ * nothing. Call these inside the store's short transactions only.
+ */
+@Repository
+class DispatchRepository {
+
+    // One due run, locked; a run another worker has locked is skipped, not waited for. Only the run row is locked.
+    private static final String LOCK_NEXT_DUE = """
+            select r.run_id, r.event_id, r.kind, r.destination_url, e.endpoint_id, e.correlation_id
+            from delivery_run r
+            join event e using (event_id)
+            where r.status = 'QUEUED' and r.next_attempt_at <= :now
+            order by r.next_attempt_at
+            limit 1
+            for update of r skip locked
+            """;
+
+    private static final String SET_DESTINATION = """
+            update delivery_run set destination_url = :destinationUrl
+            where run_id = :runId and status = 'QUEUED' and destination_url is null
+            """;
+
+    private static final String DEFER = """
+            update delivery_run set next_attempt_at = :nextAttemptAt
+            where run_id = :runId and status = 'QUEUED'
+            """;
+
+    private static final String START_ATTEMPT = """
+            update delivery_run
+            set status = 'IN_PROGRESS', attempt_count = attempt_count + 1, lease_expires_at = :leaseExpiresAt
+            where run_id = :runId and status = 'QUEUED'
+            returning attempt_count
+            """;
+
+    private static final String INSERT_ATTEMPT = """
+            insert into delivery_attempt (attempt_id, run_id, attempt_number, started_at)
+            values (:attemptId, :runId, :attemptNumber, :startedAt)
+            """;
+
+    private static final String FIND_CONTENT = """
+            select headers::text as headers, body from event where event_id = :eventId
+            """;
+
+    // The fence: only the worker of the run's current attempt, while the run is still IN_PROGRESS, may finish it.
+    private static final String FINISH_RUN = """
+            update delivery_run set status = :status, finished_at = :finishedAt, lease_expires_at = null
+            where run_id = :runId and status = 'IN_PROGRESS' and attempt_count = :attemptNumber
+            """;
+
+    private static final String FINISH_ATTEMPT = """
+            update delivery_attempt
+            set finished_at = :finishedAt, outcome = :outcome, status_code = :statusCode, duration_ms = :durationMillis,
+                response_headers = cast(:responseHeaders as jsonb), response_excerpt = :responseExcerpt,
+                error_detail = :errorDetail
+            where run_id = :runId and attempt_number = :attemptNumber and outcome is null
+            """;
+
+    // Runs whose lease has expired, locked; a run whose outcome is being recorded right now is skipped.
+    private static final String LOCK_EXPIRED = """
+            select r.run_id, r.event_id, r.attempt_count, e.correlation_id
+            from delivery_run r
+            join event e using (event_id)
+            where r.status = 'IN_PROGRESS' and r.lease_expires_at <= :now
+            order by r.lease_expires_at
+            limit :limit
+            for update of r skip locked
+            """;
+
+    private static final String INTERRUPT_ATTEMPT = """
+            update delivery_attempt
+            set finished_at = :finishedAt, outcome = 'INTERRUPTED', error_detail = :errorDetail
+            where run_id = :runId and attempt_number = :attemptNumber and outcome is null
+            """;
+
+    private static final String REQUEUE = """
+            update delivery_run set status = 'QUEUED', lease_expires_at = null, next_attempt_at = :nextAttemptAt
+            where run_id = :runId and status = 'IN_PROGRESS' and attempt_count = :attemptNumber
+            """;
+
+    private static final TypeReference<List<List<String>>> HEADER_PAIRS = new TypeReference<>() {};
+
+    private final JdbcClient jdbc;
+    private final JsonMapper json;
+
+    DispatchRepository(JdbcClient jdbc, JsonMapper json) {
+        this.jdbc = jdbc;
+        this.json = json;
+    }
+
+    Optional<DueRun> lockNextDue(OffsetDateTime now) {
+        return jdbc.sql(LOCK_NEXT_DUE)
+                .param("now", now)
+                .query((row, rowNumber) -> new DueRun(
+                        row.getObject("run_id", UUID.class),
+                        row.getObject("event_id", UUID.class),
+                        row.getString("kind"),
+                        row.getString("destination_url"),
+                        row.getObject("endpoint_id", UUID.class),
+                        row.getString("correlation_id")))
+                .optional();
+    }
+
+    /** Takes the snapshot of a destination that was missing when the run was created. */
+    void setDestination(UUID runId, String destinationUrl) {
+        requireOne(
+                jdbc.sql(SET_DESTINATION)
+                        .param("runId", runId)
+                        .param("destinationUrl", destinationUrl)
+                        .update(),
+                "set the destination of");
+    }
+
+    void defer(UUID runId, OffsetDateTime nextAttemptAt) {
+        requireOne(
+                jdbc.sql(DEFER)
+                        .param("runId", runId)
+                        .param("nextAttemptAt", nextAttemptAt)
+                        .update(),
+                "defer");
+    }
+
+    /** @return the new attempt's number */
+    int startAttempt(UUID runId, OffsetDateTime leaseExpiresAt) {
+        return jdbc.sql(START_ATTEMPT)
+                .param("runId", runId)
+                .param("leaseExpiresAt", leaseExpiresAt)
+                .query(Integer.class)
+                .optional()
+                .orElseThrow(() -> new IllegalStateException("A locked QUEUED run could not be started"));
+    }
+
+    void insertAttempt(UUID attemptId, UUID runId, int attemptNumber, OffsetDateTime startedAt) {
+        jdbc.sql(INSERT_ATTEMPT)
+                .param("attemptId", attemptId)
+                .param("runId", runId)
+                .param("attemptNumber", attemptNumber)
+                .param("startedAt", startedAt)
+                .update();
+    }
+
+    EventContent findContent(UUID eventId) {
+        return jdbc.sql(FIND_CONTENT)
+                .param("eventId", eventId)
+                .query((row, rowNumber) ->
+                        new EventContent(json.readValue(row.getString("headers"), HEADER_PAIRS), row.getBytes("body")))
+                .single();
+    }
+
+    /** @return {@code false} if the run is no longer IN_PROGRESS with this attempt: a stale worker */
+    boolean finishRun(UUID runId, int attemptNumber, String status, OffsetDateTime finishedAt) {
+        return jdbc.sql(FINISH_RUN)
+                        .param("runId", runId)
+                        .param("attemptNumber", attemptNumber)
+                        .param("status", status)
+                        .param("finishedAt", finishedAt)
+                        .update()
+                == 1;
+    }
+
+    void finishAttempt(UUID runId, int attemptNumber, AttemptResult result, OffsetDateTime finishedAt) {
+        List<List<String>> headers = result.responseHeaders();
+        ErrorDetail detail = result.errorDetail();
+        requireOne(
+                jdbc.sql(FINISH_ATTEMPT)
+                        .param("runId", runId)
+                        .param("attemptNumber", attemptNumber)
+                        .param("finishedAt", finishedAt)
+                        .param("outcome", result.outcome().name())
+                        .param("statusCode", result.statusCode())
+                        .param("durationMillis", result.durationMillis())
+                        .param("responseHeaders", headers == null ? null : json.writeValueAsString(headers))
+                        .param("responseExcerpt", result.responseExcerpt())
+                        .param("errorDetail", detail == null ? null : detail.name())
+                        .update(),
+                "finish the attempt of");
+    }
+
+    List<ExpiredRun> lockExpired(OffsetDateTime now, int limit) {
+        return jdbc.sql(LOCK_EXPIRED)
+                .param("now", now)
+                .param("limit", limit)
+                .query((row, rowNumber) -> new ExpiredRun(
+                        row.getObject("run_id", UUID.class),
+                        row.getObject("event_id", UUID.class),
+                        row.getInt("attempt_count"),
+                        row.getString("correlation_id")))
+                .list();
+    }
+
+    /**
+     * @return {@code false} if the attempt was already finished, or never inserted: the run is queued again either
+     *     way
+     */
+    boolean interruptAttempt(UUID runId, int attemptNumber, OffsetDateTime finishedAt) {
+        return jdbc.sql(INTERRUPT_ATTEMPT)
+                        .param("runId", runId)
+                        .param("attemptNumber", attemptNumber)
+                        .param("finishedAt", finishedAt)
+                        .param("errorDetail", ErrorDetail.LEASE_EXPIRED.name())
+                        .update()
+                == 1;
+    }
+
+    void requeue(UUID runId, int attemptNumber, OffsetDateTime nextAttemptAt) {
+        requireOne(
+                jdbc.sql(REQUEUE)
+                        .param("runId", runId)
+                        .param("attemptNumber", attemptNumber)
+                        .param("nextAttemptAt", nextAttemptAt)
+                        .update(),
+                "queue again");
+    }
+
+    /** The row is locked by this transaction, so anything but one changed row is a bug: roll everything back. */
+    private static void requireOne(int changed, String action) {
+        if (changed != 1) {
+            throw new IllegalStateException("Could not " + action + " a locked run");
+        }
+    }
+
+    /**
+     * A due QUEUED run, locked by this transaction.
+     *
+     * @param destinationUrl its snapshot, or {@code null} if the replica did not hold the endpoint when it was created;
+     *     never logged
+     */
+    record DueRun(
+            UUID runId,
+            UUID eventId,
+            String kind,
+            @Nullable String destinationUrl,
+            UUID endpointId,
+            String correlationId) {
+
+        @Override
+        public String toString() {
+            return "DueRun[runId=" + runId + ", eventId=" + eventId + "]";
+        }
+    }
+
+    /** What an attempt sends of the stored event. */
+    record EventContent(List<List<String>> headers, byte[] body) {
+
+        @Override
+        public String toString() {
+            return "EventContent[headers=" + headers.size() + ", bodyBytes=" + body.length + "]";
+        }
+    }
+
+    /** An IN_PROGRESS run whose lease has expired, locked by this transaction. */
+    record ExpiredRun(UUID runId, UUID eventId, int attemptNumber, String correlationId) {}
+}
