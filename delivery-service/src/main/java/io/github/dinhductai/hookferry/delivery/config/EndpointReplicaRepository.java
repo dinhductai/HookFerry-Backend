@@ -1,6 +1,8 @@
 package io.github.dinhductai.hookferry.delivery.config;
 
 import java.time.OffsetDateTime;
+import java.util.Optional;
+import java.util.UUID;
 import org.jspecify.annotations.Nullable;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Repository;
@@ -49,6 +51,17 @@ public class EndpointReplicaRepository {
                         .param("syncedAt", syncedAt)
                         .update()
                 == 1;
+    }
+
+    /**
+     * The endpoint's destination URL as the replica holds it, whatever the endpoint's status, if the replica holds the
+     * endpoint. The URL may hold credentials: never log it.
+     */
+    public Optional<String> findDestinationUrl(UUID endpointId) {
+        return jdbc.sql("select destination_url from endpoint_replica where endpoint_id = :endpointId")
+                .param("endpointId", endpointId)
+                .query(String.class)
+                .optional();
     }
 
     /** How many endpoints the replica holds, and when it last applied a version. */
