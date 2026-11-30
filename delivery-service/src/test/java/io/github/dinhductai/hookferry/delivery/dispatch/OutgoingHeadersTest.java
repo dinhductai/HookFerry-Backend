@@ -60,9 +60,10 @@ class OutgoingHeadersTest {
                 "X-Correlation-ID",
                 "traceparent",
                 "tracestate",
-                "baggage"
+                "baggage",
+                "Cookie"
             })
-    void removesHopByHopClientSetAndTracingHeadersWhateverTheirCase(String name) {
+    void removesHopByHopClientSetTracingAndCookieHeadersWhateverTheirCase(String name) {
         for (String spelling : List.of(name, name.toLowerCase(), name.toUpperCase())) {
             List<Header> outgoing = OutgoingHeaders.forAttempt(
                     List.of(List.of(spelling, "test-only-value"), List.of("X-Kept", "yes")), EVENT, RUN, 1, "INITIAL");
@@ -87,6 +88,30 @@ class OutgoingHeadersTest {
                 "INITIAL");
 
         // Content-Type is named by a Connection header, so it is removed and never added back.
+        assertThat(names(outgoing))
+                .containsExactly(
+                        "X-Kept",
+                        "X-HookFerry-Event-Id",
+                        "X-HookFerry-Run-Id",
+                        "X-HookFerry-Attempt",
+                        "X-HookFerry-Run-Kind");
+    }
+
+    @Test
+    void removesEveryCookieLineWhateverItsCaseOrValue() {
+        List<Header> outgoing = OutgoingHeaders.forAttempt(
+                List.of(
+                        List.of("Cookie", "test_only_session=test-only-secret"),
+                        List.of("X-Kept", "yes"),
+                        List.of("cookie", "a=1; b=2"),
+                        List.of("COOKIE", ""),
+                        // A value the client could not send: removed, not refused.
+                        List.of("cOoKiE", "café=1")),
+                EVENT,
+                RUN,
+                1,
+                "INITIAL");
+
         assertThat(names(outgoing))
                 .containsExactly(
                         "X-Kept",

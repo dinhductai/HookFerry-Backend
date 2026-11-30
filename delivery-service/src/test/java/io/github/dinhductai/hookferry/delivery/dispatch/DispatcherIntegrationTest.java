@@ -83,6 +83,7 @@ class DispatcherIntegrationTest {
     private static final Instant NOW = Instant.parse("2026-11-30T10:00:00Z");
     private static final String TOKEN = "test-only-destination-token";
     private static final String SECRET_HEADER_VALUE = "test-only-secret-header-value";
+    private static final String SECRET_COOKIE_VALUE = "test-only-secret-cookie-value";
     private static final String CORRELATION = "test-correlation_dispatch";
 
     /** Everything Ingestion could have stored, mixed case, with every kind of header that must not be forwarded. */
@@ -108,7 +109,9 @@ class DispatcherIntegrationTest {
             List.of("X-HookFerry-Run-Id", "spoofed"),
             List.of("x-hookferry-attempt", "99"),
             List.of("Authorization", "Bearer " + SECRET_HEADER_VALUE),
+            List.of("Cookie", "test_only_session=" + SECRET_COOKIE_VALUE),
             List.of("X-Test-Only", "first"),
+            List.of("cookie", "test_only_second=1"),
             List.of("X-Test-Only", "second"));
 
     private final SingleConnectionDataSource connection = TestDatabase.singleConnection(POSTGRES);
@@ -188,9 +191,11 @@ class DispatcherIntegrationTest {
                 "X-Correlation-ID",
                 "traceparent",
                 "tracestate",
-                "baggage")) {
+                "baggage",
+                "Cookie")) {
             assertThat(received.containsHeader(absent)).as(absent).isFalse();
         }
+        assertThat(received.getCookies()).isEmpty();
         assertThat(received.getHeader("Host")).isEqualTo("localhost:" + DESTINATION.getPort());
     }
 
@@ -341,6 +346,7 @@ class DispatcherIntegrationTest {
         assertThat(output.getOut())
                 .doesNotContain(TOKEN)
                 .doesNotContain(SECRET_HEADER_VALUE)
+                .doesNotContain(SECRET_COOKIE_VALUE)
                 .doesNotContain("test-only-body-marker")
                 .doesNotContain("test-only failure");
     }
