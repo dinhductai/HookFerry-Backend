@@ -1,9 +1,9 @@
 # 0004. Dispatch runs with leases fenced by the attempt number, and no transaction during HTTP
 
-- **Status:** Proposed. It records the S8 decisions the owner approved on 2026-11-30, and the outcome rules S8 had to define. It becomes Accepted with the owner's review of S8.
+- **Status:** Accepted on 2026-11-30, with the owner's review of S8 (PR #11). It records the S8 decisions the owner approved on 2026-11-30, and the outcome rules S8 had to define.
 - **Date:** 2026-11-30
 - **Deciders:** project owner
-- **Related:** S8 (implementation plan), K3 and M1-6, ADR 0003, TD-37 to TD-40
+- **Related:** S8 (implementation plan), PR #11, K3 and M1-6, ADR 0003, TD-37 to TD-40
 
 ## Context
 
