@@ -39,6 +39,7 @@ import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Primary;
 import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.jdbc.datasource.SingleConnectionDataSource;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.testcontainers.junit.jupiter.Container;
@@ -110,7 +111,8 @@ class DispatcherIntegrationTest {
             List.of("X-Test-Only", "first"),
             List.of("X-Test-Only", "second"));
 
-    private final JdbcClient jdbc = TestDatabase.jdbcClient(POSTGRES);
+    private final SingleConnectionDataSource connection = TestDatabase.singleConnection(POSTGRES);
+    private final JdbcClient jdbc = JdbcClient.create(connection);
 
     @Autowired
     private Dispatcher dispatcher;
@@ -132,8 +134,9 @@ class DispatcherIntegrationTest {
     }
 
     @AfterEach
-    void stopTheDispatcher() {
+    void stopTheDispatcherAndCloseTheTestConnection() {
         dispatcher.stop();
+        connection.destroy();
     }
 
     @Test

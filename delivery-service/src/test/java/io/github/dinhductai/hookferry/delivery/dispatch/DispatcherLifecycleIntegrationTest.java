@@ -40,6 +40,7 @@ import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Primary;
 import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.jdbc.datasource.SingleConnectionDataSource;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.testcontainers.junit.jupiter.Container;
@@ -84,7 +85,8 @@ class DispatcherLifecycleIntegrationTest {
     private static final Instant NOW = Instant.parse("2026-11-30T10:00:00Z");
     private static final Duration LEASE = Duration.ofSeconds(60);
 
-    private final JdbcClient jdbc = TestDatabase.jdbcClient(POSTGRES);
+    private final SingleConnectionDataSource connection = TestDatabase.singleConnection(POSTGRES);
+    private final JdbcClient jdbc = JdbcClient.create(connection);
 
     @Autowired
     private Dispatcher dispatcher;
@@ -106,8 +108,9 @@ class DispatcherLifecycleIntegrationTest {
     }
 
     @AfterEach
-    void stopTheDispatcher() {
+    void stopTheDispatcherAndCloseTheTestConnection() {
         dispatcher.stop();
+        connection.destroy();
     }
 
     @Test
@@ -122,9 +125,7 @@ class DispatcherLifecycleIntegrationTest {
 
         dispatcher.start();
 
-        await().atMost(Duration.ofSeconds(10))
-                .until(() -> correlationByRun.keySet().stream()
-                        .allMatch(run -> status(run).equals("SUCCEEDED")));
+        await().atMost(Duration.ofSeconds(10)).until(() -> runsIn("SUCCEEDED") == correlationByRun.size());
         List<LoggedRequest> requests = DESTINATION.findAll(anyRequestedFor(anyUrl()));
         assertThat(requests).hasSize(20);
         assertThat(requests.stream().map(request -> UUID.fromString(request.getHeader("X-HookFerry-Run-Id"))))
@@ -221,8 +222,7 @@ class DispatcherLifecycleIntegrationTest {
             busy.add(queue("test-correlation_busy_" + i));
         }
         dispatcher.start();
-        await().atMost(Duration.ofSeconds(2))
-                .until(() -> busy.stream().allMatch(run -> status(run).equals("IN_PROGRESS")));
+        await().atMost(Duration.ofSeconds(2)).until(() -> runsIn("IN_PROGRESS") == busy.size());
 
         UUID crashed = queue("test-correlation_crashed");
         jdbc.sql("""
@@ -263,5 +263,12 @@ class DispatcherLifecycleIntegrationTest {
 
     private String status(UUID runId) {
         return TestRuns.run(jdbc, runId).status();
+    }
+
+    private int runsIn(String status) {
+        return jdbc.sql("select count(*) from delivery_run where status = :status")
+                .param("status", status)
+                .query(Integer.class)
+                .single();
     }
 }

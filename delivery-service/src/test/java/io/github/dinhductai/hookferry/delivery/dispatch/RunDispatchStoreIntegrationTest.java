@@ -38,6 +38,7 @@ import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Primary;
 import org.springframework.dao.DataAccessException;
 import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.jdbc.datasource.SingleConnectionDataSource;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -72,7 +73,8 @@ class RunDispatchStoreIntegrationTest {
     private static final String DESTINATION = "http://localhost:8099/test-only-hook?token=test-only";
     private static final String REPLICA_DESTINATION = "http://localhost:8099/test-only-replica";
 
-    private final JdbcClient jdbc = TestDatabase.jdbcClient(POSTGRES);
+    private final SingleConnectionDataSource connection = TestDatabase.singleConnection(POSTGRES);
+    private final JdbcClient jdbc = JdbcClient.create(connection);
     private final ExecutorService threads = Executors.newCachedThreadPool();
 
     @Autowired
@@ -102,8 +104,9 @@ class RunDispatchStoreIntegrationTest {
     }
 
     @AfterEach
-    void stopThreads() {
+    void stopThreadsAndCloseTheTestConnection() {
         threads.shutdownNow();
+        connection.destroy();
     }
 
     @Test
