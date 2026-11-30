@@ -111,7 +111,9 @@ class RunWorker {
         Recorded recorded;
         try {
             recorded = store.record(attempt, result);
-        } catch (DataAccessException | TransactionException e) {
+        } catch (RuntimeException e) {
+            // Whatever failed, the transaction rolled back and the request was sent: leave the run to lease recovery,
+            // and let the worker pause instead of reporting this as a failed claim.
             fields(log.atWarn(), attempt, result)
                     .addKeyValue("errorType", e.getClass().getName())
                     .log("Attempt outcome not stored; the run is sent again once its lease expires");

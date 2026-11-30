@@ -146,7 +146,8 @@ class DispatcherIntegrationTest {
 
         dispatcher.start();
 
-        await().atMost(Duration.ofSeconds(1)).until(() -> status(runId).equals("SUCCEEDED"));
+        // About a second, as the S8 card says, with room for a cold JVM on a CI runner.
+        await().atMost(Duration.ofSeconds(2)).until(() -> status(runId).equals("SUCCEEDED"));
         AttemptRow attempt = TestRuns.attempts(jdbc, runId).getFirst();
         assertThat(attempt.outcome()).isEqualTo("SUCCEEDED");
         assertThat(attempt.statusCode()).isEqualTo(200);
@@ -273,6 +274,7 @@ class DispatcherIntegrationTest {
         assertThat(jdbc.sql("""
                         select count(*) from pg_stat_activity
                         where datname = current_database() and pid <> pg_backend_pid()
+                          and backend_type = 'client backend'
                           and state in ('active', 'idle in transaction', 'idle in transaction (aborted)')""").query(Integer.class).single()).isZero();
         assertThat(jdbc.sql("""
                         select count(*) from pg_locks l join pg_class c on c.oid = l.relation

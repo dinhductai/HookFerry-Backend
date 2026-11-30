@@ -75,6 +75,17 @@ class RunWorkerTest {
     }
 
     @Test
+    void leavesTheRunToRecoveryWhateverMadeTheRecordingFail() throws Exception {
+        AttemptResult delivered = AttemptResult.responded(200, 5, List.of(), new byte[0], null);
+        when(sender.send(any(), any(), any())).thenReturn(delivered);
+        when(store.record(ATTEMPT, delivered)).thenThrow(new IllegalStateException("test-only"));
+
+        assertThat(worker.runOnce()).isEqualTo(Pass.NOT_RECORDED);
+
+        verify(sender, times(1)).send(any(), any(), any());
+    }
+
+    @Test
     void recordsNothingWhenInterruptedWhileSending() throws Exception {
         when(sender.send(any(), any(), any())).thenThrow(new InterruptedException());
 
