@@ -44,6 +44,15 @@ management:
       # health DOWN; the queue depth is graphed from M1-10.
       enabled: false
 
+springdoc:
+  # The OpenAPI description of the query API only, at /v3/api-docs (JSON) and /v3/api-docs.yaml (S9). There is no
+  # Swagger UI. Like the API itself, it is for the local network: the edge never routes it (S13).
+  api-docs:
+    # On by choice; set explicitly, so springdoc does not warn that it is on by default.
+    enabled: true
+  paths-to-match: /api/**
+  writer-with-order-by-keys: true
+
 logging:
   structured:
     format:

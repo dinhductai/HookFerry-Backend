@@ -35,6 +35,8 @@
         <!-- Test only: stands in for Management in the Ingestion and Delivery tests (S4). The standalone jar shades
              its own Jetty and Jackson, so they cannot clash with Spring Boot's. -->
         <wiremock.version>3.13.2</wiremock.version>
+        <!-- Delivery's OpenAPI description (S9): the API document only, with no UI. Built against Spring Boot 4.2.0. -->
+        <springdoc.version>3.2.1</springdoc.version>
     </properties>
 
     <dependencyManagement>
@@ -48,6 +50,11 @@
                 <groupId>org.wiremock</groupId>
                 <artifactId>wiremock-standalone</artifactId>
                 <version>${wiremock.version}</version>
+            </dependency>
+            <dependency>
+                <groupId>org.springdoc</groupId>
+                <artifactId>springdoc-openapi-starter-webmvc-api</artifactId>
+                <version>${springdoc.version}</version>
             </dependency>
         </dependencies>
     </dependencyManagement>
