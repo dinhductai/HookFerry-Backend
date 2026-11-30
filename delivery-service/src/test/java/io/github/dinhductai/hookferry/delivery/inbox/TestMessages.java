@@ -65,6 +65,14 @@ public final class TestMessages {
         return message(messageId, JSON.writeValueAsBytes(envelope));
     }
 
+    /** A message whose x-correlation-id header and envelope carry {@code correlationId}. */
+    public static Message message(UUID messageId, UUID eventId, byte[] body, String correlationId) {
+        Message message =
+                message(messageId, envelope(messageId, eventId, body, e -> e.put("correlationId", correlationId)));
+        message.getMessageProperties().setHeader(Messaging.CORRELATION_ID_HEADER, correlationId);
+        return message;
+    }
+
     /** A message with Ingestion's properties and any body, valid JSON or not. */
     public static Message message(UUID messageId, byte[] body) {
         MessageProperties properties = new MessageProperties();
