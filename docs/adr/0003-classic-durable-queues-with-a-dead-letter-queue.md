@@ -28,7 +28,7 @@ RabbitMQ's documentation, read for the 4.4 series on 2026-11-30:
 The consumer settles each message on its own, `multiple=false`:
 
 - `basic.ack` after the commit;
-- `basic.nack` with `requeue=false` for a message that can never be processed: invalid, conflicting, or rejected by PostgreSQL as data;
+- `basic.nack` with `requeue=false` for a message that can never be processed: one the reader finds invalid, or one that conflicts with what is stored. A database error never dead-letters a message, whatever its SQL state: a constraint or type error after the reader's checks points at the database, which can be fixed;
 - `basic.nack` with `requeue=true` after a pause of 1 s, doubling to 30 s, while storage fails.
 
 ## Alternatives considered

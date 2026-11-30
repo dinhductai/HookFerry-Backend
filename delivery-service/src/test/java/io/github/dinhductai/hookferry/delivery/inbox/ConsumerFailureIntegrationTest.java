@@ -113,7 +113,7 @@ class ConsumerFailureIntegrationTest {
     private AcceptedEventStore store;
 
     @BeforeEach
-    void emptyTablesNoTriggersNoPauses() {
+    void emptyTablesNoTriggersNoPauses() throws Exception {
         restoreConnections();
         dropTriggers();
         jdbc.sql("truncate delivery_attempt, delivery_run, event, processed_message, endpoint_replica")
@@ -121,6 +121,7 @@ class ConsumerFailureIntegrationTest {
         jdbc.sql("""
                         create or replace function test_only_fail() returns trigger language plpgsql as $$
                         begin raise exception 'test-only failure'; end $$""").update();
+        purgeDeadLetters();
         pause.pauses.clear();
         pause.connectionsInUse.clear();
         pause.pool = (HikariDataSource) dataSource;
@@ -194,6 +195,41 @@ class ConsumerFailureIntegrationTest {
     }
 
     @Test
+    void retriesAValidMessageThatAWrongCheckConstraintRejectsUntilTheConstraintIsFixed() throws Exception {
+        // A defect in the schema, not in the message: every insert violates it (SQLSTATE 23514, class 23).
+        jdbc.sql("alter table event add constraint test_only_wrong_check check (body_size < 0) not valid")
+                .update();
+
+        publish(TestMessages.valid(UUID.randomUUID(), UUID.randomUUID(), utf8("{}")));
+
+        await().atMost(WAIT).until(() -> pause.pauses.size() >= 3);
+        assertThat(deadLetters()).as("not dead-lettered").isZero();
+        assertThat(counts()).isEqualTo(List.of(0L, 0L, 0L));
+
+        jdbc.sql("alter table event drop constraint test_only_wrong_check").update();
+
+        await().atMost(WAIT).until(() -> count("delivery_run") == 1 && drained());
+        assertThat(counts()).isEqualTo(List.of(1L, 1L, 1L));
+        assertThat(deadLetters()).isZero();
+    }
+
+    @Test
+    void retriesAValidMessageThatATooNarrowColumnRejectsUntilTheColumnIsWidened() throws Exception {
+        // A defect in the schema: the content type no longer fits (SQLSTATE 22001, class 22).
+        jdbc.sql("alter table event alter column content_type type varchar(5)").update();
+
+        publish(TestMessages.valid(UUID.randomUUID(), UUID.randomUUID(), utf8("{}")));
+
+        await().atMost(WAIT).until(() -> pause.pauses.size() >= 3);
+        assertThat(deadLetters()).as("not dead-lettered").isZero();
+
+        jdbc.sql("alter table event alter column content_type type text").update();
+
+        await().atMost(WAIT).until(() -> count("delivery_run") == 1 && drained());
+        assertThat(deadLetters()).isZero();
+    }
+
+    @Test
     void holdsNoDatabaseConnectionOrTransactionWhilePausing() throws Exception {
         jdbc.sql("""
                         create trigger test_only_fail before insert on delivery_run for each row
@@ -245,6 +281,15 @@ class ConsumerFailureIntegrationTest {
         assertThat(output.getOut()).contains("Settling the message failed; RabbitMQ will deliver it again");
     }
 
+    /** Left over by an earlier test only if it failed; once the consumer has declared the queue. */
+    private static void purgeDeadLetters() throws Exception {
+        await().atMost(WAIT).ignoreExceptions().until(() -> {
+            TestBroker.rabbitmqctl(
+                    BROKER, "purge_queue", "-p", TestBroker.VIRTUAL_HOST, Messaging.DELIVERY_EVENTS_DEAD_LETTER_QUEUE);
+            return true;
+        });
+    }
+
     private void publish(Message message) {
         rabbit.send(Messaging.EVENTS_EXCHANGE, "event.accepted", message);
     }
@@ -269,6 +314,9 @@ class ConsumerFailureIntegrationTest {
         jdbc.sql("drop trigger if exists test_only_fail on delivery_run").update();
         jdbc.sql("drop trigger if exists test_only_fail_at_commit on delivery_run")
                 .update();
+        jdbc.sql("alter table event drop constraint if exists test_only_wrong_check")
+                .update();
+        jdbc.sql("alter table event alter column content_type type text").update();
     }
 
     /** Sessions of the service's database in a transaction, other than this check's own. */

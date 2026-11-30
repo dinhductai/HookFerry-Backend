@@ -5,7 +5,6 @@ import io.github.dinhductai.hookferry.contracts.Messaging;
 import io.github.dinhductai.hookferry.delivery.correlation.CorrelationIdFilter;
 import io.github.dinhductai.hookferry.delivery.inbox.AcceptedEventStore.Outcome;
 import java.io.IOException;
-import java.sql.SQLException;
 import java.time.Duration;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.regex.Pattern;
@@ -25,11 +24,13 @@ import org.springframework.transaction.TransactionException;
  *
  * <ul>
  *   <li><b>Stored, or a duplicate:</b> acknowledged, only after the transaction has committed.
- *   <li><b>Invalid or conflicting:</b> refused without requeue ({@code basic.nack}, {@code requeue=false}), so
- *       RabbitMQ dead-letters it to {@code delivery.events.dlq}; it can never be processed.
- *   <li><b>Storage failed:</b> PostgreSQL unavailable, or a statement or the commit failed. After a pause of 1 s,
- *       doubling up to 30 s, the message goes back to the queue ({@code requeue=true}), for as long as it takes. The
- *       pause runs after the transaction has ended, with no database connection held.
+ *   <li><b>Invalid or conflicting:</b> the reader or the store found the message itself wrong, so it can never be
+ *       processed. Refused without requeue ({@code basic.nack}, {@code requeue=false}); RabbitMQ dead-letters it to
+ *       {@code delivery.events.dlq}.
+ *   <li><b>Storage failed:</b> PostgreSQL unavailable, or a statement or the commit failed, whatever the SQL state:
+ *       a constraint or type error after the reader's checks points at the database, not the message. After a pause
+ *       of 1 s, doubling up to 30 s, the message goes back to the queue ({@code requeue=true}), for as long as it
+ *       takes. The pause runs after the transaction has ended, with no database connection held.
  * </ul>
  *
  * <p>If an acknowledgement fails, for example because the connection broke, the outcome is ambiguous: RabbitMQ
@@ -46,8 +47,6 @@ public class EventAcceptedListener implements ChannelAwareMessageListener {
     private static final Pattern CORRELATION_ID = Pattern.compile("^[A-Za-z0-9_-]{1,64}$");
     private static final Pattern UUID_TEXT =
             Pattern.compile("^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$");
-    /** PostgreSQL's data exceptions (class 22) and integrity violations (23): the same data fails every time. */
-    private static final Pattern PERMANENT_SQL_STATE = Pattern.compile("^2[23]...$");
 
     private final EventAcceptedReader reader;
     private final AcceptedEventStore store;
@@ -102,16 +101,9 @@ public class EventAcceptedListener implements ChannelAwareMessageListener {
                     .log("Message refused; it goes to the dead-letter queue");
             settle(channel, deliveryTag, messageId, Settlement.DEAD_LETTER);
         } catch (DataAccessException | TransactionException e) {
-            String sqlState = sqlState(e);
-            if (sqlState != null && PERMANENT_SQL_STATE.matcher(sqlState).matches()) {
-                log.atWarn()
-                        .addKeyValue("messageId", messageId)
-                        .addKeyValue("sqlState", sqlState)
-                        .log("Message refused: PostgreSQL rejects its data; it goes to the dead-letter queue");
-                settle(channel, deliveryTag, messageId, Settlement.DEAD_LETTER);
-            } else {
-                requeueAfterPause(channel, deliveryTag, messageId, "STORAGE_FAILED", e);
-            }
+            // Never a reason to dead-letter: the reader has already refused every message whose data cannot be
+            // stored, so a database error, even a constraint violation, points at the database, which can be fixed.
+            requeueAfterPause(channel, deliveryTag, messageId, "STORAGE_FAILED", e);
         } catch (RuntimeException e) {
             requeueAfterPause(channel, deliveryTag, messageId, "UNEXPECTED", e);
         }
@@ -172,15 +164,5 @@ public class EventAcceptedListener implements ChannelAwareMessageListener {
     private static @Nullable String loggableMessageId(Message message) {
         String id = message.getMessageProperties().getMessageId();
         return id != null && UUID_TEXT.matcher(id).matches() ? id : null;
-    }
-
-    private static @Nullable String sqlState(Throwable failure) {
-        int depth = 0;
-        for (Throwable cause = failure; cause != null && depth++ < 16; cause = cause.getCause()) {
-            if (cause instanceof SQLException sql && sql.getSQLState() != null) {
-                return sql.getSQLState();
-            }
-        }
-        return null;
     }
 }
