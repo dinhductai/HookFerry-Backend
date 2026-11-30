@@ -278,7 +278,8 @@ class ConsumerFailureIntegrationTest {
         verify(store, atLeast(2)).store(any());
         assertThat(counts()).isEqualTo(List.of(1L, 1L, 1L));
         assertThat(deadLetters()).isZero();
-        assertThat(output.getOut()).contains("Settling the message failed; RabbitMQ will deliver it again");
+        assertThat(output.getOut())
+                .contains("Settling the message failed; the channel is closed, so RabbitMQ delivers the message again");
     }
 
     /** Left over by an earlier test only if it failed; once the consumer has declared the queue. */

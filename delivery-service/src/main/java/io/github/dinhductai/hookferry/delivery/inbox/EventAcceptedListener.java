@@ -13,6 +13,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.slf4j.MDC;
 import org.springframework.amqp.core.Message;
+import org.springframework.amqp.rabbit.connection.ChannelProxy;
 import org.springframework.amqp.rabbit.listener.api.ChannelAwareMessageListener;
 import org.springframework.dao.DataAccessException;
 import org.springframework.stereotype.Component;
@@ -33,8 +34,9 @@ import org.springframework.transaction.TransactionException;
  *       takes. The pause runs after the transaction has ended, with no database connection held.
  * </ul>
  *
- * <p>If an acknowledgement fails, for example because the connection broke, the outcome is ambiguous: RabbitMQ
- * delivers the message again, and the store recognises it as a duplicate. Nothing is dead-lettered for that.
+ * <p>If an acknowledgement or refusal fails, the outcome is ambiguous, and the channel may still be open: the listener
+ * closes it, so that RabbitMQ returns the message to the queue and the container starts a new consumer. The message
+ * is processed again, a stored one as a duplicate; nothing is dead-lettered for that, and nothing is settled twice.
  *
  * <p>The failure count behind the pause belongs to the consumer, not to a message, so no map of message IDs grows: it
  * counts failures in a row across messages, and any message that is stored or recognised as a duplicate resets it. A
@@ -136,8 +138,11 @@ public class EventAcceptedListener implements ChannelAwareMessageListener {
     }
 
     /**
-     * Acknowledges or refuses this one message. If that fails, the channel is gone: RabbitMQ delivers the message
-     * again, and it is processed again, a stored one as a duplicate.
+     * Acknowledges or refuses this one message. If that fails, whether RabbitMQ received it is unknown, and the channel
+     * may still be open, holding the message unacknowledged for as long as it lives. So the channel is closed: RabbitMQ
+     * then returns every unacknowledged message on it to the queue, and the container starts a new consumer. The
+     * message is processed again, a stored one as a duplicate. A second settlement is never sent: its outcome would be
+     * as unknown as the first's.
      */
     private static void settle(Channel channel, long deliveryTag, @Nullable String messageId, Settlement settlement) {
         try {
@@ -151,7 +156,24 @@ public class EventAcceptedListener implements ChannelAwareMessageListener {
                     .addKeyValue("messageId", messageId)
                     .addKeyValue("settlement", settlement.name())
                     .addKeyValue("errorType", e.getClass().getName())
-                    .log("Settling the message failed; RabbitMQ will deliver it again");
+                    .log("Settling the message failed; the channel is closed, so RabbitMQ delivers the message again");
+            closePhysically(channel);
+        }
+    }
+
+    /**
+     * Closes the channel for good. Spring's cached channel would only return to its cache on {@code close()}, so the
+     * underlying channel is aborted; Spring notices it is closed and replaces it. Closing a closed channel does nothing.
+     */
+    private static void closePhysically(Channel channel) {
+        Channel target = channel instanceof ChannelProxy proxy ? proxy.getTargetChannel() : channel;
+        if (target == null) {
+            return;
+        }
+        try {
+            target.abort();
+        } catch (IOException | RuntimeException e) {
+            // Already closed: RabbitMQ has returned its unacknowledged messages to the queue.
         }
     }
 
