@@ -31,6 +31,8 @@ The consumer settles each message on its own, `multiple=false`:
 - `basic.nack` with `requeue=false` for a message that can never be processed: one the reader finds invalid, or one that conflicts with what is stored. A database error never dead-letters a message, whatever its SQL state: a constraint or type error after the reader's checks points at the database, which can be fixed;
 - `basic.nack` with `requeue=true` after a pause of 1 s, doubling to 30 s, while storage fails.
 
+If a settlement fails, its outcome is unknown and the channel may still hold the message. The consumer never settles again: it aborts the channel, so RabbitMQ returns every unacknowledged message on it to the queue, and resets the connection if the channel ever stayed open. Redelivered messages are recognised as duplicates.
+
 ## Alternatives considered
 
 | Option | Pros | Cons | Why not chosen |
