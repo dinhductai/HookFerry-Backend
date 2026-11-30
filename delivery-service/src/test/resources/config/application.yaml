@@ -3,6 +3,14 @@
 spring:
   profiles:
     active: test
+  rabbitmq:
+    # Nothing listens on the discard port, so no test reaches a RabbitMQ running on this machine. Tests that consume
+    # point these at their own Testcontainers RabbitMQ. The login is a fixed dummy, not a secret.
+    host: 127.0.0.1
+    port: 9
+    username: test-only-user
+    password: test-only-password-not-a-secret
+    virtual-host: test-only-vhost
 
 hookferry:
   internal-api:
@@ -15,3 +23,6 @@ hookferry:
   config-replica:
     # Tests run each reconciliation themselves; the lifecycle test switches the schedule back on.
     scheduled: false
+  consumer:
+    # Only the consumer tests start it, against their own RabbitMQ.
+    auto-startup: false

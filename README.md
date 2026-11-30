@@ -13,7 +13,7 @@ This repository holds the Java services. The dashboard lives in [HookFerry-Front
 | `delivery-service` | 8093 | Delivers accepted events to their destinations, with retries and crash recovery |
 | `contracts` | — | Message records and names shared by the services; no Spring, no business logic |
 
-The services are walking-skeleton applications for now: each starts, reports its health and adds a correlation ID to every request. Management also stores endpoints in its own PostgreSQL database, seeds one development endpoint and serves the internal configuration API (S3). Ingestion and Delivery keep their own copies of that configuration, reconciled from Management at startup and every 60 seconds (S4). Ingestion accepts webhooks durably at `POST /hooks/{token}` (S5) and publishes each one to RabbitMQ through its outbox (S6). The other features arrive task by task.
+The services are walking-skeleton applications for now: each starts, reports its health and adds a correlation ID to every request. Management also stores endpoints in its own PostgreSQL database, seeds one development endpoint and serves the internal configuration API (S3). Ingestion and Delivery keep their own copies of that configuration, reconciled from Management at startup and every 60 seconds (S4). Ingestion accepts webhooks durably at `POST /hooks/{token}` (S5) and publishes each one to RabbitMQ through its outbox (S6). Delivery stores each published event once, with its initial run (S7). The other features arrive task by task.
 
 ## Prerequisites
 
@@ -163,7 +163,7 @@ The relay publishes every `PENDING` outbox record as an [`event.accepted` v1 mes
   4. waits up to 5 s for the confirm, then marks the record `DISPATCHED` and clears `last_error`, or stores the reason and leaves it `PENDING`.
 
   No database transaction, connection or row lock is held while it waits, and only one event's body is in memory at a time.
-- **Ingestion declares only `hookferry.events`**, each time a connection to RabbitMQ opens. Delivery declares its queue `delivery.events` (S7). Until then every message comes back as a return, and records stay `PENDING`.
+- **Ingestion declares only `hookferry.events`**, each time a connection to RabbitMQ opens. Delivery declares its queue `delivery.events` (S7). Until Delivery has run once, every message comes back as a return, and records stay `PENDING`.
 - **Retries.** The next attempt comes 1 s after the first fails, then 2 s, 4 s and so on, doubling up to 60 s, and repeats every 60 s for as long as it takes; nothing gives up on a record. The delay counts from the end of the failed attempt, so a publish that waited 5 s for its confirm still waits its full backoff. If an attempt never reports back (the service stops, or the database fails), the delay counts from its start, set before anything was published.
 - **At least once.** If the service stops, or the `DISPATCHED` update fails, after RabbitMQ has confirmed a message, the record stays `PENDING` and the same message, with the same `message_id`, is published again after its backoff. A confirm timeout can do the same, because RabbitMQ may still have the message. Delivery ignores a message ID it has already processed (S7).
 
@@ -198,7 +198,7 @@ A run that stops leaves the remaining records due for the next run without count
 | `hookferry.outbox.batch-size` | `50` | The most records one run publishes |
 | `hookferry.outbox.confirm-timeout` | `5s` | How long one publish waits for its confirm |
 
-Watch the outbox, and see a message arrive before Delivery exists, in Git Bash from the repository root, with `compose_psql` and `webhook` from the sections above. `rabbitmqadmin` runs inside the RabbitMQ container and takes the login from that container's own environment, so no password appears in a command:
+Watch the outbox, in Git Bash from the repository root, with `compose_psql` and `webhook` from the sections above. `rabbitmqadmin` runs inside the RabbitMQ container and takes the login from that container's own environment, so no password appears in a command:
 
 ```bash
 compose_rabbitmqadmin() {
@@ -208,17 +208,74 @@ compose_rabbitmqadmin() {
 }
 webhook -H 'Content-Type: application/json' --data-binary @sample.json
 compose_psql -d hookferry_ingestion -c 'select message_id, status, last_error, publish_attempts, next_attempt_at from outbox_message'
-# PENDING and RETURNED, publish_attempts growing: no queue yet
-compose_rabbitmqadmin declare queue --name delivery.events --durable true
-compose_rabbitmqadmin declare binding --source hookferry.events --destination-type queue --destination delivery.events --routing-key 'event.*'
-# DISPATCHED at the record's next attempt
-compose_rabbitmqadmin get messages --queue delivery.events --count 1 --ack-mode ack_requeue_true
-compose_rabbitmqadmin delete queue --name delivery.events
+# Before Delivery has ever run: PENDING and RETURNED, publish_attempts growing. Start Delivery (next section):
+# DISPATCHED at the record's next attempt.
+compose_rabbitmqadmin list queues
 ```
 
-Delete the queue afterwards: Delivery declares `delivery.events` with its dead-letter settings in S7, and RabbitMQ refuses to declare an existing queue again with other arguments.
+Never declare `delivery.events` by hand: Delivery declares it with its dead-letter settings, and RabbitMQ refuses to declare an existing queue again with other arguments (see the recovery in the next section).
 
 Tests use a RabbitMQ from the same pinned image (Testcontainers) and switch the relay's schedule off (`hookferry.outbox.scheduled=false`), so each test runs the relay itself; the schedule tests switch it back on. A paused container stands in for a broker that stops answering.
+
+### Delivery: idempotent consumer
+
+Delivery consumes the `event.accepted` messages from the queue `delivery.events` and turns each one into exactly one stored event and one `INITIAL` run, `QUEUED` and due at once, with no attempt yet; the dispatcher that sends it arrives in S8. It acknowledges a message only after the transaction that stores it has committed, and never calls Management or Ingestion.
+
+- **One transaction per message:** the message ID in `processed_message` with the event it carried (`INSERT ... ON CONFLICT DO NOTHING`), the event with its exact body, headers and source address, and the run. If any statement or the commit fails, nothing of it stays. The run keeps a snapshot of the destination Delivery's replica holds for the endpoint, or `null` while the replica does not have the endpoint yet.
+- **Three unique keys** protect against repeats: the message ID, the event ID, and one `INITIAL` run per event (`one_initial_run_per_event`).
+- **Identity:** a known message ID is a redelivery only if it carries the event recorded with it (Flyway V3), with the same immutable data. A message ID recorded before V3 has no event recorded: for those, only the event in the message is checked against what is stored, so such a message ID carrying another stored event, with that event's exact data, would still pass as a duplicate. The association is never filled in from a message (TD-34).
+- **Topology**, declared by Delivery whenever a connection opens:
+  - `hookferry.events`, exactly as Ingestion declares it, so either service may start first;
+  - `delivery.events`, a classic durable queue bound with `event.*`;
+  - `hookferry.dlx` (direct) and `delivery.events.dlq`, where refused messages go.
+
+  Why classic queues, and what RabbitMQ 4.4 says about delivery limits and dead-lettering: [ADR 0003](docs/adr/0003-classic-durable-queues-with-a-dead-letter-queue.md).
+- **One consumer**, prefetch 10 (`hookferry.consumer.prefetch`), manual acknowledgement, each message settled on its own (`multiple=false`):
+
+| The message | Delivery | RabbitMQ |
+| --- | --- | --- |
+| New and valid | Stores the event and its run | `basic.ack` after the commit |
+| A message ID already processed, carrying the same event | Changes nothing | `basic.ack` |
+| Invalid: properties, JSON, a field, the body against its size or SHA-256, or the envelope against the properties | Stores nothing | `basic.nack` without requeue: dead-lettered to `delivery.events.dlq` |
+| Conflicting: a known message ID recorded for another event, the stored event under another message ID, or changed event data | Stores nothing, changes nothing | Dead-lettered |
+| Storage fails: PostgreSQL down, a statement or the commit fails, whatever the SQL state | Rolls back | After a pause, `basic.nack` with requeue |
+
+- **What is checked** before anything is stored: `message_id` a UUID, `type` `event.accepted`, `content_type` `application/json`, a valid `x-correlation-id`; one JSON object, valid UTF-8, no repeated key, nothing after it; every required field present with its JSON type; UUIDs; ISO-8601 timestamps with an offset, years 1 to 9999 and at most microseconds; the source address an IP literal, never looked up; `method` `POST`; header pairs of two strings; canonical base64; the body's size and SHA-256; no NUL character or unpaired surrogate in stored text; the envelope's message ID, type and correlation ID equal to the properties. Unknown fields are ignored, and there is no size limit below what RabbitMQ carries, so the 8 MiB bodies Ingestion accepts and larger earlier ones are read.
+- **Retries:** when storing fails, the consumer pauses 1 s, then 2 s, 4 s and so on up to 30 s, and returns the message to the queue, for as long as it takes; a valid message is never dead-lettered because storage was down. The pause runs after the transaction has ended, with no database connection held. The failure count belongs to the consumer, not to a message, so no list of message IDs grows: it counts failures in a row across messages, and any message stored or recognised as a duplicate resets it, as does a restart. While the pause runs, the message stays unacknowledged. Stopping the consumer waits up to 5 s, then interrupts the pause and closes the channel: RabbitMQ returns the message to the queue, neither acknowledged nor dead-lettered, and it is stored after the restart.
+- **A failed acknowledgement or refusal** leaves its outcome unknown, and the channel may still be open, holding the message. Delivery then aborts the underlying channel instead of settling again: RabbitMQ returns every unacknowledged message on it to the queue, and a new consumer processes them, a stored one as a duplicate. Nothing is dead-lettered or settled twice for that. The RabbitMQ client marks an aborted channel closed before it sends anything, so it cannot stay open; if it ever did, Delivery resets its connection to RabbitMQ, which closes every channel.
+- **Memory:** up to 10 unacknowledged messages wait in the consumer, each at most about 11 MB for an 8 MiB body, or up to RabbitMQ's 16 MiB limit for a message accepted before that body limit: about 160 MB at most, plus the one being stored.
+- **While RabbitMQ is down**, Delivery starts and runs, its health stays `UP` (no RabbitMQ check, as in Ingestion), and the consumer reconnects every 5 s. Messages are durable and persistent, so they survive a broker restart.
+- **Required settings:** `RABBITMQ_DEFAULT_USER`, `RABBITMQ_DEFAULT_PASS` and `RABBITMQ_DEFAULT_VHOST`, as in Ingestion. The database connection wait is 2 s, so the consumer notices a PostgreSQL outage quickly.
+- **Logs:** `Event stored`, `Message already processed; nothing changed`, `Message refused; it goes to the dead-letter queue` (with `problem` and `field`) and `Message not stored; it goes back to the queue after a pause` (with `reason`, `errorType`, `consecutiveFailures` and `retryInMillis`) carry the `messageId` and the message's `correlationId`, only if that is valid. They never carry the body, a header, the query string, the destination or an exception message.
+
+| Setting | Default | Meaning |
+| --- | --- | --- |
+| `hookferry.consumer.prefetch` | `10` | Unacknowledged messages RabbitMQ sends ahead to the consumer, 1 to 250 |
+| `spring.datasource.hikari.connection-timeout` | `2000` ms | How long a message waits for a database connection before it goes back to the queue |
+
+See what Delivery stored and refused, with Ingestion and Delivery running and `compose_rabbitmqadmin` from the section above:
+
+```bash
+webhook -H 'Content-Type: application/json' --data-binary @sample.json
+compose_psql -d hookferry_delivery -c 'select e.event_id, e.body_size, r.kind, r.status, r.attempt_count from event e join delivery_run r using (event_id)'
+compose_rabbitmqadmin list queues                          # delivery.events drains; refused messages wait in delivery.events.dlq
+compose_rabbitmqadmin get messages --queue delivery.events.dlq --count 1 --ack-mode ack_requeue_true
+```
+
+**Schema versions.** Flyway applies Delivery's migrations at startup, so a new version migrates the database before it consumes:
+
+- **V3** adds `processed_message.event_id` and the check `processed_message_event_id_required`, `NOT VALID`: rows written before V3 keep a null event ID and are not checked, but every new row must carry one. It rewrites no table data.
+- **Forward only.** A Delivery older than V3 inserts message IDs without an event ID, which the check refuses, so it must not run against a V3 database: the version at `7bb7c77` would dead-letter every message, later ones would retry them for ever. Fix forward rather than roll back. Dropping the check or the column is a manual operator decision, never automatic.
+- Delivery never updates `processed_message` rows. A row written before V3 cannot be updated without giving it an event ID, because the check applies to updates too.
+
+**If `delivery.events` exists with other arguments**, for example declared by hand without its dead-letter settings, Delivery refuses to start with `PRECONDITION_FAILED`; it never deletes, empties or declares that queue again. To recover:
+
+1. Stop Delivery. Note how many messages the queue holds (`compose_rabbitmqadmin list queues`), and their `message_id`s (`compose_rabbitmqadmin get messages --queue delivery.events --count <n> --ack-mode ack_requeue_true`).
+2. Delete it: `compose_rabbitmqadmin delete queue --name delivery.events`.
+3. Start Delivery; it declares the queue with the right arguments.
+4. If the deleted queue held messages, have Ingestion publish them again, with the same message IDs: `compose_psql -d hookferry_ingestion -c "update outbox_message set status = 'PENDING', next_attempt_at = now(), dispatched_at = null where message_id in ('<id>', ...)"`. Delivery ignores any it already has.
+
+Tests use a RabbitMQ and a PostgreSQL from the same pinned images (Testcontainers), and switch the consumer off (`hookferry.consumer.auto-startup=false`) except where they consume. The failures they show are real: triggers, a database that refuses connections, a broker stopped inside its container, a connection closed between commit and acknowledgement, and a queue declared by hand; only the pause before a retry is recorded instead of slept.
 
 ## Local infrastructure
 

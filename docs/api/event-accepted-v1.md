@@ -11,7 +11,8 @@ The source of truth is in `contracts`, package `io.github.dinhductai.hookferry.c
 | Virtual host | `RABBITMQ_DEFAULT_VHOST`, `hookferry` locally |
 | Exchange | `hookferry.events`: topic, durable, declared by Ingestion |
 | Routing key | `event.accepted` |
-| Queue | `delivery.events`, bound with `event.*`, declared by Delivery (S7). Until it exists, the broker returns every message and Ingestion keeps it pending |
+| Queue | `delivery.events`, classic and durable, bound with `event.*`, declared by Delivery (S7). Until it exists, the broker returns every message and Ingestion keeps it pending |
+| Dead letters | Refused messages go through the direct exchange `hookferry.dlx`, routing key `delivery.events`, to `delivery.events.dlq` ([ADR 0003](../adr/0003-classic-durable-queues-with-a-dead-letter-queue.md)) |
 
 ## AMQP properties and headers
 
@@ -76,6 +77,22 @@ No other property is set: `priority` is `0`, and `correlation_id`, `reply_to`, `
 Timestamps are ISO-8601 in UTC with the precision they were stored with, up to microseconds. Every field is present in every message; the nullable ones are `null`, never missing.
 
 **Size.** A message is at most about 11.2 MB: Ingestion accepts bodies of at most 8 MiB (11,184,812 bytes in base64) and request heads of at most 8 KB, under RabbitMQ's default `max_message_size` of 16 MiB.
+
+## How Delivery reads it (S7)
+
+- **Every rule above is checked** before anything is stored:
+  - the AMQP properties `message_id`, `type`, `content_type` and `x-correlation-id`;
+  - one JSON object, valid UTF-8, with no repeated key and nothing after it;
+  - each field's presence, JSON type and format;
+  - timestamps with an offset, years 1 to 9999 and at most microseconds;
+  - `sourceIp` an IP literal;
+  - canonical base64 matching `bodySize` and `bodySha256`;
+  - no NUL character or unpaired surrogate in stored text;
+  - the envelope's `messageId`, `messageType` and `correlationId` equal to the properties.
+- **Unknown fields are ignored,** and no size limit is applied below what RabbitMQ carries.
+- **A message that breaks a rule is refused without requeue,** so it is dead-lettered to `delivery.events.dlq`. Delivery logs the problem and the field, never a value.
+- **Each event has exactly one `event.accepted` message.** A known `message_id` carrying the same event is a duplicate: acknowledged, nothing changes. A message conflicting with what is stored is dead-lettered: the event under another `message_id`, a known `message_id` with another event, or changed event data. Stored data is never overwritten.
+- **`provider` is checked but not stored** until M2.
 
 ## Guarantees and compatibility
 
