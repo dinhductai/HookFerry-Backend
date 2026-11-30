@@ -7,12 +7,24 @@ package io.github.dinhductai.hookferry.contracts;
 public final class Messaging {
 
     /**
-     * Topic exchange for event messages, durable. Ingestion declares it; Delivery binds its queue {@code delivery.events}
-     * to it with {@code event.*} (S7).
+     * Topic exchange for event messages, durable. Ingestion publishes to it; both Ingestion and Delivery declare it,
+     * with the same properties, so either may start first.
      */
     public static final String EVENTS_EXCHANGE = "hookferry.events";
 
-    /** The {@code content_type} property of every message: its body is UTF-8 JSON. */
+    /** Delivery's queue for event messages: classic, durable, dead-lettering to {@link #DEAD_LETTER_EXCHANGE}. */
+    public static final String DELIVERY_EVENTS_QUEUE = "delivery.events";
+
+    /** The binding key of {@link #DELIVERY_EVENTS_QUEUE} on {@link #EVENTS_EXCHANGE}: every event message. */
+    public static final String EVENT_MESSAGES_BINDING_KEY = "event.*";
+
+    /** Direct exchange, durable, that receives the messages a consumer refuses. */
+    public static final String DEAD_LETTER_EXCHANGE = "hookferry.dlx";
+
+    /** Where {@link #DELIVERY_EVENTS_QUEUE} dead-letters to: classic, durable, read only by people. */
+    public static final String DELIVERY_EVENTS_DEAD_LETTER_QUEUE = "delivery.events.dlq";
+
+    /** The content_type property of every message: its body is UTF-8 JSON. */
     public static final String CONTENT_TYPE = "application/json";
 
     /**
