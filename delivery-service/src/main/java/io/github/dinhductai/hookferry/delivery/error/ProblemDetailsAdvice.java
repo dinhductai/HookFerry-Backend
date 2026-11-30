@@ -1,5 +1,7 @@
 package io.github.dinhductai.hookferry.delivery.error;
 
+import io.github.dinhductai.hookferry.delivery.query.EventNotFoundException;
+import io.github.dinhductai.hookferry.delivery.query.InvalidQueryParameterException;
 import jakarta.servlet.http.HttpServletRequest;
 import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
@@ -30,6 +32,30 @@ import org.springframework.web.servlet.mvc.method.annotation.ResponseEntityExcep
 class ProblemDetailsAdvice extends ResponseEntityExceptionHandler {
 
     private static final Logger log = LoggerFactory.getLogger(ProblemDetailsAdvice.class);
+
+    /** The detail names the parameter and what it must be, never the value sent. */
+    @ExceptionHandler(InvalidQueryParameterException.class)
+    ResponseEntity<ProblemDetail> invalidParameter(InvalidQueryParameterException invalid, HttpServletRequest request) {
+        return switch (invalid.parameter()) {
+            case LIMIT ->
+                Problems.response(
+                        HttpStatus.BAD_REQUEST,
+                        "invalid-limit",
+                        "limit must be a whole number from 1 to 200, without leading zeros, sent once.",
+                        request);
+            case EVENT_ID ->
+                Problems.response(
+                        HttpStatus.BAD_REQUEST,
+                        "invalid-event-id",
+                        "The event ID must be a UUID in its 8-4-4-4-12 hexadecimal form.",
+                        request);
+        };
+    }
+
+    @ExceptionHandler(EventNotFoundException.class)
+    ResponseEntity<ProblemDetail> eventNotFound(EventNotFoundException notFound, HttpServletRequest request) {
+        return Problems.response(HttpStatus.NOT_FOUND, "event-not-found", "No event with this ID is stored.", request);
+    }
 
     /**
      * The database is unavailable: no connection could be had or kept, or a statement ran out of time. Only these are

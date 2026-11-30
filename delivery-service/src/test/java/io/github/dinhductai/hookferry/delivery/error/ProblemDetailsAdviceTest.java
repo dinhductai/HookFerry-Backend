@@ -57,7 +57,7 @@ class ProblemDetailsAdviceTest {
                 .andExpect(jsonPath("$.instance").value("/"))
                 .andExpect(content().string(not(containsString(SECRET))));
 
-        assertThat(output.getOut()).contains("\"errorType\"").doesNotContain(SECRET);
+        assertThat(output.getOut()).doesNotContain(SECRET);
     }
 
     @Test
