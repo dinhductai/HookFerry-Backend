@@ -1,0 +1,119 @@
+# Delivery query API, version 1
+
+Delivery shows the webhooks it stored, with every delivery run and attempt, to the Operations app. Read only. Since S9.
+
+The OpenAPI 3.1 document at `/v3/api-docs` (JSON) and `/v3/api-docs.yaml` (YAML) is generated from the code and describes the same operations, fields and errors. Those are the only two documentation routes: there is no Swagger UI.
+
+## Access
+
+- Only on Delivery's own port: `127.0.0.1:8093` on this machine.
+- **No authentication yet.** This is a Walking Skeleton limitation: the service listens on loopback only, and these endpoints must not be exposed to anyone else before authentication and authorization arrive (M1-4: the BFF, with the role `hookferry-admin`).
+- The edge must never route `/api/delivery/**`, `/v3/api-docs` or `/v3/api-docs.yaml` (S13).
+- No CORS: a browser on another origin cannot read the answers.
+- Every answer, errors included, carries `Cache-Control: no-store` and an `X-Correlation-ID`. Requests that Tomcat refuses while parsing them, such as a path with an encoded slash or NUL or an unencoded `{`, get Tomcat's own HTML `400` without either.
+- No log line quotes a request's path or query. Spring MVC's `PageNotFound` logger (`No mapping for GET <path>`) runs at `error` and Tomcat's `Http11Processor` (which quotes a request target it refuses) at `warn`, as in Ingestion; their other lines at lower levels are lost with them.
+
+## Requests
+
+| Request | Answer |
+| --- | --- |
+| `GET /api/delivery/events?limit=50` | `200` with `{"events": [event summary, …]}`, newest first |
+| `GET /api/delivery/events/{eventId}` | `200` with one event detail |
+
+- `limit` is a whole number from 1 to 200, 50 when absent. An empty, repeated, signed or zero-padded value is a `400`.
+- `eventId` is a UUID in its 8-4-4-4-12 form, in either case.
+- Events are ordered by received time, newest first, the event ID breaking a tie (PostgreSQL's order: the bytes of the UUID). There is no cursor or total count yet (TD-42).
+- A list is an object, so a cursor can be added later.
+- Timestamps are ISO-8601 in UTC, such as `2026-11-30T10:00:00.123456Z`.
+- A field that is unknown or does not apply is `null`, never left out. An empty value stays empty: `null` and `""`, or `null` and an empty list, mean different things.
+
+### Event summary
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `eventId`, `endpointId` | UUID | |
+| `endpointName` | string or `null` | From Delivery's replica of the endpoint; `null` while the replica does not know it |
+| `receivedAt` | timestamp | When Ingestion received the webhook |
+| `contentType` | string or `null` | The stored `Content-Type`, `null` if the webhook had none |
+| `bodySize` | integer | Bytes |
+| `latestRun` | object or `null` | The run created last, the run ID breaking a tie |
+| `latestRun.runId`, `.kind`, `.status`, `.attemptCount` | | `kind` is `INITIAL` until M2; `status` is `QUEUED`, `IN_PROGRESS`, `SUCCEEDED` or `FAILED` |
+| `latestRun.lastAttempt` | object or `null` | The attempt with the highest number, finished or not; `null` before the first |
+| `lastAttempt.attemptNumber`, `.startedAt` | | |
+| `lastAttempt.finishedAt`, `.outcome`, `.statusCode` | or `null` | `null` while the attempt is in flight; `statusCode` is also `null` when no response arrived |
+
+The list never holds headers, query strings, bodies, responses or destinations.
+
+### Event detail
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `eventId`, `endpointId`, `endpointName`, `receivedAt`, `contentType` | | As in the summary |
+| `correlationId` | string | The ID Ingestion gave the webhook, to find its log lines |
+| `sourceIp` | string or `null` | The address Ingestion saw it come from |
+| `headers` | `[{"name", "value"}, …]` | Every line in the order received, duplicates kept, sensitive values masked |
+| `queryString` | string or `null` | Masked; `null` when the request had none, `""` when it was empty, `***` when it could not be classified |
+| `body` | encoded bytes | Exactly what was received. **Not masked.** |
+| `bodySha256` | string | 64 lowercase hexadecimal characters |
+| `runs` | list | Newest first, the run ID breaking a tie |
+| `runs[].runId`, `.kind`, `.status`, `.attemptCount`, `.createdAt` | | |
+| `runs[].finishedAt` | timestamp or `null` | `null` while the run is queued or in progress |
+| `runs[].attempts` | list | By attempt number |
+| `attempts[].attemptNumber`, `.startedAt` | | |
+| `attempts[].finishedAt`, `.outcome`, `.statusCode`, `.durationMillis` | or `null` | Nothing is filled in for an attempt in flight; an interrupted one has no duration |
+| `attempts[].errorDetail` | string or `null` | A fixed code such as `RESPONSE_TIMEOUT` or `LEASE_EXPIRED` |
+| `attempts[].responseHeaders` | list or `null` | Masked as request headers are; `null` when no response arrived |
+| `attempts[].responseExcerpt` | encoded bytes or `null` | The first 16 KiB of the response body, **not masked**; `null` when no response arrived, empty for an empty body |
+
+A run's destination never appears: it may hold credentials. The stored data never changes: masking and encoding apply to the answer only.
+
+### Encoded bytes
+
+`{"encoding": "utf-8" or "base64", "data": "…", "size": n}`
+
+- The bytes decide, never the `Content-Type`: bytes that decode strictly as UTF-8 (no malformed, truncated or overlong sequence, no encoded surrogate) and hold no NUL are returned as text; anything else in standard base64 with padding (RFC 4648).
+- `size` is the number of stored bytes. Decoding `data` with its `encoding` gives back exactly the stored bytes.
+
+## Masking
+
+A masked value becomes `***`. An empty value stays empty.
+
+**Headers**, request and response alike, names compared without case:
+
+- `Authorization` and `Proxy-Authorization`: `Basic`, `Bearer`, `Digest` and `Negotiate` keep their scheme (`Bearer ***`), and nothing that follows it; any other value is masked whole.
+- `Cookie`, `Set-Cookie`, `Cookie2`, `Set-Cookie2`.
+- `Location`, `Content-Location`, `Referer`, `Link`, `Refresh`: a URL can carry credentials in its user information, path or query.
+- A name that contains `token`, `secret`, `password`, `signature`, `apikey`, `session` or `auth`, once compared in lower case without `-`, `_` and `.`, so `X-API-Key`, `api_key` and `x.auth.token` all match.
+
+**Query string**, split at `&` and `;`. Each name is percent-decoded strictly, as UTF-8 with `+` as a space, to classify it, and decoded again while it still holds `%`, up to three levels in all, since a server or a later hop may decode it more than once. The answer keeps every name, separator, repeat and empty parameter as received. A value is masked when:
+
+- its name, at any of those levels, contains one of the keywords above, or it or a part of it between `?`, `#`, `&`, `;` and `=` is exactly `key`, `sig` or `code`, so `%2574oken` and `a%26key` are both caught;
+- the value, decoded up to three times, holds such a `name=` (as a redirect URL can) or a URL with user information: the whole value is masked, never a decoded part;
+- a deeper level of it cannot be decoded.
+
+The whole query string becomes `***` when a name or value has a malformed percent-escape or bytes that are no UTF-8, and when a name is malformed at a deeper level or still holds `%` after three levels (`%25FF`, `%25252574oken`, `100%2525`): it fails closed and never falls back to the raw text.
+
+**Limits of masking.** It is a heuristic by name. It cannot find every secret in arbitrary webhook content: a secret under an innocent header or parameter name, a URL in another header, or a secret in a format other than `name=value` stays visible. Header values are not decoded at all. Bodies and response excerpts are never masked and may hold anything the sender or destination put there.
+
+## Errors
+
+RFC 9457 Problem Details, `application/problem+json`, with `type`, `title`, `status`, `detail` (a fixed sentence, never a value sent), `instance` (`/api/delivery/events` for a request routed to the query API, `/` otherwise) and `correlationId`.
+
+| Status | `type` | When |
+| --- | --- | --- |
+| 400 | `urn:hookferry:problem:invalid-limit` | `limit` is malformed, empty, repeated or out of range |
+| 400 | `urn:hookferry:problem:invalid-event-id` | The event ID is not a UUID in its 8-4-4-4-12 form |
+| 404 | `urn:hookferry:problem:event-not-found` | No event with this ID is stored |
+| 404, 405, 406 | `urn:hookferry:problem:not-found`, `method-not-allowed`, `not-acceptable` | Another path, method or media type |
+| 503 | `urn:hookferry:problem:storage-unavailable` | Delivery's database cannot be reached or a statement times out |
+| 500 | `urn:hookferry:problem:internal-server-error` | Anything else, logged once without messages |
+
+## Consistency and load
+
+- The list is one SQL statement. The detail is three (event, runs, attempts) in one read-only `REPEATABLE READ` transaction, so they show one snapshot even while the dispatcher records an attempt. An unknown event takes one statement. Nothing locks a row or calls another service. Masking, encoding and writing the answer happen after the transaction has ended.
+- V4 adds the indexes the reads use: `event (received_at desc, event_id desc)` and `delivery_run (event_id, created_at desc, run_id desc)`.
+- **A detail answer holds the whole body** (TD-43). Enforced limits, as of S9:
+  - Ingestion accepts at most `HOOKFERRY_INGESTION_MAX_BODY_BYTES`, 1 MiB by default, which cannot be set above 8 MiB since the S6 review (`bb32c37`). Before it, from S5 (`9853ab2`), the setting allowed up to about 2 GiB.
+  - RabbitMQ refuses a message over its `max_message_size`, 16 MiB in the pinned 4.4.1 image, as a test against the real broker checks. Delivery itself enforces no body limit.
+  - Calculated, not enforced: a body travels in base64 inside the 16 MiB message, so Delivery cannot have stored one larger than about 12 MiB (16 MiB × 3/4 = 12,582,912 bytes, less the envelope). In base64 an answer then carries up to about 16 MiB for the body alone, held in memory while it is written.
+- **A detail answer holds every attempt** (TD-44): each with up to 16 KiB of excerpt (about 21.3 KiB in base64) and its response headers. S9 makes one attempt per run, but lease recovery has no cap (TD-37), so the history has no bound.

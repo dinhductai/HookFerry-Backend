@@ -15,6 +15,15 @@ spring:
       # Milliseconds the consumer waits for a free database connection before the attempt fails and the message goes
       # back to the queue. It bounds connection acquisition only.
       connection-timeout: 2000
+  mvc:
+    formcontent:
+      filter:
+        # The filter would read a PUT, PATCH or DELETE form body into memory before the 405: the API only reads.
+        enabled: false
+  web:
+    resources:
+      # No static files: an unknown path is a plain 404, without the path in the error.
+      add-mappings: false
   rabbitmq:
     # The Compose RabbitMQ, for runs on this machine; containers set SPRING_RABBITMQ_HOST (S13).
     host: localhost
@@ -44,11 +53,26 @@ management:
       # health DOWN; the queue depth is graphed from M1-10.
       enabled: false
 
+springdoc:
+  # The OpenAPI description of the query API only, at /v3/api-docs (JSON) and /v3/api-docs.yaml (S9). There is no
+  # Swagger UI. Like the API itself, it is for the local network: the edge never routes it (S13).
+  api-docs:
+    # On by choice; set explicitly, so springdoc does not warn that it is on by default.
+    enabled: true
+  paths-to-match: /api/**
+  writer-with-order-by-keys: true
+
 logging:
   structured:
     format:
       # JSON log lines in Elastic Common Schema; MDC values such as correlationId become fields.
       console: ecs
+  level:
+    # Both would quote the request target, where a client may have put a secret: Spring MVC logs "No mapping for GET
+    # <path>" at WARN, and Tomcat logs a request target it refuses, such as one with an unencoded '{' in the query
+    # string, at INFO. Their other lines are lost with them; the answers stay the same. As in Ingestion.
+    org.springframework.web.servlet.PageNotFound: error
+    org.apache.coyote.http11.Http11Processor: warn
 
 hookferry:
   internal-api:

@@ -65,6 +65,17 @@ class DeliveryServiceSmokeTest {
     }
 
     @Test
+    void servesTheApiDocumentWithoutSwaggerUi() throws Exception {
+        HttpResponse<String> document = get("/v3/api-docs");
+
+        assertThat(document.statusCode()).isEqualTo(200);
+        assertThat(JsonPath.<String>read(document.body(), "$.openapi")).startsWith("3.");
+        for (String ui : List.of("/swagger-ui.html", "/swagger-ui/index.html", "/v3/api-docs/swagger-config")) {
+            assertThat(get(ui).statusCode()).as(ui).isEqualTo(404);
+        }
+    }
+
+    @Test
     void usesTheApprovedTimeoutsAndInterval() {
         assertThat(management.connectTimeout()).isEqualTo(Duration.ofSeconds(2));
         assertThat(management.readTimeout()).isEqualTo(Duration.ofSeconds(5));
@@ -82,5 +93,14 @@ class DeliveryServiceSmokeTest {
         assertThat(dispatcher.missingDestinationDelay()).isEqualTo(Duration.ofSeconds(60));
         assertThat(dispatcher.shutdownTimeout()).isEqualTo(Duration.ofSeconds(15));
         assertThat(dispatcher.allowedHosts()).isEqualTo(List.of("localhost"));
+    }
+
+    private HttpResponse<String> get(String path) throws Exception {
+        try (HttpClient client = HttpClient.newHttpClient()) {
+            return client.send(
+                    HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + path))
+                            .build(),
+                    HttpResponse.BodyHandlers.ofString());
+        }
     }
 }

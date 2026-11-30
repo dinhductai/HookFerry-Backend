@@ -512,9 +512,14 @@ class ConfigReconcilerIntegrationTest {
         answer(list(endpoint(A, 1, "ACTIVE", DEST_A)));
 
         int health = statusOf("/actuator/health");
-        int unknown = statusOf("/api/delivery/events");
+        int events = statusOf("/api/delivery/events");
+        int event = statusOf("/api/delivery/events/" + UUID.randomUUID());
+        int unknown = statusOf("/test-only-unknown-path");
 
         assertThat(health).isEqualTo(200);
+        // The query API (S9) answers from Delivery's own database only.
+        assertThat(events).isEqualTo(200);
+        assertThat(event).isEqualTo(404);
         assertThat(unknown).isEqualTo(404);
         MANAGEMENT.verify(0, anyRequestedFor(anyUrl()));
     }

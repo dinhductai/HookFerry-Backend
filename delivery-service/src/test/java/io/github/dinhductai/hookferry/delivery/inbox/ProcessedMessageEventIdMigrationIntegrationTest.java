@@ -42,7 +42,7 @@ class ProcessedMessageEventIdMigrationIntegrationTest {
                 .query(String.class)
                 .single();
 
-        flyway("upgraded", null).migrate();
+        flyway("upgraded", "3").migrate();
 
         assertThat(appliedVersions("upgraded")).containsExactly("1", "2", "3");
         assertThat(snapshot(db)).as("every other table unchanged").isEqualTo(before);
@@ -74,7 +74,7 @@ class ProcessedMessageEventIdMigrationIntegrationTest {
 
     @Test
     void migratesANewDatabaseThroughV1V2AndV3() {
-        flyway("created", null).migrate();
+        flyway("created", "3").migrate();
         JdbcClient db = client("created");
 
         assertThat(appliedVersions("created")).containsExactly("1", "2", "3");
