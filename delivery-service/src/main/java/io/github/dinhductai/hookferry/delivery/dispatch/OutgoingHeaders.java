@@ -21,6 +21,8 @@ import java.util.UUID;
  *   <li>correlation and tracing context ({@code X-Correlation-ID}, {@code traceparent}, {@code tracestate},
  *       {@code baggage}): Ingestion may have adopted the sender's value as its own, and internal context never reaches
  *       a destination;
+ *   <li>{@code Cookie}, every line of it: a cookie belongs to a session with the host that set it, never to the
+ *       destination, and may be a session credential, so none is passed on;
  *   <li>every incoming {@code X-HookFerry-*} header, so a sender cannot set HookFerry's.
  * </ul>
  *
@@ -53,7 +55,8 @@ final class OutgoingHeaders {
             "x-correlation-id",
             "traceparent",
             "tracestate",
-            "baggage");
+            "baggage",
+            "cookie");
 
     /** RFC 9110 token characters besides letters and digits. */
     private static final String TOKEN_SYMBOLS = "!#$%&'*+-.^_`|~";
