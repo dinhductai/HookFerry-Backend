@@ -311,6 +311,27 @@ class EventQueryApiIntegrationTest {
     }
 
     @Test
+    void classifiesEncodedNamesAtEveryLevelAndMasksTheWholeQueryWhenItCannotBeSure() throws Exception {
+        UUID twiceEncoded = UUID.randomUUID();
+        rows.event(twiceEncoded, ENDPOINT, T0, "[]", "%2574oken=" + QUERY_SECRET + "&page=2", new byte[0]);
+        UUID notUtf8Deeper = UUID.randomUUID();
+        rows.event(notUtf8Deeper, ENDPOINT, T0, "[]", "%25FF=1&token=" + QUERY_SECRET, new byte[0]);
+        UUID tooDeep = UUID.randomUUID();
+        rows.event(tooDeep, ENDPOINT, T0, "[]", "%25252574oken=" + QUERY_SECRET, new byte[0]);
+
+        HttpResponse<String> first = get("/api/delivery/events/" + twiceEncoded);
+        HttpResponse<String> second = get("/api/delivery/events/" + notUtf8Deeper);
+        HttpResponse<String> third = get("/api/delivery/events/" + tooDeep);
+
+        assertThat(json(first).get("queryString").asString()).isEqualTo("%2574oken=***&page=2");
+        assertThat(json(second).get("queryString").asString()).isEqualTo("***");
+        assertThat(json(third).get("queryString").asString()).isEqualTo("***");
+        for (HttpResponse<String> response : List.of(first, second, third)) {
+            assertThat(response.body()).doesNotContain(QUERY_SECRET);
+        }
+    }
+
+    @Test
     void returnsEveryBodyExactlyAsUtf8OrBase64() throws Exception {
         byte[] large = new byte[8 * 1024 * 1024];
         new Random(8).nextBytes(large);

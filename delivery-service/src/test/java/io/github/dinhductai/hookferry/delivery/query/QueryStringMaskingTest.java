@@ -83,6 +83,43 @@ class QueryStringMaskingTest {
         assertThat(QueryStringMasking.mask(query)).isEqualTo("***");
     }
 
+    @ParameterizedTest
+    @CsvSource(
+            delimiterString = " -> ",
+            value = {
+                // A name is classified at every level it decodes to, up to three, and kept as received
+                "%2574oken=test-only-secret -> %2574oken=***",
+                "%252574oken=test-only-secret&page=2 -> %252574oken=***&page=2",
+                "x=1&%2541PI%255Fkey=test-only-secret -> x=1&%2541PI%255Fkey=***",
+                // Exact names too, also as a part of a name that decodes to several
+                "%256Bey=test-only-secret -> %256Bey=***",
+                "a%26key=test-only-secret -> a%26key=***",
+                "a%2526sig=test-only-secret&page=2 -> a%2526sig=***&page=2",
+                // Ordinary names that decode further are kept, with the exact-match rule unchanged
+                "%2541=1&page=2 -> %2541=1&page=2",
+                "%256Beys=1&monkey=2 -> %256Beys=1&monkey=2",
+                "%2570age=2 -> %2570age=2"
+            })
+    void classifiesANameAtEveryLevelItDecodesTo(String query, String masked) {
+        assertThat(QueryStringMasking.mask(query)).isEqualTo(masked);
+    }
+
+    @ParameterizedTest
+    @ValueSource(
+            strings = {
+                // A deeper level of a name is no UTF-8, or no valid escape
+                "%25FF=1&page=2",
+                "%25zz=1",
+                "page=2&%25C3=1",
+                "100%2525=1",
+                // Still encoded after three levels
+                "%25252574oken=test-only-secret",
+                "%2525252541=1"
+            })
+    void masksTheWholeQueryStringWhenANameCannotBeClassifiedAtSomeLevel(String query) {
+        assertThat(QueryStringMasking.mask(query)).isEqualTo("***");
+    }
+
     @Test
     void masksAValueWhoseDeeperLevelCannotBeDecoded() {
         // %25 decodes to '%', which on its own is no valid escape at the next level.

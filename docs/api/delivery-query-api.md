@@ -84,15 +84,15 @@ A masked value becomes `***`. An empty value stays empty.
 - `Location`, `Content-Location`, `Referer`, `Link`, `Refresh`: a URL can carry credentials in its user information, path or query.
 - A name that contains `token`, `secret`, `password`, `signature`, `apikey`, `session` or `auth`, once compared in lower case without `-`, `_` and `.`, so `X-API-Key`, `api_key` and `x.auth.token` all match.
 
-**Query string**, split at `&` and `;`. Each name is percent-decoded strictly, as UTF-8 with `+` as a space, to classify it; the answer keeps every name, separator, repeat and empty parameter as received. A value is masked when:
+**Query string**, split at `&` and `;`. Each name is percent-decoded strictly, as UTF-8 with `+` as a space, to classify it, and decoded again while it still holds `%`, up to three levels in all, since a server or a later hop may decode it more than once. The answer keeps every name, separator, repeat and empty parameter as received. A value is masked when:
 
-- its name contains one of the keywords above, or is exactly `key`, `sig` or `code`;
+- its name, at any of those levels, contains one of the keywords above, or it or a part of it between `?`, `#`, `&`, `;` and `=` is exactly `key`, `sig` or `code`, so `%2574oken` and `a%26key` are both caught;
 - the value, decoded up to three times, holds such a `name=` (as a redirect URL can) or a URL with user information: the whole value is masked, never a decoded part;
 - a deeper level of it cannot be decoded.
 
-A malformed percent-escape or bytes that are no UTF-8 in any name or value make the whole query string `***`: it fails closed and never falls back to the raw text.
+The whole query string becomes `***` when a name or value has a malformed percent-escape or bytes that are no UTF-8, and when a name is malformed at a deeper level or still holds `%` after three levels (`%25FF`, `%25252574oken`, `100%2525`): it fails closed and never falls back to the raw text.
 
-**Limits of masking.** It is a heuristic by name. It cannot find every secret in arbitrary webhook content: a secret under an innocent header or parameter name, a URL in another header, a secret in a format other than `name=value`, or one encoded more than three times stays visible. Bodies and response excerpts are never masked and may hold anything the sender or destination put there.
+**Limits of masking.** It is a heuristic by name. It cannot find every secret in arbitrary webhook content: a secret under an innocent header or parameter name, a URL in another header, or a secret in a format other than `name=value` stays visible. Header values are not decoded at all. Bodies and response excerpts are never masked and may hold anything the sender or destination put there.
 
 ## Errors
 
