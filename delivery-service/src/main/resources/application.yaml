@@ -12,6 +12,20 @@ spring:
         # Keeps PostgreSQL's error detail, which can quote column values such as a destination URL in a constraint
         # violation, out of exception messages and logs.
         logServerErrorDetail: false
+      # Milliseconds the consumer waits for a free database connection before the attempt fails and the message goes
+      # back to the queue. It bounds connection acquisition only.
+      connection-timeout: 2000
+  rabbitmq:
+    # The Compose RabbitMQ, for runs on this machine; containers set SPRING_RABBITMQ_HOST (S13).
+    host: localhost
+    port: 5672
+    # Required: the service does not start without them (RequiredSecrets). The values Compose gives RabbitMQ.
+    username: ${RABBITMQ_DEFAULT_USER:}
+    password: ${RABBITMQ_DEFAULT_PASS:}
+    virtual-host: ${RABBITMQ_DEFAULT_VHOST:}
+    # The TCP connect (the client's default is 60 s) and each channel request (Spring's default is 10 min).
+    connection-timeout: 5s
+    channel-rpc-timeout: 5s
 
 server:
   # No authentication until M1-4, so listen on loopback only.
@@ -24,6 +38,11 @@ management:
     web:
       exposure:
         include: health
+  health:
+    rabbit:
+      # RabbitMQ being down stops new events from arriving, not Delivery's other work, so it must not turn the
+      # health DOWN; the queue depth is graphed from M1-10.
+      enabled: false
 
 logging:
   structured:

@@ -64,6 +64,22 @@ class StartupChecksIntegrationTest {
 
     @ParameterizedTest
     @CsvSource({
+        "spring.rabbitmq.username, RABBITMQ_DEFAULT_USER",
+        "spring.rabbitmq.password, RABBITMQ_DEFAULT_PASS",
+        "spring.rabbitmq.virtual-host, RABBITMQ_DEFAULT_VHOST"
+    })
+    void stopsWithoutTheBrokerLoginAndWithoutPrintingIt(String property, String variable, CapturedOutput output) {
+        assertThatThrownBy(() -> startAndStop("--" + property + "="))
+                .extracting(NestedExceptionUtils::getMostSpecificCause)
+                .extracting(Throwable::getMessage)
+                .isEqualTo("Required secrets are missing: " + variable + "."
+                        + " Set them in deploy/.env (see README.md) or as environment variables.");
+
+        assertThat(output).doesNotContain("test-only-password-not-a-secret");
+    }
+
+    @ParameterizedTest
+    @CsvSource({
         "hookferry.management.url, ftp://127.0.0.1:8091, hookferry.management.url (HOOKFERRY_MANAGEMENT_URL) must be",
         "hookferry.management.read-timeout, 0s, hookferry.management.read-timeout must be a positive duration",
         "hookferry.management.connect-timeout, -1s, hookferry.management.connect-timeout must be a positive duration",
