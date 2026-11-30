@@ -62,22 +62,38 @@ class ConsumerRepositoriesIntegrationTest {
     }
 
     @Test
-    void recordsAMessageIdOnlyOnce() {
+    void recordsAMessageIdOnlyOnceWithItsFirstEvent() {
         UUID messageId = UUID.randomUUID();
+        UUID eventId = UUID.randomUUID();
 
-        assertThat(processed.insertIfAbsent(messageId, "event.accepted", NOW)).isTrue();
-        assertThat(processed.insertIfAbsent(messageId, "event.accepted", NOW.plusSeconds(1)))
+        assertThat(processed.insertIfAbsent(messageId, "event.accepted", eventId, NOW))
+                .isTrue();
+        assertThat(processed.insertIfAbsent(messageId, "event.accepted", UUID.randomUUID(), NOW.plusSeconds(1)))
+                .as("a repeat changes nothing")
                 .isFalse();
 
-        assertThat(jdbc.sql("select message_type, processed_at from processed_message")
+        assertThat(jdbc.sql("select message_type, event_id, processed_at from processed_message")
                         .query()
                         .listOfRows())
                 .singleElement()
                 .satisfies(row -> {
-                    assertThat(row).containsEntry("message_type", "event.accepted");
+                    assertThat(row)
+                            .containsEntry("message_type", "event.accepted")
+                            .containsEntry("event_id", eventId);
                     assertThat(((Timestamp) row.get("processed_at")).toInstant())
                             .isEqualTo(NOW.toInstant());
                 });
+        assertThat(processed.findRecordedEventId(messageId)).contains(eventId);
+        assertThat(processed.findRecordedEventId(UUID.randomUUID())).isEmpty();
+    }
+
+    @Test
+    void refusesANewMessageIdWithoutAnEventId() {
+        assertThatThrownBy(() -> jdbc.sql("""
+                                insert into processed_message (message_id, message_type, processed_at)
+                                values (:id, 'event.accepted', now())""").param("id", UUID.randomUUID()).update())
+                .as("processed_message_event_id_required")
+                .isInstanceOf(DataIntegrityViolationException.class);
     }
 
     @Test

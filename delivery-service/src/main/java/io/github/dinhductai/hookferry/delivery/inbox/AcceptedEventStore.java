@@ -22,8 +22,13 @@ import org.springframework.transaction.annotation.Transactional;
  * acknowledges the message only after this method has returned, that is after the commit.
  *
  * <p>Each event has exactly one {@code event.accepted} message, from its one outbox record in Ingestion. So a known
- * message ID is a redelivery, and must carry the event already stored; an event already stored under another message
- * ID, or with other data, is a conflict that no retry can resolve.
+ * message ID is a redelivery: it must carry the event recorded with it, with the same immutable data. A known message
+ * ID recorded for another event, an event already stored under another message ID, or changed event data is a
+ * conflict that no retry can resolve.
+ *
+ * <p>A message ID recorded before Flyway V3 has no event recorded with it. For those, only the event in the message is
+ * checked against what is stored, as before V3: a redelivery carrying another event that is also stored, with that
+ * event's exact data, is taken for a duplicate. The association is never filled in from a message.
  */
 @Service
 public class AcceptedEventStore {
@@ -65,7 +70,15 @@ public class AcceptedEventStore {
     public Outcome store(AcceptedMessage message) {
         OffsetDateTime now = OffsetDateTime.ofInstant(clock.instant(), ZoneOffset.UTC);
         AcceptedEvent event = message.event();
-        boolean newMessage = processed.insertIfAbsent(message.messageId(), EventAcceptedV1.MESSAGE_TYPE, now);
+        boolean newMessage =
+                processed.insertIfAbsent(message.messageId(), EventAcceptedV1.MESSAGE_TYPE, event.eventId(), now);
+        if (!newMessage) {
+            Optional<UUID> recordedEvent = processed.findRecordedEventId(message.messageId());
+            if (recordedEvent.isPresent() && !recordedEvent.get().equals(event.eventId())) {
+                // The message ID was processed for another event.
+                throw new InvalidMessageException(CONFLICTING_EVENT, "messageId");
+            }
+        }
         Optional<EventIdentity> stored = events.findIdentity(event.eventId());
         if (stored.isPresent()) {
             if (newMessage) {
@@ -79,7 +92,7 @@ public class AcceptedEventStore {
             return Outcome.DUPLICATE;
         }
         if (!newMessage) {
-            // The message ID was processed, but for another event.
+            // The message ID was processed, but its event is not stored: it was for another event.
             throw new InvalidMessageException(CONFLICTING_EVENT, "messageId");
         }
         events.insert(event, now);

@@ -52,6 +52,7 @@ class AcceptedEventStoreIntegrationTest {
                 .update();
         jdbc.sql("truncate delivery_attempt, delivery_run, event, processed_message, endpoint_replica")
                 .update();
+        requireRecordedEvents();
         jdbc.sql("""
                         create or replace function test_only_fail() returns trigger language plpgsql as $$
                         begin raise exception 'test-only failure'; end $$""").update();
@@ -137,6 +138,78 @@ class AcceptedEventStoreIntegrationTest {
     }
 
     @Test
+    void refusesAKnownMessageIdCarryingAnotherStoredEvent() {
+        UUID messageA = UUID.randomUUID();
+        UUID messageB = UUID.randomUUID();
+        UUID eventB = UUID.randomUUID();
+        store.store(message(messageA, UUID.randomUUID(), new byte[] {1}));
+        store.store(message(messageB, eventB, new byte[] {2}));
+
+        // Message A's ID, carrying event B exactly as it is stored.
+        assertConflict(message(messageA, eventB, new byte[] {2}), "messageId");
+
+        assertThat(counts()).isEqualTo(counts(2, 2, 2, 0));
+        assertThat(recordedEvent(messageA)).as("never overwritten").isNotNull().isNotEqualTo(eventB);
+        assertThat(jdbc.sql("select body from event where event_id = :id")
+                        .param("id", eventB)
+                        .query(byte[].class)
+                        .single())
+                .isEqualTo(new byte[] {2});
+    }
+
+    @Test
+    void recordsTheEventWithTheMessageId() {
+        UUID messageId = UUID.randomUUID();
+        UUID eventId = UUID.randomUUID();
+
+        store.store(message(messageId, eventId, new byte[] {1}));
+
+        assertThat(recordedEvent(messageId)).isEqualTo(eventId);
+    }
+
+    @Test
+    void treatsARepeatedMessageIdRecordedBeforeV3WithItsEventAsADuplicate() {
+        UUID legacy = UUID.randomUUID();
+        UUID eventId = UUID.randomUUID();
+        store.store(message(legacy, eventId, new byte[] {1}));
+        forgetRecordedEvent(legacy);
+
+        assertThat(store.store(message(legacy, eventId, new byte[] {1}))).isEqualTo(Outcome.DUPLICATE);
+
+        assertThat(recordedEvent(legacy)).as("never filled in from a message").isNull();
+        assertThat(counts()).isEqualTo(counts(1, 1, 1, 0));
+    }
+
+    @Test
+    void refusesAMessageIdRecordedBeforeV3CarryingChangedOrUnknownEvents() {
+        UUID legacy = UUID.randomUUID();
+        UUID eventId = UUID.randomUUID();
+        store.store(message(legacy, eventId, new byte[] {1}));
+        forgetRecordedEvent(legacy);
+
+        assertConflict(message(legacy, eventId, new byte[] {2}), "event");
+        assertConflict(message(legacy, UUID.randomUUID(), new byte[] {1}), "messageId");
+
+        assertThat(recordedEvent(legacy)).isNull();
+        assertThat(counts()).isEqualTo(counts(1, 1, 1, 0));
+    }
+
+    @Test
+    void cannotTellAMessageIdRecordedBeforeV3CarryingAnotherStoredEvent() {
+        // The residual limitation for rows written before V3: their event was never recorded.
+        UUID legacy = UUID.randomUUID();
+        UUID eventB = UUID.randomUUID();
+        store.store(message(legacy, UUID.randomUUID(), new byte[] {1}));
+        store.store(message(UUID.randomUUID(), eventB, new byte[] {2}));
+        forgetRecordedEvent(legacy);
+
+        assertThat(store.store(message(legacy, eventB, new byte[] {2}))).isEqualTo(Outcome.DUPLICATE);
+
+        assertThat(recordedEvent(legacy)).isNull();
+        assertThat(counts()).isEqualTo(counts(2, 2, 2, 0));
+    }
+
+    @Test
     void rollsBackTheMessageIdAndTheEventWhenTheRunInsertFails() {
         jdbc.sql("""
                         create trigger test_only_fail before insert on delivery_run for each row
@@ -178,6 +251,32 @@ class AcceptedEventStoreIntegrationTest {
             assertThat(e.problem()).isEqualTo(Problem.CONFLICTING_EVENT);
             assertThat(e.field()).isEqualTo(field);
         });
+    }
+
+    private UUID recordedEvent(UUID messageId) {
+        return (UUID) jdbc.sql("select event_id from processed_message where message_id = :id")
+                .param("id", messageId)
+                .query()
+                .singleRow()
+                .get("event_id");
+    }
+
+    /** Makes the row look written before V3: no event recorded, and the check back as V3 leaves it, NOT VALID. */
+    private void forgetRecordedEvent(UUID messageId) {
+        jdbc.sql("alter table processed_message drop constraint processed_message_event_id_required")
+                .update();
+        jdbc.sql("update processed_message set event_id = null where message_id = :id")
+                .param("id", messageId)
+                .update();
+        requireRecordedEvents();
+    }
+
+    private void requireRecordedEvents() {
+        jdbc.sql("alter table processed_message drop constraint if exists processed_message_event_id_required")
+                .update();
+        jdbc.sql("alter table processed_message add constraint processed_message_event_id_required"
+                        + " check (event_id is not null) not valid")
+                .update();
     }
 
     private static AcceptedMessage message(UUID messageId, UUID eventId, byte[] body) {
