@@ -25,6 +25,15 @@ record AttemptResult(
         return new AttemptResult(AttemptOutcome.BLOCKED, null, null, null, null, reason);
     }
 
+    /**
+     * Building or sending the request failed in a way nothing classifies, such as a bug: the attempt finishes, so the
+     * run never loops through lease recovery for it.
+     */
+    static AttemptResult unexpected() {
+        return new AttemptResult(
+                AttemptOutcome.CONNECTION_ERROR, null, null, null, null, ErrorDetail.UNEXPECTED_FAILURE);
+    }
+
     /** No response status arrived. */
     static AttemptResult failed(AttemptOutcome outcome, ErrorDetail reason, int durationMillis) {
         return new AttemptResult(outcome, null, durationMillis, null, null, reason);
