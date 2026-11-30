@@ -285,6 +285,8 @@ Delivery sends each queued run to its destination, records every attempt in `del
   1. **Claim**, one short transaction: the earliest due `QUEUED` run, locked with `FOR UPDATE SKIP LOCKED` so that workers never wait for or take each other's runs, becomes `IN_PROGRESS` with a 60 s lease; its attempt count goes up and its attempt row is inserted. It commits before anything is sent, and loads the body of that one event only.
   2. **Send**, with no transaction, connection or lock held.
   3. **Record**, one short transaction: the attempt's outcome and the run's status together, only if the run is still `IN_PROGRESS` with the same attempt number. A worker whose run was recovered in the meantime, or has a newer attempt, changes nothing.
+
+  Why leases fenced by the attempt number, and the alternatives: [ADR 0004](docs/adr/0004-dispatch-runs-with-leases-fenced-by-attempt-number.md).
 - **Workers:** four threads, `delivery-worker-1` to `-4`, each sending one run at a time. An idle worker looks again after 250 ms. After a failed claim, or a result it could not store, a worker pauses 1 s, doubling up to 30 s; it never sends that attempt again.
 
 | What happened | Attempt `outcome` and `error_detail` | Run |
