@@ -80,11 +80,6 @@ public final class TestBroker {
                 .orElseThrow(() -> new IllegalStateException("No queue " + queue));
     }
 
-    /** Closes every client connection, as a network failure would; clients see their channels closed. */
-    public static void closeAllConnections(RabbitMQContainer broker) throws IOException, InterruptedException {
-        rabbitmqctl(broker, "close_all_connections", "test-only: connection lost");
-    }
-
     /**
      * Stops RabbitMQ inside the running container: it closes every connection, and its port refuses new ones until
      * {@link #startBrokerApp}. The container, its port and its data stay.
