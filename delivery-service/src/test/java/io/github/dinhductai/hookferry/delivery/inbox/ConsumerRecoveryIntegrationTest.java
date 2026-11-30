@@ -215,6 +215,39 @@ class ConsumerRecoveryIntegrationTest {
         verify(failed, never()).basicAck(anyLong(), anyBoolean());
     }
 
+    @Test
+    void returnsTheMessageToTheQueueWhenTheConsumerStopsDuringAPause() throws Exception {
+        jdbc.sql("""
+                        create trigger test_only_fail before insert on delivery_run for each row
+                        execute function test_only_fail()""").update();
+        pause.hold = new CountDownLatch(1);
+
+        publish(TestMessages.valid(UUID.randomUUID(), UUID.randomUUID(), utf8("{}")));
+        await().atMost(WAIT).until(() -> pause.pauses.size() == 1);
+
+        consumer.stop();
+
+        assertThat(pause.interrupted)
+                .as("the container interrupts a pause that outlasts its shutdown timeout")
+                .isTrue();
+        assertThat(pause.connectionsInUse)
+                .as("pool connections in use during the pause")
+                .containsOnly(0);
+        assertThat(counts()).as("nothing stored").isEqualTo(List.of(0L, 0L, 0L));
+        assertThat(deadLetters()).as("not dead-lettered").isZero();
+        assertThat(TestBroker.messages(BROKER, Messaging.DELIVERY_EVENTS_QUEUE))
+                .as("back in the queue, not acknowledged")
+                .isEqualTo(1);
+
+        pause.hold = null;
+        jdbc.sql("drop trigger test_only_fail on delivery_run").update();
+        consumer.start();
+
+        await().atMost(WAIT).until(() -> count("delivery_run") == 1 && drained());
+        assertThat(counts()).isEqualTo(List.of(1L, 1L, 1L));
+        assertThat(deadLetters()).isZero();
+    }
+
     /** Hands the listener each delivery's real channel, wrapped so that the first such settlement fails. */
     private void failTheFirst(Settlement settlement) {
         AtomicBoolean failNext = new AtomicBoolean(true);
