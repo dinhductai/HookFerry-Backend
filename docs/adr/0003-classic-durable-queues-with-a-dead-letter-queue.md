@@ -1,6 +1,6 @@
 # 0003. Use classic durable queues with a dead-letter queue, not quorum queues
 
-- **Status:** Proposed. It records decision P3 of the implementation plan, which the owner approved on 2026-11-28 and confirmed for S7 on 2026-11-30, with the findings S7 was asked to check in RabbitMQ's documentation. It becomes Accepted with the owner's review of S7.
+- **Status:** Accepted on 2026-11-30, with the owner's review of S7 (PR #10). It records decision P3 of the implementation plan, which the owner approved on 2026-11-28 and confirmed for S7 on 2026-11-30, with the findings S7 was asked to check in RabbitMQ's documentation.
 - **Date:** 2026-11-30
 - **Deciders:** project owner
 - **Related:** P3 and S7 (implementation plan), architecture decisions A2 and B1, ADR template 0000

@@ -344,6 +344,27 @@ curl -s http://127.0.0.1:8099/__admin/requests             # what the test desti
 
 Tests use WireMock and a plain socket server as destinations, with PostgreSQL from the pinned image (Testcontainers), and switch the dispatcher off (`hookferry.dispatcher.auto-startup=false`) except where they start it. The failures they show are real: refused connections, delayed headers, slowly dribbled and oversized bodies, connection resets, a self-signed certificate, rows locked by a concurrent transaction, triggers that make a claim or a record fail, and a restart after a stop that interrupted a request. Only the clock is a test double, so leases expire when a test says.
 
+### Delivery: query API
+
+Delivery shows the stored webhooks, with every run and attempt, to the Operations app: `GET /api/delivery/events?limit=50` lists the newest events with their latest run, and `GET /api/delivery/events/{eventId}` returns one with its headers, query string, body, runs and attempts. The contract, every field and the masking rules: [docs/api/delivery-query-api.md](docs/api/delivery-query-api.md). The OpenAPI 3.1 document is served at `/v3/api-docs` and `/v3/api-docs.yaml`, with no Swagger UI.
+
+- **Local only, no authentication yet:** Delivery listens on loopback, and the API must not be exposed before authentication arrives in M1-4 (TD-45). The edge must never route it or the API document (TD-46, S13). No CORS.
+- **Masking:** `Authorization` keeps only a known scheme (`Bearer ***`); cookies, URL-valued headers (`Location`, `Referer` and others) and headers or query parameters whose names hold `token`, `secret`, `password`, `signature`, `apikey`, `session` or `auth` (and the exact query names `key`, `sig`, `code`) are masked. A query string that cannot be decoded is masked whole. This is a name-based heuristic: it cannot find every secret, and **bodies and response excerpts are never masked**. Stored data never changes.
+- **Bytes:** a body or excerpt comes back as UTF-8 text when it is strict UTF-8 without a NUL, otherwise in base64; decoding gives back exactly the stored bytes.
+- **Reads:** one SQL statement for the list, three for the detail in one read-only `REPEATABLE READ` transaction, so the detail is one snapshot even while the dispatcher records an attempt. Flyway V4 adds the two indexes they use. Masking and encoding happen after the connection is released. Nothing locks a row or calls another service.
+- **Errors** are Problem Details with a correlation ID: `400 invalid-limit` or `invalid-event-id`, `404 event-not-found`, `503 storage-unavailable` when the database is unreachable, otherwise `500`. Every answer carries `Cache-Control: no-store`, except requests Tomcat refuses before any filter runs, such as an encoded slash in the path.
+- **Limits:** no cursor yet (TD-42); a detail holds the whole body, up to about 12 MiB for older events, and every attempt (TD-43, TD-44).
+
+With Delivery running and some webhooks delivered:
+
+```bash
+curl -s 'http://127.0.0.1:8093/api/delivery/events?limit=5'
+curl -s http://127.0.0.1:8093/api/delivery/events/<eventId>
+curl -s http://127.0.0.1:8093/v3/api-docs
+```
+
+Tests run against PostgreSQL from the pinned image (Testcontainers). They count every SQL statement, check query plans on 20,000 events, pause the detail between two statements while another transaction records the run (and show that `READ COMMITTED` would mix the two states), validate each answer against the generated API document, and check that no secret reaches an answer, a problem or the logs.
+
 ## Local infrastructure
 
 PostgreSQL, RabbitMQ and a test destination for deliveries (WireMock) run in Docker Compose. Every port listens on `127.0.0.1` only. Management uses PostgreSQL since S3, Ingestion and Delivery since S4.
