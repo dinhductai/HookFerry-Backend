@@ -1,0 +1,139 @@
+package io.github.dinhductai.hookferry.delivery.dispatch;
+
+import io.github.dinhductai.hookferry.delivery.config.EndpointReplicaRepository;
+import io.github.dinhductai.hookferry.delivery.dispatch.DispatchRepository.DueRun;
+import io.github.dinhductai.hookferry.delivery.dispatch.DispatchRepository.EventContent;
+import io.github.dinhductai.hookferry.delivery.dispatch.DispatchRepository.ExpiredRun;
+import java.time.Clock;
+import java.time.Duration;
+import java.time.OffsetDateTime;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Optional;
+import java.util.UUID;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+/**
+ * The dispatcher's three short transactions: claiming a run, recording its attempt, and recovering expired leases.
+ * None of them makes a network call; the HTTP request runs between the claim and the record, with no transaction,
+ * connection or lock held.
+ *
+ * <p>Every time comes from the service's {@link Clock}: the claim's lease, its expiry check and recovery, and the
+ * deferral of a run without a destination, exactly as S7 dates a new run. One Delivery runs per database (V1), so
+ * one clock decides.
+ */
+@Service
+public class RunDispatchStore {
+
+    /** Expired runs recovered per transaction; recovery repeats until fewer are left. */
+    static final int RECOVERY_BATCH = 100;
+
+    private final DispatchRepository runs;
+    private final EndpointReplicaRepository replica;
+    private final Clock clock;
+    private final Duration lease;
+    private final Duration missingDestinationDelay;
+
+    RunDispatchStore(
+            DispatchRepository runs, EndpointReplicaRepository replica, Clock clock, DispatcherProperties properties) {
+        this.runs = runs;
+        this.replica = replica;
+        this.clock = clock;
+        this.lease = properties.lease();
+        this.missingDestinationDelay = properties.missingDestinationDelay();
+    }
+
+    /**
+     * Claims the earliest due run, skipping runs other workers hold: marks it IN_PROGRESS with a lease, counts the
+     * attempt and inserts its row, all in one transaction that commits before anything is sent. A run created
+     * without a destination takes it from the replica now; if the replica still lacks the endpoint, the run waits
+     * {@code missing-destination-delay} with no attempt.
+     */
+    @Transactional
+    public Claim claimNext() {
+        OffsetDateTime now = OffsetDateTime.now(clock);
+        Optional<DueRun> due = runs.lockNextDue(now);
+        if (due.isEmpty()) {
+            return new Claim.None();
+        }
+        DueRun run = due.get();
+        String destination = run.destinationUrl();
+        if (destination == null) {
+            Optional<String> resolved = replica.findDestinationUrl(run.endpointId());
+            if (resolved.isEmpty()) {
+                runs.defer(run.runId(), now.plus(missingDestinationDelay));
+                return new Claim.Deferred(run.runId(), run.eventId(), run.correlationId(), missingDestinationDelay);
+            }
+            destination = resolved.get();
+            runs.setDestination(run.runId(), destination);
+        }
+        int attemptNumber = runs.startAttempt(run.runId(), now.plus(lease));
+        runs.insertAttempt(UUID.randomUUID(), run.runId(), attemptNumber, now);
+        EventContent content = runs.findContent(run.eventId());
+        return new Claim.Started(new ClaimedAttempt(
+                run.runId(),
+                run.eventId(),
+                run.kind(),
+                attemptNumber,
+                destination,
+                run.correlationId(),
+                content.headers(),
+                content.body()));
+    }
+
+    /**
+     * Records the attempt's outcome and finishes its run, SUCCEEDED or FAILED, in one transaction. Nothing changes if
+     * the run is no longer IN_PROGRESS with this attempt: recovery interrupted it, perhaps already starting another.
+     */
+    @Transactional
+    public Recorded record(ClaimedAttempt attempt, AttemptResult result) {
+        OffsetDateTime now = OffsetDateTime.now(clock);
+        if (!runs.finishRun(attempt.runId(), attempt.attemptNumber(), result.runStatus(), now)) {
+            return Recorded.STALE;
+        }
+        runs.finishAttempt(attempt.runId(), attempt.attemptNumber(), result, now);
+        return Recorded.FINISHED;
+    }
+
+    /**
+     * Interrupts the unfinished attempt of up to {@value #RECOVERY_BATCH} runs whose lease has expired, and queues
+     * those runs again, due at once, in one transaction. Runs being recorded or recovered elsewhere at the same time
+     * are skipped, so each run is recovered once.
+     *
+     * @return the runs recovered; as many as the batch means more may be left
+     */
+    @Transactional
+    public List<ExpiredRun> recoverExpired() {
+        OffsetDateTime now = OffsetDateTime.now(clock);
+        List<ExpiredRun> expired = runs.lockExpired(now, RECOVERY_BATCH);
+        List<ExpiredRun> recovered = new ArrayList<>(expired.size());
+        for (ExpiredRun run : expired) {
+            runs.interruptAttempt(run.runId(), run.attemptNumber(), now);
+            runs.requeue(run.runId(), run.attemptNumber(), now);
+            recovered.add(run);
+        }
+        return List.copyOf(recovered);
+    }
+
+    /** What {@link #claimNext} found. */
+    public sealed interface Claim permits Claim.None, Claim.Deferred, Claim.Started {
+
+        /** No run is due. */
+        record None() implements Claim {}
+
+        /** A due run still has no destination; it waits, with no attempt counted. */
+        record Deferred(UUID runId, UUID eventId, String correlationId, Duration retryIn) implements Claim {}
+
+        /** An attempt was started and committed; send it, then record it. */
+        record Started(ClaimedAttempt attempt) implements Claim {}
+    }
+
+    /** What {@link #record} did. */
+    public enum Recorded {
+        /** The attempt and its run are finished. */
+        FINISHED,
+        /** The run had moved on; the result was discarded. */
+        STALE
+    }
+}

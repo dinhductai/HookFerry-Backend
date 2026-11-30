@@ -219,7 +219,7 @@ Tests use a RabbitMQ from the same pinned image (Testcontainers) and switch the 
 
 ### Delivery: idempotent consumer
 
-Delivery consumes the `event.accepted` messages from the queue `delivery.events` and turns each one into exactly one stored event and one `INITIAL` run, `QUEUED` and due at once, with no attempt yet; the dispatcher that sends it arrives in S8. It acknowledges a message only after the transaction that stores it has committed, and never calls Management or Ingestion.
+Delivery consumes the `event.accepted` messages from the queue `delivery.events` and turns each one into exactly one stored event and one `INITIAL` run, `QUEUED` and due at once, with no attempt yet; the dispatcher (below) sends it. It acknowledges a message only after the transaction that stores it has committed, and never calls Management or Ingestion.
 
 - **One transaction per message:** the message ID in `processed_message` with the event it carried (`INSERT ... ON CONFLICT DO NOTHING`), the event with its exact body, headers and source address, and the run. If any statement or the commit fails, nothing of it stays. The run keeps a snapshot of the destination Delivery's replica holds for the endpoint, or `null` while the replica does not have the endpoint yet.
 - **Three unique keys** protect against repeats: the message ID, the event ID, and one `INITIAL` run per event (`one_initial_run_per_event`).
@@ -276,6 +276,71 @@ compose_rabbitmqadmin get messages --queue delivery.events.dlq --count 1 --ack-m
 4. If the deleted queue held messages, have Ingestion publish them again, with the same message IDs: `compose_psql -d hookferry_ingestion -c "update outbox_message set status = 'PENDING', next_attempt_at = now(), dispatched_at = null where message_id in ('<id>', ...)"`. Delivery ignores any it already has.
 
 Tests use a RabbitMQ and a PostgreSQL from the same pinned images (Testcontainers), and switch the consumer off (`hookferry.consumer.auto-startup=false`) except where they consume. The failures they show are real: triggers, a database that refuses connections, a broker stopped inside its container, a connection closed between commit and acknowledgement, and a queue declared by hand; only the pause before a retry is recorded instead of slept.
+
+### Delivery: dispatcher and crash recovery
+
+Delivery sends each queued run to its destination, records every attempt in `delivery_attempt`, and takes back runs that a crash or a lost result left `IN_PROGRESS`. S8 makes one attempt per run, so a run ends `SUCCEEDED` or `FAILED`; retries arrive in M2. Delivery never calls Management for it: a run uses its destination snapshot.
+
+- **Three steps, and no transaction during HTTP:**
+  1. **Claim**, one short transaction: the earliest due `QUEUED` run, locked with `FOR UPDATE SKIP LOCKED` so that workers never wait for or take each other's runs, becomes `IN_PROGRESS` with a 60 s lease; its attempt count goes up and its attempt row is inserted. It commits before anything is sent, and loads the body of that one event only.
+  2. **Send**, with no transaction, connection or lock held.
+  3. **Record**, one short transaction: the attempt's outcome and the run's status together, only if the run is still `IN_PROGRESS` with the same attempt number. A worker whose run was recovered in the meantime, or has a newer attempt, changes nothing.
+
+  Why leases fenced by the attempt number, and the alternatives: [ADR 0004](docs/adr/0004-dispatch-runs-with-leases-fenced-by-attempt-number.md).
+- **Workers:** four threads, `delivery-worker-1` to `-4`, each sending one run at a time. An idle worker looks again after 250 ms. After a failed claim, or a result it could not store, a worker pauses 1 s, doubling up to 30 s; it never sends that attempt again.
+
+| What happened | Attempt `outcome` and `error_detail` | Run |
+| --- | --- | --- |
+| A 2xx status | `SUCCEEDED` | `SUCCEEDED` |
+| Any other status, a redirect included (never followed) | `HTTP_ERROR`, with the status and the first 16 KiB of the body | `FAILED` |
+| No connection within 5 s, or no status within the 10 s deadline | `TIMEOUT`: `CONNECT_TIMEOUT`, `RESPONSE_TIMEOUT` | `FAILED` |
+| The connection could not be opened, the TLS handshake failed, or the connection failed before a status | `CONNECTION_ERROR`: `CONNECT_FAILED`, `TLS_FAILED`, `CONNECTION_LOST` | `FAILED` |
+| Refused before any network activity: the destination is not allowed, or a header cannot be sent unchanged | `BLOCKED`: `HOST_NOT_ALLOWED`, `USER_INFO_NOT_ALLOWED`, `UNSUPPORTED_SCHEME`, `INVALID_DESTINATION`, `UNSENDABLE_HEADER`, `UNSENDABLE_REQUEST` | `FAILED` |
+| The lease expired before the attempt was recorded | `INTERRUPTED`: `LEASE_EXPIRED`, written by lease recovery | `QUEUED` again |
+
+- **Outcome rules:** `error_detail` holds only these fixed codes, never an exception message. Once a status has arrived, it decides the outcome even if reading the body then fails or reaches the deadline: the excerpt keeps what was read, and `error_detail` says `RESPONSE_BODY_FAILED` or `RESPONSE_BODY_TIMEOUT`. A failed run is never queued again in S8. Anything unforeseen while sending, such as a bug, ends as `CONNECTION_ERROR` with `UNEXPECTED_FAILURE`, so no run cycles through lease recovery for it.
+- **What each attempt sends:** a `POST` with the original body bytes to the destination snapshot exactly as configured, its own path and query included; the incoming query string is never added. The stored headers follow in their order, duplicates kept, without these, ignoring case:
+  - the hop-by-hop headers `Connection`, `Keep-Alive`, `Proxy-Authenticate`, `Proxy-Authorization`, `Proxy-Connection`, `TE`, `Trailer`, `Transfer-Encoding`, `Upgrade` and `HTTP2-Settings`, and every header a `Connection` header names;
+  - `Host`, `Content-Length` and `Expect`, which the client sets or refuses itself;
+  - `X-Correlation-ID`, `traceparent`, `tracestate` and `baggage`: internal correlation and tracing context never reaches a destination;
+  - every incoming `X-HookFerry-*` header.
+
+  Nothing removed is added back. Then come exactly one each of `X-HookFerry-Event-Id`, `X-HookFerry-Run-Id`, `X-HookFerry-Attempt` (the attempt number) and `X-HookFerry-Run-Kind`.
+- **The HTTP client** is Java's built-in `HttpClient`, one for the service: HTTP/1.1 only (its HTTP/2 default would add upgrade headers to `http://` requests), no proxy, redirects never followed, no cookie handler or authenticator, and the JVM's TLS certificate and host name checks.
+  - A 10 s deadline covers the whole exchange, connecting and the 16 KiB excerpt included. The client reads the body one chunk at a time and closes the connection once the excerpt is full, so a large or endless body neither fills memory nor holds the worker.
+  - A timed-out or interrupted exchange is cancelled and its connection closed, but cancelling cannot undo what the destination already received: it may have processed a request recorded as `TIMEOUT` or `INTERRUPTED`.
+  - The client repeats a `POST` only after a failed connect, when nothing was sent. The JVM settings `jdk.httpclient.enableAllMethodRetry` and `jdk.internal.httpclient.disableHostnameVerification` stop Delivery from starting.
+  - What the JDK client changes: it writes headers grouped by name, in its own order of names, so the values of one name keep their order but the order between different names does not; it joins several `Cookie` lines into one; it adds `User-Agent: Java-http-client/<version>` when the webhook had none. It writes header lines as ASCII, so a header whose value holds any other character, or whose name is no token, is `BLOCKED` with `UNSENDABLE_HEADER` instead of being sent changed (TD-39).
+- **Allow-list (`HOOKFERRY_DELIVERY_ALLOWED_HOSTS`, `localhost` by default):** an absolute `http` or `https` URI with a server host and no user information, whose host equals an entry, ignoring case. No wildcard, suffix or substring: `localhost.example.com`, `localhost.` and `127.0.0.1` are not `localhost`. It compares names, not the addresses they resolve to; the full SSRF guard with checked addresses replaces it in M1-6 (TD-40). Delivery refuses to start with an entry that is not a plain host.
+- **A run without a destination**, created before the replica had its endpoint (S7), takes the destination from the replica when it is claimed and keeps it as its snapshot. While the replica still lacks the endpoint, the run waits 60 s and is looked at again, with no attempt counted, for as long as that takes (TD-38). Cancelling runs when an endpoint changes comes with M1-5.
+- **Lease recovery** runs on its own thread, `delivery-recovery`, at startup and every 15 s, whatever the workers are doing.
+  - In one transaction per 100 runs, each `IN_PROGRESS` run whose lease has expired gets its unfinished attempt marked `INTERRUPTED` and is queued again, due at once. The next claim sends attempt 2, with `X-HookFerry-Attempt: 2`.
+  - Runs being recorded or recovered elsewhere at that moment are skipped, so each is recovered once. A run is back in the queue at most 75 s after its claim.
+  - **This is at-least-once delivery, not exactly-once:** if Delivery stops after the destination processed a request but before the outcome was stored, the destination receives the webhook again. Nothing limits how often one run is recovered (TD-37).
+- **Time:** the claim, the lease, its expiry and the deferral all use the service's clock, as S7 does when it creates a run. V1 runs one Delivery per database.
+- **Stopping** ends claiming at once and waits up to 15 s for requests in flight to finish and be recorded. Workers still sending then are interrupted: their exchanges are cancelled, nothing is recorded, and their runs are recovered once their leases expire, after the next start.
+- **Logs:** `Webhook delivered`, `Webhook not delivered; the run failed`, `Run has no destination yet; it waits without an attempt`, `Attempt outcome not stored; the run is sent again once its lease expires`, `Attempt outcome discarded; lease recovery had already interrupted the attempt` and `Run recovered after its lease expired; …` carry `runId`, `eventId`, `attempt`, and `outcome`, `statusCode`, `durationMillis` and `errorDetail` where known, with the event's `correlationId`, set for that run only and removed afterwards. They never carry the destination, a header, the body, the response or an exception message. The stored response headers and excerpt are what the destination sent; S9 masks sensitive values when it shows them.
+
+| Setting | Default | Meaning |
+| --- | --- | --- |
+| `HOOKFERRY_DELIVERY_WORKERS` | `4` | Runs sent at the same time, 1 to 16 |
+| `HOOKFERRY_DELIVERY_LEASE` | `60s` | How long a claimed run may stay `IN_PROGRESS`; at least the request timeout plus 30 s |
+| `HOOKFERRY_DELIVERY_REQUEST_TIMEOUT` | `10s` | The deadline of a whole exchange; the 5 s connect timeout is within it |
+| `HOOKFERRY_DELIVERY_ALLOWED_HOSTS` | `localhost` | Exact hosts attempts may call, comma-separated |
+| `hookferry.dispatcher.poll-interval` | `250ms` | How long an idle worker waits |
+| `hookferry.dispatcher.recovery-interval` | `15s` | Time between two lease recoveries, at most the lease |
+| `hookferry.dispatcher.missing-destination-delay` | `60s` | How long a run without a destination waits |
+| `hookferry.dispatcher.shutdown-timeout` | `15s` | How long stopping waits for requests in flight |
+
+See the attempts, with the stack, Management, Ingestion and Delivery running:
+
+```bash
+webhook -H 'Content-Type: application/json' --data-binary @sample.json
+compose_psql -d hookferry_delivery -c 'select r.status, a.attempt_number, a.outcome, a.status_code, a.duration_ms, a.error_detail from delivery_run r join delivery_attempt a using (run_id) order by a.started_at desc limit 5'
+curl -s http://127.0.0.1:8099/__admin/requests             # what the test destination received
+```
+
+Tests use WireMock and a plain socket server as destinations, with PostgreSQL from the pinned image (Testcontainers), and switch the dispatcher off (`hookferry.dispatcher.auto-startup=false`) except where they start it. The failures they show are real: refused connections, delayed headers, slowly dribbled and oversized bodies, connection resets, a self-signed certificate, rows locked by a concurrent transaction, triggers that make a claim or a record fail, and a restart after a stop that interrupted a request. Only the clock is a test double, so leases expire when a test says.
 
 ## Local infrastructure
 

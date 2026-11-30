@@ -26,3 +26,6 @@ hookferry:
   consumer:
     # Only the consumer tests start it, against their own RabbitMQ.
     auto-startup: false
+  dispatcher:
+    # Only the dispatcher tests start the workers and recovery, against their own WireMock.
+    auto-startup: false

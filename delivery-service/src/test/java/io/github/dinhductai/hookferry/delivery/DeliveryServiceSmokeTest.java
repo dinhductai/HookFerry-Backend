@@ -6,11 +6,13 @@ import com.jayway.jsonpath.JsonPath;
 import io.github.dinhductai.hookferry.delivery.config.ConfigReplicaProperties;
 import io.github.dinhductai.hookferry.delivery.config.ManagementClientProperties;
 import io.github.dinhductai.hookferry.delivery.correlation.CorrelationIdFilter;
+import io.github.dinhductai.hookferry.delivery.dispatch.DispatcherProperties;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.time.Duration;
+import java.util.List;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -43,6 +45,9 @@ class DeliveryServiceSmokeTest {
     @Autowired
     private ConfigReplicaProperties configReplica;
 
+    @Autowired
+    private DispatcherProperties dispatcher;
+
     @Test
     void healthEndpointReportsUpWithCorrelationId() throws Exception {
         HttpRequest request = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + "/actuator/health"))
@@ -64,5 +69,18 @@ class DeliveryServiceSmokeTest {
         assertThat(management.connectTimeout()).isEqualTo(Duration.ofSeconds(2));
         assertThat(management.readTimeout()).isEqualTo(Duration.ofSeconds(5));
         assertThat(configReplica.reconcileInterval()).isEqualTo(Duration.ofSeconds(60));
+    }
+
+    @Test
+    void usesTheApprovedDispatcherSettings() {
+        assertThat(dispatcher.workers()).isEqualTo(4);
+        assertThat(dispatcher.pollInterval()).isEqualTo(Duration.ofMillis(250));
+        assertThat(dispatcher.lease()).isEqualTo(Duration.ofSeconds(60));
+        assertThat(dispatcher.connectTimeout()).isEqualTo(Duration.ofSeconds(5));
+        assertThat(dispatcher.requestTimeout()).isEqualTo(Duration.ofSeconds(10));
+        assertThat(dispatcher.recoveryInterval()).isEqualTo(Duration.ofSeconds(15));
+        assertThat(dispatcher.missingDestinationDelay()).isEqualTo(Duration.ofSeconds(60));
+        assertThat(dispatcher.shutdownTimeout()).isEqualTo(Duration.ofSeconds(15));
+        assertThat(dispatcher.allowedHosts()).isEqualTo(List.of("localhost"));
     }
 }

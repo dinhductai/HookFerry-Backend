@@ -2,6 +2,7 @@ package io.github.dinhductai.hookferry.delivery;
 
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
+import org.springframework.jdbc.datasource.SingleConnectionDataSource;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.testcontainers.postgresql.PostgreSQLContainer;
 import org.testcontainers.utility.DockerImageName;
@@ -36,6 +37,17 @@ public final class TestDatabase {
             "--spring.datasource.username=" + postgres.getUsername(),
             "--spring.datasource.password=" + postgres.getPassword()
         };
+    }
+
+    /**
+     * One connection for arranging and checking rows outside the application, open until
+     * {@link SingleConnectionDataSource#destroy()}. For tests that poll: {@link #jdbcClient} opens and closes a
+     * connection per query, and thousands of them in a few minutes can use up the host's ports. Not thread-safe: use it
+     * from the test's own thread only.
+     */
+    public static SingleConnectionDataSource singleConnection(PostgreSQLContainer postgres) {
+        return new SingleConnectionDataSource(
+                postgres.getJdbcUrl(), postgres.getUsername(), postgres.getPassword(), true);
     }
 
     /** Direct access, for arranging and checking rows outside the application. */
