@@ -31,6 +31,7 @@ import org.junit.jupiter.api.Test;
 import org.mockito.AdditionalAnswers;
 import org.mockito.stubbing.Answer;
 import org.springframework.amqp.core.Message;
+import org.springframework.amqp.rabbit.connection.ChannelProxy;
 import org.springframework.amqp.rabbit.core.RabbitTemplate;
 import org.springframework.amqp.rabbit.listener.SimpleMessageListenerContainer;
 import org.springframework.amqp.rabbit.listener.api.ChannelAwareMessageListener;
@@ -49,9 +50,9 @@ import org.testcontainers.rabbitmq.RabbitMQContainer;
 
 /**
  * Settlements that fail while the channel stays open, and a consumer stopped during a retry pause, against a real
- * RabbitMQ and PostgreSQL. To make one acknowledgement or refusal fail, the test hands the listener the real channel
- * wrapped in a Mockito mock that passes every call through and throws on the first matching settlement: the broker,
- * the channel and the redelivery stay real.
+ * RabbitMQ and PostgreSQL. To make one acknowledgement or refusal fail, the test hands the listener Spring's real
+ * cached channel wrapped in a Mockito mock of {@link ChannelProxy} that passes every call through and throws on the
+ * first matching settlement: the broker, the channel the listener aborts and the redelivery stay real.
  */
 @SpringBootTest(
         webEnvironment = SpringBootTest.WebEnvironment.NONE,
@@ -118,7 +119,8 @@ class ConsumerRecoveryIntegrationTest {
     private static final Duration WAIT = Duration.ofSeconds(60);
 
     private final JdbcClient jdbc = TestDatabase.jdbcClient(POSTGRES);
-    private final List<Channel> handedChannels = new CopyOnWriteArrayList<>();
+    private final List<ChannelProxy> handedChannels = new CopyOnWriteArrayList<>();
+    private final List<Channel> realTargets = new CopyOnWriteArrayList<>();
 
     @Autowired
     private RabbitTemplate rabbit;
@@ -177,10 +179,14 @@ class ConsumerRecoveryIntegrationTest {
         await().atMost(WAIT).until(() -> handedChannels.size() >= 2 && drained());
         assertThat(counts()).isEqualTo(List.of(1L, 1L, 1L));
         assertThat(deadLetters()).isZero();
-        Channel failed = handedChannels.getFirst();
+        ChannelProxy failed = handedChannels.getFirst();
         verify(failed).basicAck(anyLong(), eq(false));
         verify(failed, never()).basicNack(anyLong(), anyBoolean(), anyBoolean());
         verify(failed, never()).basicReject(anyLong(), anyBoolean());
+        verify(failed).getTargetChannel();
+        assertThat(realTargets.getFirst().isOpen())
+                .as("the real underlying channel was aborted")
+                .isFalse();
     }
 
     @Test
@@ -197,9 +203,10 @@ class ConsumerRecoveryIntegrationTest {
         await().atMost(WAIT).until(() -> count("delivery_run") == 1 && drained());
         assertThat(counts()).isEqualTo(List.of(1L, 1L, 1L));
         assertThat(deadLetters()).isZero();
-        Channel failed = handedChannels.getFirst();
+        ChannelProxy failed = handedChannels.getFirst();
         verify(failed).basicNack(anyLong(), eq(false), eq(true));
         verify(failed, never()).basicAck(anyLong(), anyBoolean());
+        assertThat(realTargets.getFirst().isOpen()).isFalse();
     }
 
     @Test
@@ -210,9 +217,10 @@ class ConsumerRecoveryIntegrationTest {
 
         await().atMost(WAIT).until(() -> deadLetters() == 1 && drained());
         assertThat(counts()).isEqualTo(List.of(0L, 0L, 0L));
-        Channel failed = handedChannels.getFirst();
+        ChannelProxy failed = handedChannels.getFirst();
         verify(failed).basicNack(anyLong(), eq(false), eq(false));
         verify(failed, never()).basicAck(anyLong(), anyBoolean());
+        assertThat(realTargets.getFirst().isOpen()).isFalse();
     }
 
     @Test
@@ -253,7 +261,11 @@ class ConsumerRecoveryIntegrationTest {
         AtomicBoolean failNext = new AtomicBoolean(true);
         consumer.stop();
         consumer.setMessageListener((ChannelAwareMessageListener) (message, channel) -> {
-            Channel handed = mock(Channel.class, AdditionalAnswers.delegatesTo(channel));
+            // The container hands the listener Spring's cached channel; the wrapper keeps that type, so the listener
+            // takes its real ChannelProxy path and aborts the real underlying channel.
+            ChannelProxy real = (ChannelProxy) channel;
+            realTargets.add(real.getTargetChannel());
+            ChannelProxy handed = mock(ChannelProxy.class, AdditionalAnswers.delegatesTo(real));
             Answer<Object> failOnce = invocation -> {
                 if (failNext.getAndSet(false)) {
                     throw new IOException("test-only settlement failure");

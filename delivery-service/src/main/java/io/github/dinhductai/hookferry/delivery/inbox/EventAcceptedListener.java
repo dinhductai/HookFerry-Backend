@@ -13,6 +13,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.slf4j.MDC;
 import org.springframework.amqp.core.Message;
+import org.springframework.amqp.rabbit.connection.CachingConnectionFactory;
 import org.springframework.amqp.rabbit.connection.ChannelProxy;
 import org.springframework.amqp.rabbit.listener.api.ChannelAwareMessageListener;
 import org.springframework.dao.DataAccessException;
@@ -53,12 +54,18 @@ public class EventAcceptedListener implements ChannelAwareMessageListener {
     private final EventAcceptedReader reader;
     private final AcceptedEventStore store;
     private final RetryPause pause;
+    private final CachingConnectionFactory connections;
     private final AtomicInteger consecutiveFailures = new AtomicInteger();
 
-    public EventAcceptedListener(EventAcceptedReader reader, AcceptedEventStore store, RetryPause pause) {
+    public EventAcceptedListener(
+            EventAcceptedReader reader,
+            AcceptedEventStore store,
+            RetryPause pause,
+            CachingConnectionFactory connections) {
         this.reader = reader;
         this.store = store;
         this.pause = pause;
+        this.connections = connections;
     }
 
     @Override
@@ -144,7 +151,7 @@ public class EventAcceptedListener implements ChannelAwareMessageListener {
      * message is processed again, a stored one as a duplicate. A second settlement is never sent: its outcome would be
      * as unknown as the first's.
      */
-    private static void settle(Channel channel, long deliveryTag, @Nullable String messageId, Settlement settlement) {
+    private void settle(Channel channel, long deliveryTag, @Nullable String messageId, Settlement settlement) {
         try {
             switch (settlement) {
                 case ACKNOWLEDGE -> channel.basicAck(deliveryTag, false);
@@ -163,9 +170,11 @@ public class EventAcceptedListener implements ChannelAwareMessageListener {
 
     /**
      * Closes the channel for good. Spring's cached channel would only return to its cache on {@code close()}, so the
-     * underlying channel is aborted; Spring notices it is closed and replaces it. Closing a closed channel does nothing.
+     * underlying channel is aborted; Spring notices it is closed and replaces it. The RabbitMQ client marks a channel
+     * closed before it sends anything and ignores every error of the close, so the channel cannot stay open; if it
+     * ever did, the shared connection is reset, which closes every channel on it.
      */
-    private static void closePhysically(Channel channel) {
+    private void closePhysically(Channel channel) {
         Channel target = channel instanceof ChannelProxy proxy ? proxy.getTargetChannel() : channel;
         if (target == null) {
             return;
@@ -173,7 +182,11 @@ public class EventAcceptedListener implements ChannelAwareMessageListener {
         try {
             target.abort();
         } catch (IOException | RuntimeException e) {
-            // Already closed: RabbitMQ has returned its unacknowledged messages to the queue.
+            // Checked below.
+        }
+        if (target.isOpen()) {
+            log.atError().log("A channel stayed open after its abort; resetting the connection to RabbitMQ");
+            connections.resetConnection();
         }
     }
 
