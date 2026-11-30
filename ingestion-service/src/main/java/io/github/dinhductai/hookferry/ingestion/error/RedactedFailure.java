@@ -13,7 +13,7 @@ import org.jspecify.annotations.Nullable;
  * <p>Printed, the copy reads like the original without messages: {@code java.lang.IllegalStateException}, its frames,
  * then {@code Caused by: ...} for each cause.
  */
-final class RedactedFailure extends RuntimeException {
+public final class RedactedFailure extends RuntimeException {
 
     /** Deep enough for any real chain, and an end to a chain that loops. */
     private static final int MAX_CAUSES = 16;
@@ -27,7 +27,7 @@ final class RedactedFailure extends RuntimeException {
     }
 
     /** The failure's chain, messages removed. */
-    static RedactedFailure of(Throwable failure) {
+    public static RedactedFailure of(Throwable failure) {
         return copy(failure, Collections.newSetFromMap(new IdentityHashMap<>()), 0);
     }
 

@@ -3,9 +3,11 @@ package io.github.dinhductai.hookferry.ingestion.intake;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.util.List;
+import java.util.Optional;
 import java.util.UUID;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Repository;
+import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.json.JsonMapper;
 
 @Repository
@@ -17,6 +19,15 @@ public class IntakeEventRepository {
             values (:eventId, :endpointId, :receivedAt, :correlationId, cast(:sourceIp as inet), :queryString,
                     cast(:headers as jsonb), :contentType, :body, :bodySize, :bodySha256)
             """;
+
+    private static final String FIND_STORED = """
+            select event_id, endpoint_id, received_at, host(source_ip) as source_address, query_string,
+                   headers::text as headers, content_type, body, body_sha256
+            from intake_event
+            where event_id = :eventId
+            """;
+
+    private static final TypeReference<List<List<String>>> HEADER_PAIRS = new TypeReference<>() {};
 
     private final JdbcClient jdbc;
     private final JsonMapper json;
@@ -52,5 +63,32 @@ public class IntakeEventRepository {
         return json.writeValueAsString(headers.stream()
                 .map(header -> List.of(header.name(), header.value()))
                 .toList());
+    }
+
+    /**
+     * The event as stored, body included, for publishing. Only the outbox relay reads it, one event at a time.
+     *
+     * @throws IllegalStateException if the event has no body: bodies are purged only after dispatch (M2)
+     */
+    public Optional<StoredEvent> findStored(UUID eventId) {
+        return jdbc.sql(FIND_STORED)
+                .param("eventId", eventId)
+                .query((row, rowNumber) -> {
+                    byte[] body = row.getBytes("body");
+                    if (body == null) {
+                        throw new IllegalStateException("The stored event has no body");
+                    }
+                    return new StoredEvent(
+                            row.getObject("event_id", UUID.class),
+                            row.getObject("endpoint_id", UUID.class),
+                            row.getObject("received_at", OffsetDateTime.class).toInstant(),
+                            row.getString("source_address"),
+                            row.getString("query_string"),
+                            json.readValue(row.getString("headers"), HEADER_PAIRS),
+                            row.getString("content_type"),
+                            body,
+                            row.getBytes("body_sha256"));
+                })
+                .optional();
     }
 }

@@ -7,12 +7,14 @@ import io.github.dinhductai.hookferry.ingestion.config.ConfigReplicaProperties;
 import io.github.dinhductai.hookferry.ingestion.config.ManagementClientProperties;
 import io.github.dinhductai.hookferry.ingestion.correlation.CorrelationIdFilter;
 import io.github.dinhductai.hookferry.ingestion.intake.IntakeProperties;
+import io.github.dinhductai.hookferry.ingestion.outbox.OutboxProperties;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.time.Duration;
 import org.junit.jupiter.api.Test;
+import org.springframework.amqp.rabbit.connection.CachingConnectionFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.server.LocalServerPort;
@@ -47,6 +49,12 @@ class IngestionServiceSmokeTest {
     @Autowired
     private IntakeProperties intake;
 
+    @Autowired
+    private CachingConnectionFactory rabbitConnections;
+
+    @Autowired
+    private OutboxProperties outbox;
+
     @Test
     void healthEndpointReportsUpWithCorrelationId() throws Exception {
         HttpRequest request = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + "/actuator/health"))
@@ -73,5 +81,20 @@ class IngestionServiceSmokeTest {
     @Test
     void acceptsBodiesUpToOneMebibyteByDefault() {
         assertThat(intake.maxBodyBytes()).isEqualTo(1024 * 1024);
+    }
+
+    @Test
+    void enablesCorrelatedConfirmsAndReturns() {
+        // Correlated confirms; simple ones would not complete each publish's own CorrelationData.
+        assertThat(rabbitConnections.isPublisherConfirms()).isTrue();
+        assertThat(rabbitConnections.isSimplePublisherConfirms()).isFalse();
+        assertThat(rabbitConnections.isPublisherReturns()).isTrue();
+    }
+
+    @Test
+    void usesTheApprovedRelaySettings() {
+        assertThat(outbox.pollInterval()).isEqualTo(Duration.ofMillis(500));
+        assertThat(outbox.batchSize()).isEqualTo(50);
+        assertThat(outbox.confirmTimeout()).isEqualTo(Duration.ofSeconds(5));
     }
 }

@@ -1,0 +1,26 @@
+{
+  "schemaVersion": 1,
+  "messageId": "980ed8e7-598d-4322-9256-ccf42e150fb3",
+  "messageType": "event.accepted",
+  "occurredAt": "2026-11-28T14:03:12.481Z",
+  "correlationId": "ab0001f8-a03e-4b14-aeb9-fee6a80bed79",
+  "event": {
+    "eventId": "59fb2b9a-3050-4382-a310-79aa3181d24e",
+    "endpointId": "edc2df1c-cc35-4cef-a36d-48edc088de06",
+    "receivedAt": "2026-11-28T14:03:12.402Z",
+    "sourceIp": "203.0.113.7",
+    "method": "POST",
+    "queryString": "source=shop",
+    "headers": [
+      ["Host", "localhost:8092"],
+      ["User-Agent", "curl/8.11.0"],
+      ["Content-Type", "application/json"],
+      ["Content-Length", "12"]
+    ],
+    "contentType": "application/json",
+    "bodyBase64": "eyJvcmRlciI6NDJ9",
+    "bodySize": 12,
+    "bodySha256": "54985dc3c12fada7a1b1db53cf23d3cbd4bcbe64e1cef95071e2073e2ceff4ed"
+  },
+  "provider": null
+}

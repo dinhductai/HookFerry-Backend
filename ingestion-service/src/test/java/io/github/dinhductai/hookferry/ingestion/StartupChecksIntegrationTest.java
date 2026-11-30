@@ -2,6 +2,7 @@ package io.github.dinhductai.hookferry.ingestion;
 
 import static org.assertj.core.api.Assertions.as;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import java.util.stream.Stream;
@@ -60,6 +61,39 @@ class StartupChecksIntegrationTest {
                 .startsWith(message);
 
         assertThat(output).doesNotContain("test-only-short-secret");
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+        "spring.rabbitmq.username, RABBITMQ_DEFAULT_USER",
+        "spring.rabbitmq.password, RABBITMQ_DEFAULT_PASS",
+        "spring.rabbitmq.virtual-host, RABBITMQ_DEFAULT_VHOST"
+    })
+    void stopsWithoutTheBrokerLoginAndWithoutPrintingIt(String property, String variable, CapturedOutput output) {
+        assertThatThrownBy(() -> startAndStop("--" + property + "="))
+                .extracting(NestedExceptionUtils::getMostSpecificCause)
+                .extracting(Throwable::getMessage)
+                .isEqualTo("Required secrets are missing: " + variable + "."
+                        + " Set them in deploy/.env (see README.md) or as environment variables.");
+
+        assertThat(output).doesNotContain("test-only-password-not-a-secret");
+    }
+
+    @ParameterizedTest
+    @CsvSource({"0", "8388609", "9MB", "16MB", "2147483639"})
+    void refusesABodyLimitThatOneBrokerMessageCannotCarry(String maxBodySize) {
+        assertThatThrownBy(() -> startAndStop("--hookferry.ingestion.max-body-size=" + maxBodySize))
+                .extracting(NestedExceptionUtils::getMostSpecificCause)
+                .extracting(Throwable::getMessage, as(InstanceOfAssertFactories.STRING))
+                .startsWith("hookferry.ingestion.max-body-size (HOOKFERRY_INGESTION_MAX_BODY_BYTES) must be between 1"
+                        + " and 8388608 bytes (8 MiB)");
+    }
+
+    @ParameterizedTest
+    @CsvSource({"1", "8388608", "8MB"})
+    void startsWithABodyLimitUpToEightMebibytes(String maxBodySize) {
+        assertThatCode(() -> startAndStop("--hookferry.ingestion.max-body-size=" + maxBodySize))
+                .doesNotThrowAnyException();
     }
 
     @ParameterizedTest

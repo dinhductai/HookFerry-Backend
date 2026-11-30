@@ -16,6 +16,25 @@ spring:
       # while PostgreSQL is down. It bounds connection acquisition only, not the whole request: reading the body and
       # running the statements are not limited by it.
       connection-timeout: 2000
+  rabbitmq:
+    # The Compose RabbitMQ, for runs on this machine; containers set SPRING_RABBITMQ_HOST (S13). Only the outbox relay
+    # talks to it: webhooks are accepted while it is down.
+    host: localhost
+    port: 5672
+    # Required: the service does not start without them (RequiredSecrets). The values Compose gives RabbitMQ.
+    username: ${RABBITMQ_DEFAULT_USER:}
+    password: ${RABBITMQ_DEFAULT_PASS:}
+    virtual-host: ${RABBITMQ_DEFAULT_VHOST:}
+    # Bounds on reaching the broker, separate from the relay's confirm timeout (hookferry.outbox.confirm-timeout):
+    # the TCP connect (the client's default is 60 s), and each channel request such as opening a channel or switching
+    # it to confirms (Spring's default is 10 min). The AMQP handshake keeps the client's own 10 s limit.
+    connection-timeout: 5s
+    channel-rpc-timeout: 5s
+    # Every publish is confirmed or refused by the broker, correlated with its own CorrelationData, and the broker may
+    # return it. The relay's own template sets the mandatory flag, so a message no queue takes comes back as a return
+    # instead of being dropped.
+    publisher-confirm-type: correlated
+    publisher-returns: true
   servlet:
     multipart:
       # Webhook bodies are stored as raw bytes; a multipart/form-data body must reach the controller unparsed.
@@ -38,12 +57,20 @@ server:
   # The source address stored with an event is the TCP peer. X-Forwarded-For and Forwarded are stored as headers but
   # never trusted; which proxy to trust is decided with the edge (S13).
   forward-headers-strategy: none
+  # Spring Boot's default, stated because the event.accepted message carries the request line and headers: with the
+  # body limit of at most 8 MiB, every accepted webhook fits in one RabbitMQ message (IntakeProperties).
+  max-http-request-header-size: 8KB
 
 management:
   endpoints:
     web:
       exposure:
         include: health
+  health:
+    rabbit:
+      # Ingestion keeps accepting webhooks while RabbitMQ is down, so the broker must not turn its health DOWN; the
+      # records waiting in the outbox are reported from M1-9 (pending-ingestion indicator) and M1-10 (metrics).
+      enabled: false
 
 logging:
   structured:
@@ -74,6 +101,15 @@ hookferry:
     # Time from the end of one reconciliation to the start of the next. The first one starts with the service.
     reconcile-interval: ${HOOKFERRY_CONFIG_RECONCILE_INTERVAL:60s}
     # Tests switch the schedule off and run each reconciliation themselves.
+    scheduled: true
+  outbox:
+    # Time from the end of one relay run to the start of the next.
+    poll-interval: ${HOOKFERRY_OUTBOX_POLL_INTERVAL:500ms}
+    # The most records one run publishes, one after the other.
+    batch-size: 50
+    # How long one publish waits for the broker's confirm before it counts as TIMEOUT.
+    confirm-timeout: 5s
+    # Tests switch the relay off and run each relay run themselves.
     scheduled: true
 
 ---

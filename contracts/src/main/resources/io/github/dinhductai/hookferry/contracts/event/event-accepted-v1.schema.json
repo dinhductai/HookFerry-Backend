@@ -1,0 +1,109 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:hookferry:message:event.accepted:1",
+  "title": "event.accepted, schema version 1",
+  "description": "Published by Ingestion through its outbox for every accepted webhook, to the exchange hookferry.events with the routing key event.accepted. Within version 1, fields are only ever added, and consumers ignore fields they don't know.",
+  "type": "object",
+  "required": ["schemaVersion", "messageId", "messageType", "occurredAt", "correlationId", "event", "provider"],
+  "properties": {
+    "schemaVersion": {
+      "type": "integer",
+      "const": 1
+    },
+    "messageId": {
+      "description": "Broker Message ID: one per outbox record, the same on every re-publish. Also the AMQP message_id.",
+      "type": "string",
+      "format": "uuid"
+    },
+    "messageType": {
+      "type": "string",
+      "const": "event.accepted"
+    },
+    "occurredAt": {
+      "description": "When Ingestion accepted the event and created the outbox record.",
+      "type": "string",
+      "format": "date-time"
+    },
+    "correlationId": {
+      "description": "The webhook request's correlation ID, also sent as the AMQP header x-correlation-id.",
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{1,64}$"
+    },
+    "event": {
+      "type": "object",
+      "required": ["eventId", "endpointId", "receivedAt", "sourceIp", "method", "queryString", "headers",
+        "contentType", "bodyBase64", "bodySize", "bodySha256"],
+      "properties": {
+        "eventId": {
+          "description": "HookFerry Event ID, as in the 200 response.",
+          "type": "string",
+          "format": "uuid"
+        },
+        "endpointId": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "receivedAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "sourceIp": {
+          "description": "The TCP peer address; forwarded headers are not trusted.",
+          "type": ["string", "null"]
+        },
+        "method": {
+          "type": "string",
+          "const": "POST"
+        },
+        "queryString": {
+          "description": "The raw query string, for inspection only; never forwarded to a destination.",
+          "type": ["string", "null"]
+        },
+        "headers": {
+          "description": "Every header line in arrival order as [name, value] pairs, duplicates kept.",
+          "type": "array",
+          "items": {
+            "type": "array",
+            "prefixItems": [{"type": "string"}, {"type": "string"}],
+            "minItems": 2,
+            "maxItems": 2
+          }
+        },
+        "contentType": {
+          "type": ["string", "null"]
+        },
+        "bodyBase64": {
+          "description": "The exact body bytes, standard base64 with padding; an empty body is the empty string.",
+          "type": "string",
+          "contentEncoding": "base64"
+        },
+        "bodySize": {
+          "description": "The number of body bytes.",
+          "type": "integer",
+          "minimum": 0
+        },
+        "bodySha256": {
+          "description": "SHA-256 over the body bytes, lowercase hexadecimal.",
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        }
+      }
+    },
+    "provider": {
+      "description": "Null for Generic endpoints. GitHub's details from M2.",
+      "type": ["object", "null"],
+      "required": ["type", "deliveryId", "eventType"],
+      "properties": {
+        "type": {
+          "type": "string"
+        },
+        "deliveryId": {
+          "type": "string"
+        },
+        "eventType": {
+          "type": "string"
+        }
+      }
+    }
+  }
+}
