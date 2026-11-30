@@ -65,6 +65,27 @@ hookferry:
     reconcile-interval: ${HOOKFERRY_CONFIG_RECONCILE_INTERVAL:60s}
     # Tests switch the schedule off and run each reconciliation themselves.
     scheduled: true
+  dispatcher:
+    # Runs sent at the same time, 1 to 16. Each worker holds a database connection only while it claims a run or
+    # records its attempt, never during the HTTP request.
+    workers: ${HOOKFERRY_DELIVERY_WORKERS:4}
+    # How long an idle worker waits before it looks for a due run again.
+    poll-interval: 250ms
+    # How long a claimed run may stay IN_PROGRESS before lease recovery takes it back: at least the request timeout
+    # plus 30 s.
+    lease: ${HOOKFERRY_DELIVERY_LEASE:60s}
+    connect-timeout: 5s
+    # The deadline of a whole exchange, from connecting to the end of the 16 KiB response excerpt.
+    request-timeout: ${HOOKFERRY_DELIVERY_REQUEST_TIMEOUT:10s}
+    recovery-interval: 15s
+    # How long a run created before Delivery knew its endpoint waits before Delivery looks for its destination again.
+    missing-destination-delay: 60s
+    # How long stopping waits for requests in flight before it cancels them; their runs are recovered by lease.
+    shutdown-timeout: 15s
+    # The skeleton's allow-list: exact host names or IP literals, comma-separated; test-destination in Compose (S13).
+    allowed-hosts: ${HOOKFERRY_DELIVERY_ALLOWED_HOSTS:localhost}
+    # Tests switch the workers and recovery off and run them where they need them.
+    auto-startup: true
   consumer:
     # Unacknowledged messages RabbitMQ sends ahead to the one consumer. Each is at most about 11 MB (an 8 MiB body in
     # base64), or up to 16 MiB for a message accepted before that body limit, so up to about 160 MB can wait in memory.
