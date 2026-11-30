@@ -23,3 +23,6 @@ hookferry:
   config-replica:
     # Tests run each reconciliation themselves; the lifecycle test switches the schedule back on.
     scheduled: false
+  consumer:
+    # Only the consumer tests start it, against their own RabbitMQ.
+    auto-startup: false

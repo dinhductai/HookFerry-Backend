@@ -65,6 +65,12 @@ hookferry:
     reconcile-interval: ${HOOKFERRY_CONFIG_RECONCILE_INTERVAL:60s}
     # Tests switch the schedule off and run each reconciliation themselves.
     scheduled: true
+  consumer:
+    # Unacknowledged messages RabbitMQ sends ahead to the one consumer. Each is at most about 11 MB (an 8 MiB body in
+    # base64), or up to 16 MiB for a message accepted before that body limit, so up to about 160 MB can wait in memory.
+    prefetch: 10
+    # Tests switch the consumer off and start it where they need it.
+    auto-startup: true
 
 ---
 # Runs on this machine also read the git-ignored deploy/.env, so local secrets live in one file. The two paths cover
