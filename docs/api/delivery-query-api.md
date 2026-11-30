@@ -10,7 +10,8 @@ The OpenAPI 3.1 document at `/v3/api-docs` (JSON) and `/v3/api-docs.yaml` (YAML)
 - **No authentication yet.** This is a Walking Skeleton limitation: the service listens on loopback only, and these endpoints must not be exposed to anyone else before authentication and authorization arrive (M1-4: the BFF, with the role `hookferry-admin`).
 - The edge must never route `/api/delivery/**`, `/v3/api-docs` or `/v3/api-docs.yaml` (S13).
 - No CORS: a browser on another origin cannot read the answers.
-- Every answer, errors included, carries `Cache-Control: no-store` and an `X-Correlation-ID`. Requests that Tomcat refuses while parsing them, such as a path with an encoded slash or NUL, get Tomcat's own HTML `400` without either.
+- Every answer, errors included, carries `Cache-Control: no-store` and an `X-Correlation-ID`. Requests that Tomcat refuses while parsing them, such as a path with an encoded slash or NUL or an unencoded `{`, get Tomcat's own HTML `400` without either.
+- No log line quotes a request's path or query. Spring MVC's `PageNotFound` logger (`No mapping for GET <path>`) runs at `error` and Tomcat's `Http11Processor` (which quotes a request target it refuses) at `warn`, as in Ingestion; their other lines at lower levels are lost with them.
 
 ## Requests
 
