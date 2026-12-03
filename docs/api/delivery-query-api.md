@@ -6,9 +6,11 @@ The OpenAPI 3.1 document at `/v3/api-docs` (JSON) and `/v3/api-docs.yaml` (YAML)
 
 ## Access
 
-- Only on Delivery's own port: `127.0.0.1:8093` on this machine.
-- **No authentication yet.** This is a Walking Skeleton limitation: the service listens on loopback only, and these endpoints must not be exposed to anyone else before authentication and authorization arrive (M1-4: the BFF, with the role `hookferry-admin`).
-- The edge must never route `/api/delivery/**`, `/v3/api-docs` or `/v3/api-docs.yaml` (S13).
+- Run from the IDE: on Delivery's own port, `127.0.0.1:8093`.
+- In containers (S13): only through the edge's dashboard listener, `127.0.0.1:8080` by default. The edge routes exactly `GET` and `HEAD` for `/api/delivery/events` and `/api/delivery/events/{eventId}` (one path segment), streams the answers, and refuses any `Host` but `localhost` and `127.0.0.1`. Delivery publishes no port.
+- **No authentication yet.** This is a Walking Skeleton limitation: these endpoints must not be reachable by anyone else before authentication and authorization arrive (M1-4: the BFF, with the role `hookferry-admin`). The edge's dashboard listener stays on loopback until then; on a VPS, use an SSH tunnel.
+- The edge never routes `/v3/api-docs`, `/v3/api-docs.yaml` or any other Delivery path: they get the edge's `404`. A container on the edge network can still reach Delivery directly (TD-46).
+- Through the edge, another method gets the edge's `405` Problem Details with `Allow: GET, HEAD` before reaching Delivery, and every answer also carries the dashboard's security headers (`Content-Security-Policy` and others). Delivery's own answers, errors included, pass through unchanged. If Delivery is down, the edge answers `502` with the type `urn:hookferry:problem:upstream-unavailable`.
 - No CORS: a browser on another origin cannot read the answers.
 - Every answer, errors included, carries `Cache-Control: no-store` and an `X-Correlation-ID`. Requests that Tomcat refuses while parsing them, such as a path with an encoded slash or NUL or an unencoded `{`, get Tomcat's own HTML `400` without either.
 - No log line quotes a request's path or query. Spring MVC's `PageNotFound` logger (`No mapping for GET <path>`) runs at `error` and Tomcat's `Http11Processor` (which quotes a request target it refuses) at `warn`, as in Ingestion; their other lines at lower levels are lost with them.

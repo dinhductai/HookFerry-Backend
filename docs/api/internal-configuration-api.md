@@ -4,7 +4,8 @@ Management serves each endpoint's configuration to the two services that keep co
 
 ## Access
 
-- Only on Management's own port: `127.0.0.1:8091` on this machine, and the internal network from S13. The edge never routes `/internal/**`.
+- Run from the IDE: on Management's own port, `127.0.0.1:8091`.
+- In containers (S13): only on Compose's `default` network, at `http://management-service:8080`. Management publishes no port and is not on the edge's network, so neither the edge nor the Shell or Operations can reach it. The edge answers `404` to `/internal/**` on both of its listeners.
 - Every request sends `Authorization: Bearer <HOOKFERRY_INTERNAL_TOKEN>`. The scheme name may be in any case. Management compares the SHA-256 digests of the presented and configured tokens in constant time.
 - A missing or wrong token gets `401` with `WWW-Authenticate: Bearer`.
 - Only the four `GET` requests below are allowed. Any other path or method gets `401` without the token and `403` with it.
@@ -38,6 +39,7 @@ Management serves each endpoint's configuration to the two services that keep co
 
 - To store it in `endpoint_replica.ingest_token_sha256 bytea`, decode the hexadecimal to its 32 bytes, for example with `HexFormat.of().parseHex(value)`.
 - To match a webhook, compute SHA-256 over the UTF-8 bytes of the `{token}` in `/hooks/{token}` and look up those 32 bytes.
+- **The token's shape is a contract (S13):** the edge routes a webhook only when the token is 43 to 64 characters from `A`–`Z`, `a`–`z`, `0`–`9`, `-` and `_` (URL-safe Base64 without padding), and answers `404` to any other. The development seed already refuses another shape; Management's token generator (M1-5) must produce this shape, for example 32 random bytes in URL-safe Base64 (43 characters).
 - To check the development seed's value by hand, without the token in any argument: `sed -n 's/^HOOKFERRY_DEV_SEED_TOKEN=//p' deploy/.env | tr -d '\n' | sha256sum`.
 
 ```json
