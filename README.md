@@ -455,7 +455,7 @@ The `app` profile runs the three services, the Shell, Operations and an Nginx ed
 **Requirements:**
 - Docker Engine 25 or later (health checks use `start_interval`) with Docker Compose v2. On Linux, use Engine 28 or later: Docker's 28.0 release notes say earlier versions let other hosts on the local network reach ports published on `127.0.0.1`. Checked here with Docker Desktop (Engine 28.3.0, Compose 2.38.1) only; Linux is checked in S14.
 - The Shell and Operations images, built in [HookFerry-Frontend](https://github.com/dinhductai/HookFerry-Frontend) (its README): `hookferry-shell:local` and `hookferry-operations:local`. Compose never pulls or builds them (`pull_policy: never`), and a missing image stops it with an error.
-- Port 8080 free. The S11 spike uses it: stop it with `docker compose -p hookferry-spike down` (or `docker compose -f spike/compose.yml down` in HookFerry-Frontend).
+- Port 8080 free. The S11 spike stack uses it: stop it with `docker compose -p hookferry-spike down`, which needs no Compose file (HookFerry-Frontend removed `spike/` in S13).
 
 ```bash
 # Build the three service images from this checkout and start everything, with the development seed
