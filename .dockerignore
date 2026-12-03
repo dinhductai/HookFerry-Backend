@@ -1,0 +1,18 @@
+# Every service image builds from the repository root. Only what the build needs is sent to Docker: the Maven
+# Wrapper, the POMs and the modules' main sources. Everything else stays out, so deploy/.env and any other local
+# secret never reaches the build context.
+*
+!mvnw
+!.mvn/
+!pom.xml
+!contracts/
+!management-service/
+!ingestion-service/
+!delivery-service/
+
+# Build output, tests and local files inside the modules.
+**/target/
+**/src/test/
+**/.env
+**/.env.*
+**/*.iml
