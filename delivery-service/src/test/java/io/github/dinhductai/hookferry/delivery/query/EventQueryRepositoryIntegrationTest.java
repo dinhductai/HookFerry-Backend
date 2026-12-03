@@ -379,7 +379,7 @@ class EventQueryRepositoryIntegrationTest {
     @Test
     void keepsTheBodyBytesExactly() {
         UUID eventId = UUID.randomUUID();
-        byte[] body = "café \u0000 €".getBytes(StandardCharsets.UTF_8);
+        byte[] body = "test-only-body-marker café \u0000 €".getBytes(StandardCharsets.UTF_8);
         rows.event(eventId, ENDPOINT, T0, "[]", null, body);
 
         StoredEvent event = store.snapshot(eventId).orElseThrow().event();
@@ -387,6 +387,7 @@ class EventQueryRepositoryIntegrationTest {
         assertThat(event.body()).isEqualTo(body);
         assertThat(event.queryString()).as("no query string").isNull();
         assertThat(event.headers()).isEmpty();
-        assertThat(event.toString()).doesNotContain("caf");
+        // Not "caf": the random event ID in toString() can hold those three hex digits.
+        assertThat(event.toString()).doesNotContain("test-only-body-marker");
     }
 }
