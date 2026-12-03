@@ -40,7 +40,7 @@ curl http://127.0.0.1:8091/actuator/health       # {"groups":["liveness","readin
 Use `ingestion-service` on 8092 or `delivery-service` on 8093 the same way. In PowerShell, use `curl.exe`. `spring-boot:run` reads `contracts` from the local Maven repository, which is why `install` comes first; it cannot be combined with `-am`.
 
 - Every service needs the [local infrastructure](#local-infrastructure) running and `deploy/.env` created; see [Management](#management) and [Ingestion and Delivery](#ingestion-and-delivery-configuration-replicas).
-- The services listen on `127.0.0.1` only, because they have no authentication yet (it arrives in M1-4). Set `SERVER_ADDRESS` to change this, as the containers will in S13.
+- The services listen on `127.0.0.1` only, because they have no authentication yet (it arrives in M1-4). `SERVER_ADDRESS` changes this; the containers set it, and publish no port (see [Run everything in containers](#run-everything-in-containers)).
 - Only the `health` Actuator endpoint is exposed.
 - Logs are JSON lines in Elastic Common Schema. Every request gets an `X-Correlation-ID`: a caller's value is kept if it is 1 to 64 letters, digits, `-` or `_`, and a UUID is generated otherwise. The ID is returned in the response header and logged as `correlationId`, also while an error page is produced.
 
@@ -130,7 +130,9 @@ Errors are Problem Details with the request's `correlationId`. Their `instance` 
   - the correlation ID the response carries;
   - the request's `traceparent`, on the outbox record, only if it is one valid W3C version 00 value. A trace context that is invalid, all zeros or sent twice is dropped, and the webhook is still accepted.
 - **The order of headers:** Tomcat hands headers over grouped by name, in the order each name first arrived, with each name's values in arrival order. Lines sent as `A`, `B`, `A` are stored as `A`, `A`, `B`, and every line carries the case of its name's first occurrence (TD-21).
-- **The source address** is the TCP peer. `X-Forwarded-For` and `Forwarded` are stored as headers but never trusted (TD-22).
+- **The source address** depends on how Ingestion is reached:
+  - Run from the IDE, or reached directly, it is the TCP peer. `X-Forwarded-For` and `Forwarded` are stored as headers but never trusted: by default Ingestion trusts no proxy (`server.tomcat.remoteip.internal-proxies` is empty).
+  - Through a configured trusted proxy, it is the address in that proxy's `X-Forwarded-For`, and Tomcat removes that header. In containers, Compose trusts the edge's fixed address only, and the edge replaces `X-Forwarded-For` with the address it saw (TD-22, resolved in S13; see "What the edge does"). `Forwarded` and `X-Real-IP` are never used.
 - **The body limit** applies while the body streams, also without a Content-Length. A Content-Length over the limit is refused before any byte is read. For a body far over the limit, Tomcat reads at most 2 MB more after answering, then closes the connection; a client still sending may see the connection reset instead of the 413 (TD-24). Each 413 is logged as `Webhook rejected: body too large` with the endpoint ID; a stored per-endpoint counter arrives with Ingestion's status API (TD-20).
 - **A 503 or a lost answer does not prove that nothing was stored.** If the connection to PostgreSQL fails during the commit, or the client disconnects after the commit, the event may be stored although the provider saw no 200. A provider that sends it again then creates a second event. Delivery is at-least-once; deduplication of GitHub deliveries arrives in M2 (FR-17).
 - **Logs** never contain the token, the query string, a header value or the body: an accepted webhook logs its event ID, endpoint ID and body size. An unexpected failure is logged with its class as `errorType` and the classes and stack frames of its cause chain, without any exception message, which could quote any of these; its `error.type` reads `RedactedFailure`. Two framework loggers that would quote a refused request's path, Spring MVC's `PageNotFound` and Tomcat's `Http11Processor`, are raised to `error` and `warn` in Ingestion, so their other diagnostic lines are not logged either.
@@ -436,6 +438,8 @@ docker compose -f deploy/docker-compose.yml -f deploy/docker-compose.dev.yml dow
 - Compose reads `deploy/.env` automatically, because it sits next to the first Compose file. A missing or empty value stops Compose with an error that names the variable.
 - `config` without `--quiet`, and `docker inspect`, print the secrets in plain text.
 - PostgreSQL starts with `log_error_verbosity=terse`, `log_parameter_max_length_on_error=0`, `log_parameter_max_length=0` and `log_statement=none`. Its log then no longer quotes stored values in the detail of a constraint error, nor bind parameters, nor successful statements. A failed statement's text is still logged, so SQL typed by hand with literal values is quoted, and so is a value that fails to parse; never type a secret into `psql`. TD-14 in [`docs/engineering/tech-debt.md`](docs/engineering/tech-debt.md) lists what remains. A change to these settings applies when the container is recreated: `up -d --wait` recreates only `postgres` and keeps its volume.
+- Since S13, every container's log is rotated and RabbitMQ runs as its own user (`100:101`, TD-41), so the next `up` recreates `postgres`, `rabbitmq` and `test-destination`. Their volumes and data stay. A bind mount used instead of the `rabbitmq-data` volume must belong to `100:101`.
+- The development file sets the seed's variables for Management in containers, and Compose resolves every service's variables, even those of the `app` profile that is not started. So `HOOKFERRY_DEV_SEED_TOKEN` must be set even when only the infrastructure runs; `.env.example` has had it since S3.
 - **Reset, which deletes every stored event and message:** `docker compose -f deploy/docker-compose.yml -f deploy/docker-compose.dev.yml down -v` removes the volumes `hookferry_postgres-data` and `hookferry_rabbitmq-data`. Only then do PostgreSQL (through `deploy/postgres/init/`) and RabbitMQ take new credentials from `deploy/.env`.
 
 ### 3. Connect
@@ -446,9 +450,86 @@ docker compose -f deploy/docker-compose.yml -f deploy/docker-compose.dev.yml dow
 
 In PowerShell, run the same `docker compose` commands and use `curl.exe`. The `.env` step needs Git Bash.
 
+## Run everything in containers
+
+The `app` profile runs the three services, the Shell, Operations and an Nginx edge in front of them (S13). The decision, its trade-offs and the evidence are in [ADR 0005](docs/adr/0005-containers-and-the-nginx-edge.md).
+
+**Requirements:**
+- Docker Engine 25 or later (health checks use `start_interval`) with Docker Compose v2. On Linux, use Engine 28 or later: Docker's 28.0 release notes say earlier versions let other hosts on the local network reach ports published on `127.0.0.1`. Checked here with Docker Desktop (Engine 28.3.0, Compose 2.38.1) only; Linux is checked in S14.
+- The Shell and Operations images, built in [HookFerry-Frontend](https://github.com/dinhductai/HookFerry-Frontend) (its README) from its S13 revision or later: `hookferry-shell:local` and `hookferry-operations:local`. Compose never pulls or builds them (`pull_policy: never`), and a missing image stops it with an error. Images built before S13 (S11, S12) also run, but they write every request line, query string included, to Nginx's default access log; what this section says about logs holds only for S13 images. Compose cannot tell which revision an image was built from.
+- Port 8080 free. The S11 spike stack uses it: stop it with `docker compose -p hookferry-spike down`, which needs no Compose file (HookFerry-Frontend removed `spike/` in S13).
+
+```bash
+# Build the three service images from this checkout and start everything, with the development seed
+docker compose -f deploy/docker-compose.yml -f deploy/docker-compose.dev.yml --profile app up -d --wait
+
+# Open the dashboard: http://127.0.0.1:8080/operations
+# Send a webhook to the seed endpoint through the edge. As in Ingestion's section, the token reaches curl on standard
+# input, in a curl config line, never in an argument or a shell variable.
+sed -n 's#^HOOKFERRY_DEV_SEED_TOKEN=\(.*\)#url = "http://127.0.0.1:8081/hooks/\1"#p' deploy/.env |
+  curl -s -K - -H 'Content-Type: application/json' --data-binary '{"hello":"edge"}'   # {"eventId":"…"}
+```
+
+| Published on this machine | What |
+| --- | --- |
+| `127.0.0.1:8080` (`HOOKFERRY_DASHBOARD_PORT`) | The dashboard: Shell, Operations, Delivery's two query routes |
+| `127.0.0.1:8081` (`HOOKFERRY_WEBHOOK_PORT`) | Webhooks: `POST /hooks/<token>` |
+| The four infrastructure ports above | Only with `docker-compose.dev.yml` |
+
+- No service publishes a port. To reach one for debugging: `docker compose -f deploy/docker-compose.yml -f deploy/docker-compose.dev.yml exec delivery-service wget -qO- http://127.0.0.1:8080/actuator/health`.
+- `pull_policy: build`: every `up` rebuilds the service images from the checkout; BuildKit's cache makes an unchanged rebuild quick. Images are tagged `hookferry-<service>:local`; `HOOKFERRY_<SERVICE>_IMAGE` changes the name.
+- **Three ways to run:** infrastructure only, for runs from the IDE (without `--profile app`, as in [Local infrastructure](#local-infrastructure)); everything with the development file (above); or everything without it, as an install would: `docker compose -f deploy/docker-compose.yml --profile app up -d --wait`. That runs no seed and no test destination, publishes only the edge's ports, and refuses every delivery until `HOOKFERRY_DELIVERY_ALLOWED_HOSTS` is set. Until M1-5 it has no way to create an endpoint.
+- Nothing is public. On a VPS, reach the dashboard through an SSH tunnel (`ssh -L 8080:127.0.0.1:8080 <vps>`). The dashboard has no authentication until M1-4 and must not be published before then; the webhook listener is not published before TLS and the release hardening (M1-8).
+
+### What the edge does
+
+**8081, webhooks.** Only `POST /hooks/<token>`, the token being 43 to 64 letters, digits, `-` or `_`, reaches Ingestion; another method gets 405 with `Allow: POST`, any other path 404.
+- The raw path is checked before routing: a `%`, `//`, a `.` or `..` segment, `;` or `\` gets 404, and nothing is stored. The request target, query string included, reaches Ingestion exactly as sent.
+- **The body limit is 1 MiB, fixed in the edge:** 1,048,576 bytes are accepted, one more gets 413, with `Content-Length` or chunked. Raising `HOOKFERRY_INGESTION_MAX_BODY_BYTES` has no effect through the edge. The whole body is read into memory before Ingestion is contacted, never into a file.
+- A webhook is sent to Ingestion once and never retried by the edge. A 504 does not mean it was not stored: Ingestion may still commit it (TD-23), and the provider's retry then stores it twice.
+
+**8080, the dashboard,** only for `Host` `localhost` or `127.0.0.1` (any port; another `Host` gets 404, against DNS rebinding), and only `GET` and `HEAD` (405 with `Allow: GET, HEAD` otherwise):
+- `/api/delivery/events` and `/api/delivery/events/<one segment>` go to Delivery, streamed;
+- `/apps/operations/…` goes to Operations, with the prefix removed;
+- every other `/api`, `/internal`, `/actuator`, `/v3`, `/hooks`, `/error` and `/apps` path, in any letter case, gets 404;
+- everything else goes to the Shell, deep links included.
+
+**Errors.** Everything the edge refuses or cannot forward gets Problem Details (`application/problem+json`, `type` `urn:hookferry:problem:<name>`, no path, query or address): `bad-request` (400), `not-found` (404), `method-not-allowed` (405), `payload-too-large` (413), `uri-too-long` (414), `request-header-too-large` (431), `edge-error` (500), `not-implemented` (501, an unknown `Transfer-Encoding`), `upstream-unavailable` (502, 503: the service is down), `upstream-timeout` (504), `http-version-not-supported` (505). The services' own answers, Problem Details or not, pass through unchanged. Three cases get no Problem Details: a client that stops sending for 10 s gets no answer (the connection is closed); a header name Tomcat refuses (a UTF-8 name, for example) gets Tomcat's HTML 400, as without the edge; and a failure after the response headers were sent cuts the response.
+
+**Timeouts** are inactivity timeouts, not limits on a whole request: 10 s between two reads from a client, 2 s to connect to a service, 60 s between two reads from it. The edge does no rate limiting and is no protection against denial of service (M1-8).
+
+**Source address and stored headers.** The edge replaces `X-Forwarded-For` with the address it saw and sets `X-Forwarded-Proto`; Ingestion trusts them from the edge's fixed address only (`HOOKFERRY_EDGE_ADDRESS`), so a client cannot choose the stored address, and neither can another container. On Docker Desktop, requests from this machine reach the edge from its network's gateway, so that is the stored address; other Docker setups may differ. Compared with a request sent straight to Ingestion, an event received through the edge stores:
+- no `X-Forwarded-For` (Tomcat consumes it), and `X-Forwarded-Proto` set by the edge;
+- no `X-Forwarded-Host` or `X-Forwarded-Port`, which the edge removes;
+- no `Connection` header, and a `Content-Length` even for a chunked body, because the edge sends the body it buffered;
+- `Host`, every other header and the header names Nginx would otherwise drop (a dot, a plus sign, an underscore) as sent;
+- a header line without a colon as a header with an empty value, where Tomcat alone answers 400 (TD-47).
+
+**Logs.** One JSON line per request: listener, method, a fixed route label (`webhook`, `delivery-api`, `operations`, `shell` or `refused`), status, sizes, durations, the client address and the correlation ID a service answered with. Never a path, query string, header or credential. Nginx's own messages are kept at `crit` only, because at `error` it quotes the request line, token and query string included; that reduces what is written, it does not redact it. The Shell and Operations log no requests, in images built from HookFerry-Frontend's S13 revision or later.
+
+**Networks.** PostgreSQL, RabbitMQ and Management are on Compose's `default` network only; the Shell and Operations on the `edge` network only; Ingestion and Delivery on both. This separates by membership only, not by authorization: every container on a network can reach the others on it directly, whatever the edge routes, so the Shell can reach Ingestion's and Delivery's Actuator endpoints. `HOOKFERRY_EDGE_SUBNET`, `HOOKFERRY_EDGE_IP_RANGE` and `HOOKFERRY_EDGE_ADDRESS` move the edge network if its subnet collides with one on this machine; the address must stay outside the range.
+
+### Stop, and replace one container
+
+- `docker compose … stop` (or `down`) stops the edge first, so no new request reaches a stopping service; then the Shell, Operations and the services, which get 60 s each (Delivery waits up to 15 s for deliveries in flight); then Management, RabbitMQ and PostgreSQL.
+- `docker compose … stop delivery-service` stops Delivery alone: the edge keeps running and answers 502 for its routes until it is back.
+- The edge gets 15 s. That does not cover a request waiting on a slow service (up to 60 s): it is cut when the edge is killed, and Ingestion may still store it.
+- **One app alone,** for example a new Operations build: `HOOKFERRY_OPERATIONS_IMAGE=hookferry-operations:<tag> docker compose … --profile app up -d --no-deps --wait operations`. The Shell and the edge keep running; the edge finds the new container within 5 s, and the next page load uses the new remote. A tab opened before may fail to load a chunk the new build no longer has; reloading it fixes that. A service is replaced the same way (`up -d --no-deps --wait delivery-service`).
+
+### Memory
+
+| Container | Limit (variable) |
+| --- | --- |
+| Management, Ingestion, Delivery | 512 MiB each (`HOOKFERRY_<SERVICE>_MEMORY`); the JVM heap is 60 % of it |
+| Edge | 128 MiB (`HOOKFERRY_EDGE_MEMORY`) |
+| Shell, Operations | 64 MiB each |
+| PostgreSQL, RabbitMQ | No limit in S13 |
+
+Measured on Docker Desktop on 3 Dec 2026, idle: each service 180 to 240 MiB, the edge 5 MiB, the Shell and Operations 8 MiB each, PostgreSQL and RabbitMQ about 110 MiB each. ADR 0005 lists the measurements under load.
+
 ## Continuous integration
 
-GitHub Actions runs `./mvnw verify` on every pull request and every push to `main` (`.github/workflows/ci.yml`).
+GitHub Actions runs `./mvnw verify` on every pull request and every push to `main` (`.github/workflows/ci.yml`). It builds no container image yet; S14 adds that.
 
 ## Contributing
 

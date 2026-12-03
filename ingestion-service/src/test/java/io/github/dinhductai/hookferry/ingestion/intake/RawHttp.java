@@ -4,6 +4,7 @@ import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.net.InetAddress;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -39,7 +40,15 @@ final class RawHttp {
      * given, then reads the response.
      */
     static Response exchange(int port, String head, byte[] body) throws IOException {
-        try (Socket socket = new Socket("127.0.0.1", port)) {
+        return exchangeFrom(null, port, head, body);
+    }
+
+    /**
+     * As {@link #exchange}, from the given local address, such as another loopback address than 127.0.0.1, so a test
+     * can be a peer the server does not trust. {@code null} lets the system choose.
+     */
+    static Response exchangeFrom(InetAddress localAddress, int port, String head, byte[] body) throws IOException {
+        try (Socket socket = new Socket(InetAddress.getByName("127.0.0.1"), port, localAddress, 0)) {
             socket.setSoTimeout(TIMEOUT_MILLIS);
             OutputStream out = socket.getOutputStream();
             out.write((head + "\r\n").getBytes(StandardCharsets.ISO_8859_1));

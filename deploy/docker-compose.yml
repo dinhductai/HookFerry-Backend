@@ -1,15 +1,73 @@
-# HookFerry infrastructure: PostgreSQL and RabbitMQ.
+# HookFerry: PostgreSQL and RabbitMQ, and in the app profile the three services, the Shell, Operations and the
+# Nginx edge in front of them, as an install runs them.
 # During development, combine it with docker-compose.dev.yml; README.md lists the exact commands.
 # Secrets come from deploy/.env (git-ignored, created from .env.example). A missing value stops Compose.
+# Compose resolves the variables of every service, in every profile, before it merges the files: a value this file
+# requires is required even for the infrastructure alone, so new settings get defaults instead.
 #
 # Images are pinned to a version tag and its multi-platform index digest. To update one, resolve the new
 # tag's digest (docker buildx imagetools inspect <image>:<tag>) and replace both.
 name: hookferry
 
+# Docker keeps each container's log in at most three files of 10 MB, so logs cannot fill a small disk.
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+# The three services: unprivileged (the images run as user 10001), no capabilities, a read-only root with a small
+# /tmp in memory for Tomcat and the JVM, and 60 s to stop: Delivery's dispatcher waits up to 15 s for deliveries in
+# flight plus two 5 s margins, then the web server's graceful phase may take up to 30 s.
+x-service: &service
+  profiles: [app]
+  pull_policy: build
+  restart: unless-stopped
+  read_only: true
+  tmpfs:
+    - /tmp:size=16m
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  stop_grace_period: 60s
+  logging: *logging
+  # Ready means started and accepting requests (Spring Boot's readiness group), not that every dependency is up:
+  # RabbitMQ and Management may be down while Ingestion still accepts webhooks (S4, S6).
+  healthcheck:
+    test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/actuator/health/readiness"]
+    interval: 10s
+    timeout: 3s
+    retries: 3
+    start_period: 90s
+    start_interval: 2s
+
+# The Nginx containers (the edge, the Shell and Operations): the image's unprivileged nginx user, no capabilities, a
+# read-only root with a small /tmp in memory for the pid and temporary files, and the edge network only. Nginx stops
+# gracefully on SIGQUIT, the image's stop signal, finishing the requests in progress for up to 15 s.
+x-web: &web
+  profiles: [app]
+  restart: unless-stopped
+  user: "101:101"
+  read_only: true
+  tmpfs:
+    - /tmp:size=8m
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  stop_grace_period: 15s
+  logging: *logging
+  networks: [edge]
+
+x-web-healthcheck: &web-healthcheck
+  interval: 10s
+  timeout: 3s
+  retries: 3
+  start_period: 10s
+  start_interval: 1s
+
 services:
   postgres:
     image: postgres:18.7-alpine@sha256:0115267ab5a509022df9319c77be365cef335adb71556c75f60f5360ee247e71
     restart: unless-stopped
+    logging: *logging
     # Keeps stored values out of PostgreSQL's own log (TD-14). terse drops the DETAIL lines, which quote a
     # duplicate key or a whole failing row, token included; the other three keep bind parameters and
     # successful statements out of it. They narrow the exposure, they do not remove it: see TD-14 in
@@ -43,6 +101,11 @@ services:
   rabbitmq:
     image: rabbitmq:4.4.1-management-alpine@sha256:ad4bab5e9f3a2651ef2e0533721e5a52864e884e27986c4e02967ebd7e96f387
     restart: unless-stopped
+    # The image's rabbitmq user. The broker and the healthcheck's docker exec then run as the same user, so whichever
+    # creates /var/lib/rabbitmq/.erlang.cookie on a new volume, the other can read it (TD-41). A new named volume gets
+    # the image's ownership of that directory; an existing one already belongs to this user.
+    user: "100:101"
+    logging: *logging
     # RabbitMQ names its node, and the node's data directory, after the hostname. A fixed hostname lets a
     # recreated container find its existing queues, messages and users in the volume.
     hostname: rabbitmq
@@ -58,6 +121,157 @@ services:
       timeout: 10s
       retries: 12
       start_period: 30s
+
+  # The services. Each gets only the variables it reads (TD-17), none of them through env_file; inside a container
+  # the services' own import of deploy/.env finds no file. No service port is published: the edge (8080, 8081) is
+  # the only way in, and a service can be reached for debugging with docker compose exec. The image names can be
+  # overridden, for example to run a second, separate project beside this one.
+  management-service:
+    <<: *service
+    image: ${HOOKFERRY_MANAGEMENT_IMAGE:-hookferry-management:local}
+    build:
+      context: ..
+      dockerfile: management-service/Dockerfile
+    mem_limit: ${HOOKFERRY_MANAGEMENT_MEMORY:-512m}
+    environment:
+      SERVER_ADDRESS: 0.0.0.0
+      SERVER_PORT: "8080"
+      SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/hookferry_management
+      MANAGEMENT_DB_PASSWORD: ${MANAGEMENT_DB_PASSWORD:?set MANAGEMENT_DB_PASSWORD in deploy/.env}
+      HOOKFERRY_INTERNAL_TOKEN: ${HOOKFERRY_INTERNAL_TOKEN:?set HOOKFERRY_INTERNAL_TOKEN in deploy/.env}
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  ingestion-service:
+    <<: *service
+    image: ${HOOKFERRY_INGESTION_IMAGE:-hookferry-ingestion:local}
+    build:
+      context: ..
+      dockerfile: ingestion-service/Dockerfile
+    mem_limit: ${HOOKFERRY_INGESTION_MEMORY:-512m}
+    environment:
+      SERVER_ADDRESS: 0.0.0.0
+      SERVER_PORT: "8080"
+      SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/hookferry_ingestion
+      INGESTION_DB_PASSWORD: ${INGESTION_DB_PASSWORD:?set INGESTION_DB_PASSWORD in deploy/.env}
+      SPRING_RABBITMQ_HOST: rabbitmq
+      RABBITMQ_DEFAULT_USER: ${RABBITMQ_DEFAULT_USER:?set RABBITMQ_DEFAULT_USER in deploy/.env}
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_DEFAULT_PASS:?set RABBITMQ_DEFAULT_PASS in deploy/.env}
+      RABBITMQ_DEFAULT_VHOST: ${RABBITMQ_DEFAULT_VHOST:?set RABBITMQ_DEFAULT_VHOST in deploy/.env}
+      HOOKFERRY_INTERNAL_TOKEN: ${HOOKFERRY_INTERNAL_TOKEN:?set HOOKFERRY_INTERNAL_TOKEN in deploy/.env}
+      HOOKFERRY_MANAGEMENT_URL: http://management-service:8080
+      # X-Forwarded-For is trusted from the edge's own address only, never from the rest of its network (TD-22).
+      SERVER_TOMCAT_REMOTEIP_INTERNAL_PROXIES: ${HOOKFERRY_EDGE_ADDRESS:-172.31.250.2}/32
+    networks: [default, edge]
+    # The Management dependency orders the first start only, so the configuration copy fills at once. A later
+    # Management or RabbitMQ outage does not stop Ingestion (S4, S6).
+    depends_on:
+      postgres:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+      management-service:
+        condition: service_healthy
+
+  delivery-service:
+    <<: *service
+    image: ${HOOKFERRY_DELIVERY_IMAGE:-hookferry-delivery:local}
+    build:
+      context: ..
+      dockerfile: delivery-service/Dockerfile
+    mem_limit: ${HOOKFERRY_DELIVERY_MEMORY:-512m}
+    environment:
+      SERVER_ADDRESS: 0.0.0.0
+      SERVER_PORT: "8080"
+      SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/hookferry_delivery
+      DELIVERY_DB_PASSWORD: ${DELIVERY_DB_PASSWORD:?set DELIVERY_DB_PASSWORD in deploy/.env}
+      SPRING_RABBITMQ_HOST: rabbitmq
+      RABBITMQ_DEFAULT_USER: ${RABBITMQ_DEFAULT_USER:?set RABBITMQ_DEFAULT_USER in deploy/.env}
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_DEFAULT_PASS:?set RABBITMQ_DEFAULT_PASS in deploy/.env}
+      RABBITMQ_DEFAULT_VHOST: ${RABBITMQ_DEFAULT_VHOST:?set RABBITMQ_DEFAULT_VHOST in deploy/.env}
+      HOOKFERRY_INTERNAL_TOKEN: ${HOOKFERRY_INTERNAL_TOKEN:?set HOOKFERRY_INTERNAL_TOKEN in deploy/.env}
+      HOOKFERRY_MANAGEMENT_URL: http://management-service:8080
+      # The hosts deliveries may go to. localhost, the service's own default, reaches nothing from a container, so
+      # an install that does not set it refuses every delivery instead of sending anywhere.
+      HOOKFERRY_DELIVERY_ALLOWED_HOSTS: ${HOOKFERRY_DELIVERY_ALLOWED_HOSTS:-localhost}
+    networks: [default, edge]
+    depends_on:
+      postgres:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+      management-service:
+        condition: service_healthy
+
+  # The Shell and Operations, from HookFerry-Frontend's images: built and tagged there (its README), each replaced on
+  # its own, never pulled or built here.
+  shell:
+    <<: *web
+    image: ${HOOKFERRY_SHELL_IMAGE:-hookferry-shell:local}
+    pull_policy: never
+    mem_limit: ${HOOKFERRY_SHELL_MEMORY:-64m}
+    healthcheck:
+      # Ready when it serves its page and the runtime manifest.
+      test:
+        - CMD-SHELL
+        - wget -q -O /dev/null http://127.0.0.1:8080/ && wget -q -O /dev/null http://127.0.0.1:8080/config/remotes.json
+      <<: *web-healthcheck
+
+  operations:
+    <<: *web
+    image: ${HOOKFERRY_OPERATIONS_IMAGE:-hookferry-operations:local}
+    pull_policy: never
+    mem_limit: ${HOOKFERRY_OPERATIONS_MEMORY:-64m}
+    healthcheck:
+      # Ready when it serves its remote entry.
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/remoteEntry.js"]
+      <<: *web-healthcheck
+
+  # The edge (ADR 0005), configured by deploy/nginx: the only published ports, on 127.0.0.1 only. 8080 is the local
+  # dashboard, 8081 takes webhooks. It finds the containers it routes to through Docker's DNS at request time, so one
+  # that is down gives 502 and is found again once it is back, without restarting the edge. It starts once the Shell
+  # serves its page, and stops before the containers it routes to.
+  edge:
+    <<: *web
+    image: nginx:1.30.8-alpine@sha256:8eb04fe3b385090e9aa02961f77398ad09b6bf33ab07f6669a5bb7acce22c0d3
+    command: ["nginx", "-c", "/etc/nginx/hookferry/edge.conf", "-g", "daemon off;"]
+    mem_limit: ${HOOKFERRY_EDGE_MEMORY:-128m}
+    volumes:
+      - ./nginx:/etc/nginx/hookferry:ro
+    ports:
+      - "127.0.0.1:${HOOKFERRY_DASHBOARD_PORT:-8080}:8080"
+      - "127.0.0.1:${HOOKFERRY_WEBHOOK_PORT:-8081}:8081"
+    networks:
+      edge:
+        # A fixed address, the only one Ingestion trusts for X-Forwarded-For. It lies outside the network's ip_range,
+        # so no other container can be given it.
+        ipv4_address: ${HOOKFERRY_EDGE_ADDRESS:-172.31.250.2}
+    depends_on:
+      shell:
+        condition: service_healthy
+      operations:
+        condition: service_started
+      ingestion-service:
+        condition: service_started
+      delivery-service:
+        condition: service_started
+    healthcheck:
+      # Its own status listener, on loopback inside the container: the edge is up even when a container behind it is
+      # not, and each of those has its own health check.
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8079/status"]
+      <<: *web-healthcheck
+
+networks:
+  # PostgreSQL, RabbitMQ and Management are on the default network only; the Shell and Operations on the edge network
+  # only; Ingestion and Delivery on both. Docker networks separate by membership only: containers on the same network
+  # can reach each other directly, whatever the edge routes (ADR 0005). Change the subnet if it collides with a network
+  # on this machine; the edge's address must lie in it and outside the ip_range.
+  edge:
+    ipam:
+      config:
+        - subnet: ${HOOKFERRY_EDGE_SUBNET:-172.31.250.0/28}
+          ip_range: ${HOOKFERRY_EDGE_IP_RANGE:-172.31.250.8/29}
 
 volumes:
   postgres-data:
