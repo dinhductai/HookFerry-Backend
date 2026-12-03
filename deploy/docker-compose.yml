@@ -1,15 +1,49 @@
-# HookFerry infrastructure: PostgreSQL and RabbitMQ.
+# HookFerry: PostgreSQL and RabbitMQ, and in the app profile the three services, as an install runs them.
 # During development, combine it with docker-compose.dev.yml; README.md lists the exact commands.
 # Secrets come from deploy/.env (git-ignored, created from .env.example). A missing value stops Compose.
+# Compose resolves the variables of every service, in every profile, before it merges the files: a value this file
+# requires is required even for the infrastructure alone, so new settings get defaults instead.
 #
 # Images are pinned to a version tag and its multi-platform index digest. To update one, resolve the new
 # tag's digest (docker buildx imagetools inspect <image>:<tag>) and replace both.
 name: hookferry
 
+# Docker keeps each container's log in at most three files of 10 MB, so logs cannot fill a small disk.
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+# The three services: unprivileged (the images run as user 10001), no capabilities, a read-only root with a small
+# /tmp in memory for Tomcat and the JVM, and 60 s to stop: Delivery's dispatcher waits up to 15 s for deliveries in
+# flight plus two 5 s margins, then the web server's graceful phase may take up to 30 s.
+x-service: &service
+  profiles: [app]
+  pull_policy: build
+  restart: unless-stopped
+  read_only: true
+  tmpfs:
+    - /tmp:size=16m
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  stop_grace_period: 60s
+  logging: *logging
+  # Ready means started and accepting requests (Spring Boot's readiness group), not that every dependency is up:
+  # RabbitMQ and Management may be down while Ingestion still accepts webhooks (S4, S6).
+  healthcheck:
+    test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/actuator/health/readiness"]
+    interval: 10s
+    timeout: 3s
+    retries: 3
+    start_period: 90s
+    start_interval: 2s
+
 services:
   postgres:
     image: postgres:18.7-alpine@sha256:0115267ab5a509022df9319c77be365cef335adb71556c75f60f5360ee247e71
     restart: unless-stopped
+    logging: *logging
     # Keeps stored values out of PostgreSQL's own log (TD-14). terse drops the DETAIL lines, which quote a
     # duplicate key or a whole failing row, token included; the other three keep bind parameters and
     # successful statements out of it. They narrow the exposure, they do not remove it: see TD-14 in
@@ -47,6 +81,7 @@ services:
     # creates /var/lib/rabbitmq/.erlang.cookie on a new volume, the other can read it (TD-41). A new named volume gets
     # the image's ownership of that directory; an existing one already belongs to this user.
     user: "100:101"
+    logging: *logging
     # RabbitMQ names its node, and the node's data directory, after the hostname. A fixed hostname lets a
     # recreated container find its existing queues, messages and users in the volume.
     hostname: rabbitmq
@@ -62,6 +97,84 @@ services:
       timeout: 10s
       retries: 12
       start_period: 30s
+
+  # The services. Each gets only the variables it reads (TD-17), none of them through env_file; inside a container
+  # the services' own import of deploy/.env finds no file. No service port is published: the edge (8080, 8081) is
+  # the only way in, and a service can be reached for debugging with docker compose exec. The image names can be
+  # overridden, for example to run a second, separate project beside this one.
+  management-service:
+    <<: *service
+    image: ${HOOKFERRY_MANAGEMENT_IMAGE:-hookferry-management:local}
+    build:
+      context: ..
+      dockerfile: management-service/Dockerfile
+    mem_limit: ${HOOKFERRY_MANAGEMENT_MEMORY:-512m}
+    environment:
+      SERVER_ADDRESS: 0.0.0.0
+      SERVER_PORT: "8080"
+      SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/hookferry_management
+      MANAGEMENT_DB_PASSWORD: ${MANAGEMENT_DB_PASSWORD:?set MANAGEMENT_DB_PASSWORD in deploy/.env}
+      HOOKFERRY_INTERNAL_TOKEN: ${HOOKFERRY_INTERNAL_TOKEN:?set HOOKFERRY_INTERNAL_TOKEN in deploy/.env}
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  ingestion-service:
+    <<: *service
+    image: ${HOOKFERRY_INGESTION_IMAGE:-hookferry-ingestion:local}
+    build:
+      context: ..
+      dockerfile: ingestion-service/Dockerfile
+    mem_limit: ${HOOKFERRY_INGESTION_MEMORY:-512m}
+    environment:
+      SERVER_ADDRESS: 0.0.0.0
+      SERVER_PORT: "8080"
+      SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/hookferry_ingestion
+      INGESTION_DB_PASSWORD: ${INGESTION_DB_PASSWORD:?set INGESTION_DB_PASSWORD in deploy/.env}
+      SPRING_RABBITMQ_HOST: rabbitmq
+      RABBITMQ_DEFAULT_USER: ${RABBITMQ_DEFAULT_USER:?set RABBITMQ_DEFAULT_USER in deploy/.env}
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_DEFAULT_PASS:?set RABBITMQ_DEFAULT_PASS in deploy/.env}
+      RABBITMQ_DEFAULT_VHOST: ${RABBITMQ_DEFAULT_VHOST:?set RABBITMQ_DEFAULT_VHOST in deploy/.env}
+      HOOKFERRY_INTERNAL_TOKEN: ${HOOKFERRY_INTERNAL_TOKEN:?set HOOKFERRY_INTERNAL_TOKEN in deploy/.env}
+      HOOKFERRY_MANAGEMENT_URL: http://management-service:8080
+    # The Management dependency orders the first start only, so the configuration copy fills at once. A later
+    # Management or RabbitMQ outage does not stop Ingestion (S4, S6).
+    depends_on:
+      postgres:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+      management-service:
+        condition: service_healthy
+
+  delivery-service:
+    <<: *service
+    image: ${HOOKFERRY_DELIVERY_IMAGE:-hookferry-delivery:local}
+    build:
+      context: ..
+      dockerfile: delivery-service/Dockerfile
+    mem_limit: ${HOOKFERRY_DELIVERY_MEMORY:-512m}
+    environment:
+      SERVER_ADDRESS: 0.0.0.0
+      SERVER_PORT: "8080"
+      SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/hookferry_delivery
+      DELIVERY_DB_PASSWORD: ${DELIVERY_DB_PASSWORD:?set DELIVERY_DB_PASSWORD in deploy/.env}
+      SPRING_RABBITMQ_HOST: rabbitmq
+      RABBITMQ_DEFAULT_USER: ${RABBITMQ_DEFAULT_USER:?set RABBITMQ_DEFAULT_USER in deploy/.env}
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_DEFAULT_PASS:?set RABBITMQ_DEFAULT_PASS in deploy/.env}
+      RABBITMQ_DEFAULT_VHOST: ${RABBITMQ_DEFAULT_VHOST:?set RABBITMQ_DEFAULT_VHOST in deploy/.env}
+      HOOKFERRY_INTERNAL_TOKEN: ${HOOKFERRY_INTERNAL_TOKEN:?set HOOKFERRY_INTERNAL_TOKEN in deploy/.env}
+      HOOKFERRY_MANAGEMENT_URL: http://management-service:8080
+      # The hosts deliveries may go to. localhost, the service's own default, reaches nothing from a container, so
+      # an install that does not set it refuses every delivery instead of sending anywhere.
+      HOOKFERRY_DELIVERY_ALLOWED_HOSTS: ${HOOKFERRY_DELIVERY_ALLOWED_HOSTS:-localhost}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
+      management-service:
+        condition: service_healthy
 
 volumes:
   postgres-data:
