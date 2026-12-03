@@ -1,4 +1,5 @@
-# HookFerry: PostgreSQL and RabbitMQ, and in the app profile the three services, as an install runs them.
+# HookFerry: PostgreSQL and RabbitMQ, and in the app profile the three services, the Shell, Operations and the
+# Nginx edge in front of them, as an install runs them.
 # During development, combine it with docker-compose.dev.yml; README.md lists the exact commands.
 # Secrets come from deploy/.env (git-ignored, created from .env.example). A missing value stops Compose.
 # Compose resolves the variables of every service, in every profile, before it merges the files: a value this file
@@ -38,6 +39,29 @@ x-service: &service
     retries: 3
     start_period: 90s
     start_interval: 2s
+
+# The Nginx containers (the edge, the Shell and Operations): the image's unprivileged nginx user, no capabilities, a
+# read-only root with a small /tmp in memory for the pid and temporary files, and the edge network only. Nginx stops
+# gracefully on SIGQUIT, the image's stop signal, finishing the requests in progress for up to 15 s.
+x-web: &web
+  profiles: [app]
+  restart: unless-stopped
+  user: "101:101"
+  read_only: true
+  tmpfs:
+    - /tmp:size=8m
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  stop_grace_period: 15s
+  logging: *logging
+  networks: [edge]
+
+x-web-healthcheck: &web-healthcheck
+  interval: 10s
+  timeout: 3s
+  retries: 3
+  start_period: 10s
+  start_interval: 1s
 
 services:
   postgres:
@@ -137,6 +161,9 @@ services:
       RABBITMQ_DEFAULT_VHOST: ${RABBITMQ_DEFAULT_VHOST:?set RABBITMQ_DEFAULT_VHOST in deploy/.env}
       HOOKFERRY_INTERNAL_TOKEN: ${HOOKFERRY_INTERNAL_TOKEN:?set HOOKFERRY_INTERNAL_TOKEN in deploy/.env}
       HOOKFERRY_MANAGEMENT_URL: http://management-service:8080
+      # X-Forwarded-For is trusted from the edge's own address only, never from the rest of its network (TD-22).
+      SERVER_TOMCAT_REMOTEIP_INTERNAL_PROXIES: ${HOOKFERRY_EDGE_ADDRESS:-172.31.250.2}/32
+    networks: [default, edge]
     # The Management dependency orders the first start only, so the configuration copy fills at once. A later
     # Management or RabbitMQ outage does not stop Ingestion (S4, S6).
     depends_on:
@@ -168,6 +195,7 @@ services:
       # The hosts deliveries may go to. localhost, the service's own default, reaches nothing from a container, so
       # an install that does not set it refuses every delivery instead of sending anywhere.
       HOOKFERRY_DELIVERY_ALLOWED_HOSTS: ${HOOKFERRY_DELIVERY_ALLOWED_HOSTS:-localhost}
+    networks: [default, edge]
     depends_on:
       postgres:
         condition: service_healthy
@@ -175,6 +203,75 @@ services:
         condition: service_healthy
       management-service:
         condition: service_healthy
+
+  # The Shell and Operations, from HookFerry-Frontend's images: built and tagged there (its README), each replaced on
+  # its own, never pulled or built here.
+  shell:
+    <<: *web
+    image: ${HOOKFERRY_SHELL_IMAGE:-hookferry-shell:local}
+    pull_policy: never
+    mem_limit: ${HOOKFERRY_SHELL_MEMORY:-64m}
+    healthcheck:
+      # Ready when it serves its page and the runtime manifest.
+      test:
+        - CMD-SHELL
+        - wget -q -O /dev/null http://127.0.0.1:8080/ && wget -q -O /dev/null http://127.0.0.1:8080/config/remotes.json
+      <<: *web-healthcheck
+
+  operations:
+    <<: *web
+    image: ${HOOKFERRY_OPERATIONS_IMAGE:-hookferry-operations:local}
+    pull_policy: never
+    mem_limit: ${HOOKFERRY_OPERATIONS_MEMORY:-64m}
+    healthcheck:
+      # Ready when it serves its remote entry.
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/remoteEntry.js"]
+      <<: *web-healthcheck
+
+  # The edge (ADR 0005), configured by deploy/nginx: the only published ports, on 127.0.0.1 only. 8080 is the local
+  # dashboard, 8081 takes webhooks. It finds the containers it routes to through Docker's DNS at request time, so one
+  # that is down gives 502 and is found again once it is back, without restarting the edge. It starts once the Shell
+  # serves its page, and stops before the containers it routes to.
+  edge:
+    <<: *web
+    image: nginx:1.30.8-alpine@sha256:8eb04fe3b385090e9aa02961f77398ad09b6bf33ab07f6669a5bb7acce22c0d3
+    command: ["nginx", "-c", "/etc/nginx/hookferry/edge.conf", "-g", "daemon off;"]
+    mem_limit: ${HOOKFERRY_EDGE_MEMORY:-128m}
+    volumes:
+      - ./nginx:/etc/nginx/hookferry:ro
+    ports:
+      - "127.0.0.1:${HOOKFERRY_DASHBOARD_PORT:-8080}:8080"
+      - "127.0.0.1:${HOOKFERRY_WEBHOOK_PORT:-8081}:8081"
+    networks:
+      edge:
+        # A fixed address, the only one Ingestion trusts for X-Forwarded-For. It lies outside the network's ip_range,
+        # so no other container can be given it.
+        ipv4_address: ${HOOKFERRY_EDGE_ADDRESS:-172.31.250.2}
+    depends_on:
+      shell:
+        condition: service_healthy
+      operations:
+        condition: service_started
+      ingestion-service:
+        condition: service_started
+      delivery-service:
+        condition: service_started
+    healthcheck:
+      # Its own status listener, on loopback inside the container: the edge is up even when a container behind it is
+      # not, and each of those has its own health check.
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8079/status"]
+      <<: *web-healthcheck
+
+networks:
+  # PostgreSQL, RabbitMQ and Management are on the default network only; the Shell and Operations on the edge network
+  # only; Ingestion and Delivery on both. Docker networks separate by membership only: containers on the same network
+  # can reach each other directly, whatever the edge routes (ADR 0005). Change the subnet if it collides with a network
+  # on this machine; the edge's address must lie in it and outside the ip_range.
+  edge:
+    ipam:
+      config:
+        - subnet: ${HOOKFERRY_EDGE_SUBNET:-172.31.250.0/28}
+          ip_range: ${HOOKFERRY_EDGE_IP_RANGE:-172.31.250.8/29}
 
 volumes:
   postgres-data:
