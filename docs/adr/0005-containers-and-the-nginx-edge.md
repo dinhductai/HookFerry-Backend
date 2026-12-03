@@ -9,7 +9,7 @@
 
 Until S13 the services ran from the IDE on `127.0.0.1:8091` to `8093`, and the Shell and Operations met only in the S11 spike's throwaway edge. S13 runs every part in containers, as an install on one small VPS would, while keeping what was decided before:
 - the webhook path never waits on another service, and Ingestion commits before its 200 (S5, S6);
-- the query API and the internal API have no authentication until M1-4 (TD-45, TD-11), so nothing may expose them;
+- Delivery's query API has no user authentication or authorization until M1-4 (TD-45), and Management's internal API is protected only by one Bearer token that Ingestion and Delivery share (TD-11), so neither may be exposed;
 - webhook tokens and data must stay out of logs (TD-14, TD-26);
 - the Shell and each Mini App are deployed independently (ADR 0002 in HookFerry-Frontend).
 
@@ -51,7 +51,7 @@ Compose's `app` profile runs Management, Ingestion and Delivery from images buil
 **Logs.**
 - One JSON access line per request, with fixed route labels (`webhook`, `delivery-api`, `operations`, `shell`, `refused`), never a path, query string, header or credential.
 - Request-time error messages are kept at `crit` only: at `error` they would quote the request line. This narrows what is written; it is not a redaction mechanism (TD-51).
-- The Shell's and Operations' own servers log no requests (HookFerry-Frontend, S13).
+- The Shell's and Operations' own servers log no requests, in images built from HookFerry-Frontend's S13 revision or later. Older images, from S11 or S12, write every request line, query string included, to Nginx's default access log.
 
 **Hardening and resources.**
 - The edge, Shell, Operations and the three services run unprivileged, with no capabilities, `no-new-privileges`, a read-only root and a small `/tmp` in memory.
@@ -101,6 +101,7 @@ Compose's `app` profile runs Management, Ingestion and Delivery from images buil
   - The subnet may collide (TD-49).
   - Shared RabbitMQ user (TD-50); shared internal token (TD-11); secrets in environment variables (TD-2).
   - No backend image CI until S14 (TD-53).
+  - The stack needs Shell and Operations images built from HookFerry-Frontend's S13 revision or later, and Compose cannot tell which revision an image was built from.
   - Large event details push Delivery near its limit (TD-43).
   - The dashboard listener must stay on loopback until M1-4 (TD-46, TD-45).
 
