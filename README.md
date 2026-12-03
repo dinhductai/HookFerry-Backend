@@ -461,9 +461,11 @@ The `app` profile runs the three services, the Shell, Operations and an Nginx ed
 # Build the three service images from this checkout and start everything, with the development seed
 docker compose -f deploy/docker-compose.yml -f deploy/docker-compose.dev.yml --profile app up -d --wait
 
-# Open the dashboard, then send a webhook to the seed endpoint
-#   http://127.0.0.1:8080/operations
-sed -n 's/^HOOKFERRY_DEV_SEED_TOKEN=//p' deploy/.env | { read -r t; curl -s -X POST "http://127.0.0.1:8081/hooks/$t" -H 'Content-Type: application/json' -d '{"hello":"edge"}'; }
+# Open the dashboard: http://127.0.0.1:8080/operations
+# Send a webhook to the seed endpoint through the edge. As in Ingestion's section, the token reaches curl on standard
+# input, in a curl config line, never in an argument or a shell variable.
+sed -n 's#^HOOKFERRY_DEV_SEED_TOKEN=\(.*\)#url = "http://127.0.0.1:8081/hooks/\1"#p' deploy/.env |
+  curl -s -K - -H 'Content-Type: application/json' --data-binary '{"hello":"edge"}'   # {"eventId":"…"}
 ```
 
 | Published on this machine | What |
