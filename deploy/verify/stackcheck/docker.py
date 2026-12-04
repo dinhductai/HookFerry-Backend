@@ -1,0 +1,92 @@
+"""The only way the stack verification runs Docker: argument lists, no shell, no secret in any argument."""
+
+import json
+import os
+import subprocess
+from dataclasses import dataclass
+from typing import Callable, Optional, Sequence
+
+DEFAULT_TIMEOUT_SECONDS = 300
+
+# Variables that would change what Compose reads or resolves. The run passes everything through its own env file, so
+# none of these may leak in from the caller's environment.
+_STRIPPED_PREFIXES = ("HOOKFERRY_", "POSTGRES_", "RABBITMQ_", "COMPOSE_")
+_STRIPPED_SUFFIXES = ("_DB_PASSWORD",)
+
+
+class SecretInArgument(Exception):
+    """A command was about to receive a secret or marker as an argument; it was not run."""
+
+
+class DockerError(Exception):
+    """A Docker command failed. The message holds its redacted output."""
+
+
+@dataclass(frozen=True)
+class Completed:
+    returncode: int
+    stdout: str
+    stderr: str
+
+
+def clean_environment(base: Optional[dict] = None) -> dict:
+    environment = dict(os.environ if base is None else base)
+    for name in list(environment):
+        if name.startswith(_STRIPPED_PREFIXES) or name.endswith(_STRIPPED_SUFFIXES):
+            del environment[name]
+    return environment
+
+
+class Docker:
+    """Runs docker commands. contains_secret guards every argument; redact cleans the text of an error."""
+
+    def __init__(self, contains_secret: Callable[[str], bool], redact: Callable[[str], str]):
+        self._contains_secret = contains_secret
+        self._redact = redact
+
+    def run(
+        self,
+        args: Sequence[str],
+        check: bool = True,
+        input_bytes: Optional[bytes] = None,
+        pass_values: Optional[dict[str, str]] = None,
+        timeout_seconds: float = DEFAULT_TIMEOUT_SECONDS,
+    ) -> Completed:
+        """Runs 'docker <args>'.
+
+        pass_values are set in the docker CLI's own environment only, for '-e NAME' to forward them into a container:
+        the value never appears in an argument.
+        """
+        for arg in args:
+            if self._contains_secret(arg):
+                raise SecretInArgument(f"refused to run docker {args[0]}: an argument holds a generated value")
+        environment = clean_environment()
+        environment.update(pass_values or {})
+        try:
+            completed = subprocess.run(
+                ["docker", *args],
+                input=input_bytes,
+                capture_output=True,
+                env=environment,
+                timeout=timeout_seconds,
+            )
+        except subprocess.TimeoutExpired as error:
+            raise DockerError(f"docker {args[0]} did not finish within {timeout_seconds:g} s") from error
+        result = Completed(
+            completed.returncode,
+            completed.stdout.decode("utf-8", "replace"),
+            completed.stderr.decode("utf-8", "replace"),
+        )
+        if check and result.returncode != 0:
+            raise DockerError(self.describe_failure(args, result))
+        return result
+
+    def text(self, *args: str, timeout_seconds: float = DEFAULT_TIMEOUT_SECONDS) -> str:
+        return self.run(args, timeout_seconds=timeout_seconds).stdout.strip()
+
+    def json(self, *args: str):
+        return json.loads(self.run(args).stdout)
+
+    def describe_failure(self, args: Sequence[str], result: Completed) -> str:
+        tail = (result.stderr.strip() or result.stdout.strip()).splitlines()[-15:]
+        return self._redact(f"docker {' '.join(args[:3])} ... exited {result.returncode}: " + " | ".join(tail))
