@@ -1,0 +1,356 @@
+"""Images, containers and infrastructure: S2's checks (TD-10), the init script on Linux (TD-6), RabbitMQ on new and
+existing volumes (TD-41), and the stack's persistence (TD-8)."""
+
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+from . import httpraw
+from .context import DELIVERY_DB, INGESTION_DB, MANAGEMENT_DB, Context
+from .poll import wait_until
+from .run import LABEL
+from .secret_values import SECRET_NAMES
+
+SERVICES = ("management-service", "ingestion-service", "delivery-service")
+WEB = ("shell", "operations", "edge")
+ROLES = {"management_svc": "MANAGEMENT_DB_PASSWORD", "ingestion_svc": "INGESTION_DB_PASSWORD",
+         "delivery_svc": "DELIVERY_DB_PASSWORD"}
+OWNED_DATABASE = {"management_svc": MANAGEMENT_DB, "ingestion_svc": INGESTION_DB, "delivery_svc": DELIVERY_DB}
+DATABASES = (MANAGEMENT_DB, INGESTION_DB, DELIVERY_DB, "postgres")
+INIT_SCRIPT = "deploy/postgres/init/10-databases.sh"
+MIB = 1024 * 1024
+
+# The variables Compose gives each container (names only, TD-17); everything else comes from the image.
+_SERVICE_COMMON = {"SERVER_ADDRESS", "SERVER_PORT", "SPRING_DATASOURCE_URL", "HOOKFERRY_INTERNAL_TOKEN"}
+_BROKER_CLIENT = {"SPRING_RABBITMQ_HOST", "RABBITMQ_DEFAULT_USER", "RABBITMQ_DEFAULT_PASS", "RABBITMQ_DEFAULT_VHOST",
+                  "HOOKFERRY_MANAGEMENT_URL"}
+EXPECTED_VARIABLES = {
+    "management-service": _SERVICE_COMMON | {"MANAGEMENT_DB_PASSWORD", "HOOKFERRY_DEV_SEED_ENABLED",
+                                             "HOOKFERRY_DEV_SEED_TOKEN", "HOOKFERRY_DEV_SEED_DESTINATION"},
+    "ingestion-service": _SERVICE_COMMON | _BROKER_CLIENT | {"INGESTION_DB_PASSWORD",
+                                                             "SERVER_TOMCAT_REMOTEIP_INTERNAL_PROXIES"},
+    "delivery-service": _SERVICE_COMMON | _BROKER_CLIENT | {"DELIVERY_DB_PASSWORD", "HOOKFERRY_DELIVERY_ALLOWED_HOSTS"},
+    "shell": set(), "operations": set(), "edge": set(),
+}
+HARDENING = {  # user, memory limit
+    "management-service": ("10001:10001", 512 * MIB), "ingestion-service": ("10001:10001", 512 * MIB),
+    "delivery-service": ("10001:10001", 512 * MIB), "shell": ("101:101", 64 * MIB),
+    "operations": ("101:101", 64 * MIB), "edge": ("101:101", 128 * MIB),
+}
+
+
+# --------------------------------------------------------------------------------------------------------------------
+# Images and containers (B2, B3, B4, I7, I13)
+
+
+def check_images(ctx: Context, built: dict[str, str]) -> None:
+    pinned_services = {"postgres": "postgres", "rabbitmq": "rabbitmq", "edge": "nginx",
+                       "test-destination": "wiremock/wiremock"}
+    for service, name in pinned_services.items():
+        image_id = ctx.stack.inspect(service)["Image"]
+        digests = ctx.docker.json("image", "inspect", "--format", "{{json .RepoDigests}}", image_id) or []
+        expected = f"{name}@{ctx.compose_digests[name]}"
+        ctx.report.check("B2", f"{service} runs the pinned {name} digest", expected in digests,
+                         f"image digests: {digests}")
+
+    leaks = []
+    for ref in built.values():
+        config = ctx.docker.text("image", "inspect", "--format", "{{json .Config.Env}} {{json .Config.Labels}}", ref)
+        history = ctx.docker.text("history", "--no-trunc", "--format", "{{.CreatedBy}}", ref)
+        found = ctx.redactor.find(config + "\n" + history, SECRET_NAMES)
+        if found:
+            leaks.append(f"{ref}: {found}")
+    ctx.report.check("B4", "no generated secret in any built image's environment, labels or history", not leaks, leaks)
+
+
+def check_containers(ctx: Context) -> None:
+    for service, (user, memory) in HARDENING.items():
+        info = ctx.stack.inspect(service)
+        host = info["HostConfig"]
+        problems = []
+        if info["Config"].get("User") != user:
+            problems.append(f"user {info['Config'].get('User')!r}")
+        if not host.get("ReadonlyRootfs"):
+            problems.append("root file system writable")
+        if host.get("CapDrop") != ["ALL"]:
+            problems.append(f"cap_drop {host.get('CapDrop')}")
+        if "no-new-privileges:true" not in (host.get("SecurityOpt") or []):
+            problems.append("no-new-privileges missing")
+        if host.get("Memory") != memory:
+            problems.append(f"memory {host.get('Memory')}")
+        ctx.report.check("B3", f"{service}: user {user}, read-only root, no capabilities, no-new-privileges, "
+                               f"{memory // MIB} MiB", not problems, problems)
+    for service, user in (("rabbitmq", "100:101"), ("test-destination", "65534:65534")):
+        actual = ctx.stack.inspect(service)["Config"].get("User")
+        ctx.report.check("B3", f"{service} runs as {user}", actual == user, actual)
+
+    published, wrong = [], []
+    for service in ctx.stack.services():
+        ports = ctx.stack.inspect(service)["NetworkSettings"].get("Ports") or {}
+        bindings = [(port, b.get("HostIp"), b.get("HostPort")) for port, items in ports.items() for b in (items or [])]
+        if bindings and service in HARDENING and service != "edge":
+            published.append(f"{service} publishes {bindings}")
+        wrong += [f"{service} {port} on {ip}:{host_port}" for port, ip, host_port in bindings if ip != "127.0.0.1"]
+    ctx.report.check("I7", "every published port is on 127.0.0.1; no service, Shell or Operations port is published",
+                     not published and not wrong, published + wrong)
+
+    for service, expected in EXPECTED_VARIABLES.items():
+        info = ctx.stack.inspect(service)
+        image_names = {item.split("=", 1)[0] for item in
+                       ctx.docker.json("image", "inspect", "--format", "{{json .Config.Env}}", info["Image"]) or []}
+        names = {item.split("=", 1)[0] for item in info["Config"].get("Env") or []} - image_names
+        ctx.report.check("I13", f"{service} gets only its own variables (names: {len(names)})", names == expected,
+                         f"extra {sorted(names - expected)}, missing {sorted(expected - names)}")
+
+
+# --------------------------------------------------------------------------------------------------------------------
+# PostgreSQL (I1-I4)
+
+
+def check_init_script(ctx: Context) -> None:
+    index = subprocess.run(["git", "-C", str(ctx.repo_root), "ls-files", "-s", INIT_SCRIPT], capture_output=True,
+                           text=True).stdout.split()
+    ctx.report.check("I1", f"{INIT_SCRIPT} is mode 100755 in the Git index", index[:1] == ["100755"], index[:1])
+    if os.name == "posix":
+        ctx.report.check("I1", "the init script is executable in this checkout",
+                         os.access(ctx.repo_root / INIT_SCRIPT, os.X_OK))
+    else:
+        ctx.report.skip("I1", "the init script is executable in this checkout", "no POSIX file modes on this platform")
+    log = "".join(ctx.stack.logs("postgres"))
+    running = "running /docker-entrypoint-initdb.d/10-databases.sh" in log
+    sourcing = "sourcing /docker-entrypoint-initdb.d/10-databases.sh" in log
+    ctx.report.check("I1", "PostgreSQL ran the init script as a program, not sourced",
+                     running and not sourcing, f"running={running} sourcing={sourcing}")
+
+
+def check_databases(ctx: Context) -> None:
+    owners = ctx.stack.psql("postgres", "select datname || ' ' || pg_get_userbyid(datdba) from pg_database "
+                                        "where datname like 'hookferry_%' order by 1").splitlines()
+    expected = sorted(f"{database} {role}" for role, database in OWNED_DATABASE.items())
+    ctx.report.check("I2", "three databases, each owned by its service's role", owners == expected, owners)
+    roles = ctx.stack.psql("postgres", "select format('%s super=%s createdb=%s createrole=%s login=%s', rolname, "
+                                       "rolsuper::text, rolcreatedb::text, rolcreaterole::text, rolcanlogin::text) "
+                                       "from pg_roles where rolname like '%\\_svc' order by rolname").splitlines()
+    expected_roles = [f"{role} super=false createdb=false createrole=false login=true" for role in sorted(ROLES)]
+    ctx.report.check("I2", "the service roles can log in and are not superuser, createdb or createrole",
+                     roles == expected_roles, roles)
+
+
+_ISOLATION_SCRIPT = r"""
+try() { out=$(PGPASSWORD="$4" psql -X -h postgres -U "$2" -d "$3" -tAc 'select 1' 2>&1); rc=$?
+        printf '%s %s %s %s %s\n' "$1" "$2" "$3" "$rc" "$(printf '%s' "$out" | tr '\n' ' ' | cut -c1-200)"; }
+for db in hookferry_management hookferry_ingestion hookferry_delivery postgres; do
+  try own management_svc "$db" "$MANAGEMENT_DB_PASSWORD"
+  try own ingestion_svc "$db" "$INGESTION_DB_PASSWORD"
+  try own delivery_svc "$db" "$DELIVERY_DB_PASSWORD"
+done
+for role in management_svc ingestion_svc delivery_svc; do try wrong "$role" postgres not-the-password; done
+try superuser postgres postgres "$POSTGRES_PASSWORD"
+"""
+
+
+def classify(exit_code: str, output: str) -> str:
+    """A connection attempt's result: allowed, or the SQLSTATE its message stands for."""
+    if exit_code == "0" and output.strip() == "1":
+        return "allowed"
+    if "permission denied for database" in output:
+        return "42501"
+    if "password authentication failed" in output:
+        return "28P01"
+    return f"other (exit {exit_code})"
+
+
+def isolation_matrix(ctx: Context) -> list[tuple[str, str, str, str]]:
+    """(attempt kind, role, database, result) for every role and database, from a helper container on the project
+    network. The passwords reach it as variables of the docker CLI's environment, never as arguments."""
+    names = ("MANAGEMENT_DB_PASSWORD", "INGESTION_DB_PASSWORD", "DELIVERY_DB_PASSWORD", "POSTGRES_PASSWORD")
+    args = ["run", "--rm", "--name", ctx.probe_name(), "--label", f"{LABEL}={ctx.run_id}",
+            "--network", f"{ctx.stack.project}_default", "--entrypoint", "sh"]
+    for name in names:
+        args += ["-e", name]
+    args += [ctx.compose_image("postgres"), "-c", _ISOLATION_SCRIPT]
+    output = ctx.docker.run(args, pass_values={name: ctx.values[name] for name in names}).stdout
+    ctx.report.check("X2", "the isolation helper's output holds no password", not ctx.redactor.find(output, SECRET_NAMES))
+    rows = []
+    for line in output.splitlines():
+        kind, role, database, exit_code, *message = line.split(" ", 4)
+        rows.append((kind, role, database, classify(exit_code, message[0] if message else "")))
+    return rows
+
+
+def check_isolation(ctx: Context) -> None:
+    rows = isolation_matrix(ctx)
+    own = {(role, db): result for kind, role, db, result in rows if kind == "own"}
+    allowed = sorted(f"{role}->{db}" for (role, db), result in own.items() if result == "allowed")
+    refused = [f"{role}->{db}" for (role, db), result in own.items() if result == "42501"]
+    expected = sorted(f"{role}->{db}" for role, db in OWNED_DATABASE.items())
+    ctx.report.check("I3", "each role opens its own database only: 3 allowed, 9 refused with 42501 (passwords with "
+                           "special characters)", allowed == expected and len(refused) == 9 and len(own) == 12,
+                     f"allowed {allowed}, refused {len(refused)} of {len(own) - len(allowed)}")
+    wrong = {role: result for kind, role, _, result in rows if kind == "wrong"}
+    ctx.report.check("I3", "each role with a wrong password is refused with 28P01",
+                     sorted(wrong) == sorted(ROLES) and set(wrong.values()) == {"28P01"}, wrong)
+    superuser = [result for kind, _, _, result in rows if kind == "superuser"]
+    ctx.report.check("I3", "the superuser password works over the network", superuser == ["allowed"], superuser)
+
+
+def check_connections(ctx: Context) -> None:
+    rows = ctx.stack.psql("postgres", "select datname || ' ' || usename from pg_stat_activity where datname like "
+                                      "'hookferry_%' and usename is not null group by 1 order by 1").splitlines()
+    owner_of = {database: role for role, database in OWNED_DATABASE.items()}
+    pairs = [row.split(" ", 1) for row in rows]
+    unexpected = [row for row, (database, user) in zip(rows, pairs) if owner_of.get(database) != user]
+    ctx.report.check("I4", "each service database has connections from its own role only",
+                     {database for database, _ in pairs} == set(owner_of) and not unexpected, rows)
+
+
+# --------------------------------------------------------------------------------------------------------------------
+# RabbitMQ (I5, I6, I10, I11) and the test destination (I8)
+
+
+def cookie_owner(ctx: Context, container: str) -> str:
+    return ctx.docker.text("exec", container, "stat", "-c", "%u:%g %a", "/var/lib/rabbitmq/.erlang.cookie")
+
+
+def check_rabbitmq(ctx: Context) -> None:
+    container = ctx.stack.container("rabbitmq")
+    log = "".join(ctx.stack.logs("rabbitmq"))
+    ctx.report.check("I5", "RabbitMQ is healthy on a new volume, with no eacces in its log",
+                     ctx.stack.health("rabbitmq") == "running healthy" and "eacces" not in log)
+    owner = cookie_owner(ctx, container)
+    ctx.report.check("I5", ".erlang.cookie belongs to 100:101 with mode 400", owner == "100:101 400", owner)
+
+    vhost = ctx.values["RABBITMQ_DEFAULT_VHOST"]
+    vhosts = [item["name"] for item in ctx.stack.rabbitmqctl("list_vhosts", "name")]
+    ctx.report.check("I6", f"virtual host {vhost} exists", vhost in vhosts, vhosts)
+    queues = wait_until("Delivery to declare its queues",
+                        lambda: {q["name"]: q for q in ctx.stack.rabbitmqctl("list_queues", "-p", vhost, "name",
+                                                                              "durable", "arguments")},
+                        120, until=lambda found: {"delivery.events", "delivery.events.dlq"} <= set(found))
+    main = queues["delivery.events"]
+    arguments = str(main.get("arguments"))
+    ctx.report.check("I6", "delivery.events is durable and classic, with dead-letter arguments",
+                     main.get("durable") is True and "classic" in arguments and "hookferry.dlx" in arguments, arguments)
+    ctx.report.check("I6", "delivery.events.dlq is durable", queues["delivery.events.dlq"].get("durable") is True)
+    exchanges = {e["name"]: e for e in ctx.stack.rabbitmqctl("list_exchanges", "-p", vhost, "name", "type", "durable")}
+    ctx.report.check("I6", "exchanges hookferry.events (topic) and hookferry.dlx (direct) are durable",
+                     exchanges.get("hookferry.events", {}).get("type") == "topic"
+                     and exchanges.get("hookferry.dlx", {}).get("type") == "direct"
+                     and all(exchanges.get(name, {}).get("durable") is True for name in ("hookferry.events", "hookferry.dlx")),
+                     sorted(exchanges))
+
+
+def check_new_volume_brokers(ctx: Context, count: int = 3) -> None:
+    """More first starts on new volumes, with the Compose service's image, user, hostname and health check (TD-41)."""
+    names = ("RABBITMQ_DEFAULT_USER", "RABBITMQ_DEFAULT_PASS", "RABBITMQ_DEFAULT_VHOST")
+    started = []
+    for _ in range(count):
+        name = ctx.probe_name()
+        ctx.docker.run(["volume", "create", "--label", f"{LABEL}={ctx.run_id}", name])
+        args = ["run", "-d", "--name", name, "--label", f"{LABEL}={ctx.run_id}", "--user", "100:101",
+                "--hostname", "rabbitmq", "-v", f"{name}:/var/lib/rabbitmq",
+                "--health-cmd", "rabbitmq-diagnostics --quiet check_port_connectivity",
+                "--health-interval", "10s", "--health-timeout", "10s", "--health-retries", "12",
+                "--health-start-period", "30s", "--health-start-interval", "5s"]
+        for variable in names:
+            args += ["-e", variable]
+        ctx.docker.run([*args, ctx.compose_image("rabbitmq")], pass_values={n: ctx.values[n] for n in names})
+        started.append(name)
+    try:
+        for name in started:
+            status = wait_until(f"helper broker {name} to turn healthy",
+                                lambda: ctx.docker.text("inspect", "--format", "{{.State.Health.Status}}", name), 120,
+                                until=lambda health: health in ("healthy", "unhealthy"))
+            log = ctx.docker.run(["logs", name], check=False)
+            text = log.stdout + log.stderr
+            ctx.report.check("I10", f"a new-volume start ({name.rsplit('-', 1)[-1]}): healthy, no eacces, cookie 100:101",
+                             status == "healthy" and "eacces" not in text and cookie_owner(ctx, name) == "100:101 400",
+                             status)
+            ctx.report.check("X2", f"helper broker {name.rsplit('-', 1)[-1]}'s log holds no generated secret",
+                             not ctx.redactor.find(text, SECRET_NAMES))
+    finally:
+        for name in started:
+            ctx.docker.run(["rm", "-f", "-v", name], check=False)
+            ctx.docker.run(["volume", "rm", name], check=False)
+
+
+def check_destination(ctx: Context) -> None:
+    status = ctx.stack.health("test-destination")
+    try:
+        answer = httpraw.get_json(f"http://127.0.0.1:{ctx.settings.port('destination')}/hook", None, "POST", {})
+    except OSError as error:
+        answer = str(error)
+    ctx.report.check("I8", "the test destination is healthy and POST /hook answers 200 {received: true}",
+                     status == "running healthy" and answer == {"received": True}, f"{status}, {answer}")
+
+
+def check_ready(ctx: Context) -> None:
+    states = {service: ctx.stack.health(service) for service in ctx.stack.services()}
+    not_ready = {service: state for service, state in states.items() if state != "running healthy"}
+    ctx.report.check("I9", f"all {len(states)} containers are running and healthy", not not_ready, not_ready)
+
+
+def check_env_file(ctx: Context, env_file: Path) -> None:
+    outside = all(not env_file.resolve().is_relative_to(root.resolve()) for root in (ctx.repo_root, ctx.frontend))
+    ctx.report.check("X1", "the env file is outside both checkouts", outside)
+    if os.name == "posix":
+        file_mode = env_file.stat().st_mode & 0o777
+        directory_mode = env_file.parent.stat().st_mode & 0o777
+        ctx.report.check("X1", "the env file is 0600 in a 0700 directory", file_mode == 0o600 and directory_mode == 0o700,
+                         f"{file_mode:o} in {directory_mode:o}")
+    else:
+        ctx.report.skip("X1", "the env file is 0600 in a 0700 directory", f"no POSIX modes on {sys.platform}")
+
+
+# --------------------------------------------------------------------------------------------------------------------
+# Persistence (I12): the whole stack recreated on its existing volumes
+
+
+def persistent_state(ctx: Context) -> dict:
+    return {
+        "databases": ctx.stack.psql("postgres", "select string_agg(datname || ':' || pg_get_userbyid(datdba), ',' order "
+                                                "by datname) from pg_database where datname like 'hookferry_%'"),
+        "endpoint": ctx.stack.psql(MANAGEMENT_DB, "select id || ' ' || status || ' ' || config_version from endpoint"),
+        "events": ctx.stack.psql(INGESTION_DB, "select count(*) from intake_event"),
+        "runs": ctx.stack.psql(DELIVERY_DB, "select string_agg(status || ':' || n, ',' order by status) from "
+                                            "(select status, count(*) n from delivery_run group by status) s"),
+        "queues": sorted(q["name"] for q in ctx.stack.rabbitmqctl("list_queues", "-p",
+                                                                  ctx.values["RABBITMQ_DEFAULT_VHOST"], "name")),
+        "users": sorted(u["user"] for u in ctx.stack.rabbitmqctl("list_users")),
+    }
+
+
+def check_persistence(ctx: Context) -> None:
+    before = persistent_state(ctx)
+    ctx.collect_logs()  # down removes the containers and their logs
+    ctx.stack.compose("down", "--timeout", "70", timeout_seconds=300)
+    volumes = ctx.docker.text("volume", "ls", "-q", "--filter", f"label={LABEL}={ctx.run_id}").split()
+    ctx.report.check("I12", "down without -v keeps both volumes", len(volumes) == 2, len(volumes))
+    ctx.stack.compose("up", "-d", "--no-build", "--wait", "--wait-timeout", "240", timeout_seconds=300)
+    after = persistent_state(ctx)
+    changed = sorted(key for key in before if before[key] != after[key])
+    ctx.report.check("I12", "recreated on its volumes: databases, roles, the seed endpoint, every event and run status, "
+                            "queues and the broker user are kept", not changed, changed)
+    rows = isolation_matrix(ctx)
+    own = sorted(f"{role}->{db}" for kind, role, db, result in rows
+                 if kind == "own" and OWNED_DATABASE.get(role) == db and result == "allowed")
+    ctx.report.check("I12", "each role's password still opens its own database", len(own) == 3, own)
+
+
+# --------------------------------------------------------------------------------------------------------------------
+# Logs (X2)
+
+
+def check_logs(ctx: Context) -> None:
+    """No generated secret, token or query marker in any container's log; body markers only at the test destination."""
+    ctx.collect_logs()
+    problems = []
+    for container_id, (service, text) in sorted(ctx.collected_logs.items(), key=lambda item: item[1][0]):
+        found = ctx.redactor.find(text, SECRET_NAMES + ("QUERY_MARKER",))
+        if service != "test-destination":
+            found.update(ctx.redactor.find(text, ("BODY_MARKER",)))
+        if found:
+            problems.append(f"{service} {container_id[:12]}: {found}")
+    ctx.report.check("X2", f"no generated secret, token or marker in the logs of {len(ctx.collected_logs)} containers "
+                           "(body markers only at the test destination)", not problems, problems)
