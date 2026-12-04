@@ -518,7 +518,7 @@ sed -n 's#^HOOKFERRY_DEV_SEED_TOKEN=\(.*\)#url = "http://127.0.0.1:8081/hooks/\1
 
 ### Verify the whole stack
 
-[`docs/walking-skeleton.md`](docs/walking-skeleton.md) is the runbook for the 15 demonstration steps, by hand and automated, with recorded results. One command builds every image, starts a disposable copy of the stack beside any other, checks it, and removes only what it created (Python 3.12 or later, standard library only):
+[`docs/walking-skeleton.md`](docs/walking-skeleton.md) is the runbook for the 15 demonstration steps, by hand and automated, with recorded results. One command builds every image, starts a disposable copy of the stack beside any other, checks it, and removes only what it created (Python 3.10 or later, standard library only):
 
 ```bash
 python deploy/verify/verify_stack.py run --frontend ../HookFerry-Frontend
@@ -539,9 +539,10 @@ Measured on Docker Desktop on 3 Dec 2026, idle: each service 180 to 240 MiB, the
 
 ## Continuous integration
 
-GitHub Actions runs two jobs on every pull request and every push to `main` (`.github/workflows/ci.yml`):
+GitHub Actions runs three jobs on every pull request and every push to `main` (`.github/workflows/ci.yml`):
 - `build` runs `./mvnw verify`;
-- `stack` builds every image, the Shell and Operations from the pinned HookFerry-Frontend revision, and runs `deploy/verify/verify_stack.py` on Linux ([ADR 0006](docs/adr/0006-verify-the-container-stack-in-ci-with-a-committed-script.md)). It checks the files and API answers the dashboard is built from, not how a browser renders them.
+- `stack` builds every image, the Shell and Operations from the pinned HookFerry-Frontend revision, and runs `deploy/verify/verify_stack.py` on Linux ([ADR 0006](docs/adr/0006-verify-the-container-stack-in-ci-with-a-committed-script.md)). It checks the files and API answers the dashboard is built from, not how a browser renders them;
+- `python-minimum` runs the verification script's unit tests and `pins` on its minimum, Python 3.10.
 
 Dependabot proposes updates of the pinned actions and of the Docker and Compose images, each reviewed and merged by hand ([`quality-tooling.md`](docs/engineering/quality-tooling.md)).
 

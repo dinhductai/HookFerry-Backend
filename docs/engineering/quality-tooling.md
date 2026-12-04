@@ -8,7 +8,7 @@ Proposed on 28 Nov 2026 and approved for S1 on 29 Nov 2026. Versions were checke
 | GitHub Actions build | Active since S1; first run after the owner approves a push |
 | Awaitility | Pending approval, needed from S6 |
 | Dependabot for GitHub Actions | Active since S10 (`.github/dependabot.yml`) |
-| Stack verification (`deploy/verify/`, Python 3.12+, standard library only) | Active since S14; CI job `stack` ([ADR 0006](../adr/0006-verify-the-container-stack-in-ci-with-a-committed-script.md)) |
+| Stack verification (`deploy/verify/`, Python 3.10+, standard library only) | Active since S14; CI job `stack` ([ADR 0006](../adr/0006-verify-the-container-stack-in-ci-with-a-committed-script.md)) |
 | Dependabot for the Docker and Compose image pins | Active since S14 |
 
 ## Formatting: Spotless with Palantir Java Format
@@ -47,7 +47,7 @@ One automatic Java style, enforced in CI, removes style discussion from reviews.
 
 ## Basic CI: GitHub Actions
 
-`.github/workflows/ci.yml` runs two jobs, side by side, on every pull request and every push to `main`. The first, `build`, runs `./mvnw verify`:
+`.github/workflows/ci.yml` runs three jobs, side by side, on every pull request and every push to `main`. The first, `build`, runs `./mvnw verify`:
 
 - `verify` runs the unit tests, the integration tests (Testcontainers uses the runner's Docker, from S2) and the Spotless check.
 - The job has read-only repository permissions, does not keep the checkout token, and stops after 20 minutes. A newer run on the same branch cancels the older one.
@@ -67,7 +67,8 @@ The second job, `stack`, builds every image and runs the whole stack on the runn
 - Read-only permissions, no secret, no registry login, no push, and a 45-minute limit. Both checkouts drop their token.
 - The run removes what it created, also when its step is cancelled: it ignores the SIGINT and SIGTERM a cancelled step sends while it cleans up. The run's step has its own 35-minute limit, so the last step still reports anything left. The hosted runner is discarded after the job.
 - HookFerry-Frontend is checked out at the full SHA in `deploy/verify/frontend-revision`. Moving it is a reviewed change of that file.
-- The runner's own `python3` (3.12, the script's minimum) runs the script's unit tests, then `verify_stack.py pins`. No Python package is installed.
+- The runner's own `python3` (3.12) runs the script's unit tests, then `verify_stack.py pins`. No Python package is installed.
+- A third job, `python-minimum`, runs the unit tests and `pins` on the script's minimum, Python 3.10: the system `python3` of the ubuntu-22.04 runner. It fails if that is not 3.10. GitHub deprecated that runner on 17 Sep 2026 and stops supporting it on 17 Apr 2027 (TD-56).
 - Before the run, the job creates a volume, a stopped container and a network the run must leave alone. A preflight on that network's subnet must refuse (exit 2). After the run, even a failed one, the job checks they are unchanged and that nothing labelled for the run is left.
 - It checks the files and API answers the dashboard is built from, not how a browser renders them.
 

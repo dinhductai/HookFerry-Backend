@@ -14,7 +14,7 @@ This runbook shows the walking skeleton end to end, as the S14 task card asks: o
 
 - Docker Engine 25 or later with Compose 2.20.2 or later; on Linux, Engine 28 or later (the README's "Run everything in containers" says why). About 4 GB of free memory for the stack.
 - This machine's own Docker daemon: a Unix socket or a Windows named pipe. The script refuses a `DOCKER_HOST` or context that points elsewhere (exit 3), and keeps the endpoint it checked for the whole run.
-- Python 3.12 or later for the automated run. It uses the standard library only; nothing is installed. The script refuses an older Python (exit 3).
+- Python 3.10 or later for the automated run. It uses the standard library only; nothing is installed. The script refuses an older Python (exit 3).
 - Git Bash on Windows, for the commands by hand. PowerShell differences are noted.
 - A HookFerry-Frontend checkout at the revision in `deploy/verify/frontend-revision`, beside this repository:
 

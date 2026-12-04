@@ -3,7 +3,7 @@
 - **Status:** Proposed
 - **Date:** 2026-12-04
 - **Deciders:** project owner
-- **Related:** S14; TD-6, TD-8, TD-10, TD-41, TD-48, TD-49, TD-53; [ADR 0005](0005-containers-and-the-nginx-edge.md); [`docs/walking-skeleton.md`](../walking-skeleton.md)
+- **Related:** S14; TD-6, TD-8, TD-10, TD-41, TD-48, TD-49, TD-53, TD-55, TD-56; [ADR 0005](0005-containers-and-the-nginx-edge.md); [`docs/walking-skeleton.md`](../walking-skeleton.md)
 
 ## Context
 
@@ -24,7 +24,7 @@ The S14 card asks for the 15 demonstration steps in one run, and for durable acc
 
 ## Decision
 
-Commit one verification script, `deploy/verify/verify_stack.py` with its package `stackcheck/` (Python 3.12 or later, standard library only), and run it in a second CI job, `stack`, on every pull request and every push to `main`.
+Commit one verification script, `deploy/verify/verify_stack.py` with its package `stackcheck/` (Python 3.10 or later, standard library only), and run it in a second CI job, `stack`, on every pull request and every push to `main`.
 
 **One run:**
 - builds every image: the three services from the checkout; the Shell and Operations from the HookFerry-Frontend revision pinned in `deploy/verify/frontend-revision`;
@@ -67,13 +67,15 @@ Commit one verification script, `deploy/verify/verify_stack.py` with its package
   - Image updates arrive as reviewed pull requests (TD-48).
   - The checks are code, reviewed and unit-tested like the services.
 - **Trade-offs accepted:**
-  - Python 3.12 is a new tool for contributors. The CI runner's own `python3` is used, and nothing is installed.
+  - Python 3.10 or later is a new tool for contributors. The script needs nothing newer, and 3.10 is the system `python3` of Ubuntu 22.04. Python 3.10 itself reached its upstream end of life on 1 Oct 2026, so it gets no more security fixes from python.org (TD-56).
+  - CI uses the runners' own `python3` and installs nothing: 3.12 on ubuntu-24.04 runs the stack; a second job, `python-minimum`, runs the script's unit tests and `pins` on ubuntu-22.04's 3.10.
   - The job builds five images and runs the stack, so CI takes longer than `./mvnw verify` alone.
   - Browser rendering is checked by hand, on Windows only.
   - A frontend change that breaks the stack is noticed only when the pin moves.
 - **Risks and follow-ups:**
   - Dependabot's handling of rebuilt tags, of `docker-compose.dev.yml` and of the image tags' suffixes is unconfirmed until its first pull requests ([`quality-tooling.md`](../engineering/quality-tooling.md)). TD-48 stays mitigated until then.
   - The Dockerfiles' `# syntax=docker/dockerfile:1` line names a BuildKit frontend image by a moving tag (TD-55).
+  - GitHub stops supporting the ubuntu-22.04 runner on 17 Apr 2027; the 3.10 job then needs another way to get Python 3.10, or a higher minimum (TD-56).
   - macOS and arm64 stay unverified (TD-7).
 
 ## Verification
