@@ -1,7 +1,9 @@
-# Keeps the SHA-pinned GitHub Actions current. Once a week, Dependabot opens one pull request that
-# updates every outdated action's commit SHA together with its version comment.
+# Keeps pinned dependencies current. Once a week, Dependabot opens one grouped pull request per entry; each runs both
+# CI jobs and is reviewed and merged by hand (never automatically). docs/engineering/quality-tooling.md says how to
+# review an image update.
 version: 2
 updates:
+  # The SHA-pinned GitHub Actions: each SHA and its version comment are updated together.
   - package-ecosystem: github-actions
     directory: /
     schedule:
@@ -11,3 +13,45 @@ updates:
     groups:
       github-actions:
         patterns: ["*"]
+
+  # The base images of the three service Dockerfiles (TD-48). An update changes the tag and its digest together. A tag
+  # rebuilt upstream is expected, not yet seen, to get a digest-only update.
+  - package-ecosystem: docker
+    directories: ["/management-service", "/ingestion-service", "/delivery-service"]
+    schedule:
+      interval: weekly
+    commit-message:
+      prefix: build
+    groups:
+      docker-images:
+        patterns: ["*"]
+    ignore:
+      # Java 21 is the project's LTS; moving to another is a decision, not an update.
+      - dependency-name: eclipse-temurin
+        update-types: ["version-update:semver-major"]
+
+  # The images in deploy/docker-compose.yml and docker-compose.dev.yml. The Testcontainers pins in the services' tests
+  # must carry the same digests: 'verify_stack.py pins' fails until the same pull request updates TestDatabase and
+  # TestBroker.
+  - package-ecosystem: docker-compose
+    directory: /deploy
+    schedule:
+      interval: weekly
+    commit-message:
+      prefix: build
+    groups:
+      compose-images:
+        patterns: ["*"]
+    ignore:
+      # A new PostgreSQL major needs a data upgrade.
+      - dependency-name: postgres
+        update-types: ["version-update:semver-major"]
+      # RabbitMQ 5 is a migration.
+      - dependency-name: rabbitmq
+        update-types: ["version-update:semver-major"]
+      # Odd Nginx minors are mainline releases; a new stable branch is taken by hand.
+      - dependency-name: nginx
+        update-types: ["version-update:semver-minor", "version-update:semver-major"]
+      # WireMock 4 is still in beta.
+      - dependency-name: wiremock/wiremock
+        update-types: ["version-update:semver-major"]

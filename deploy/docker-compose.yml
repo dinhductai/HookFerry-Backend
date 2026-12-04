@@ -99,7 +99,7 @@ services:
       start_period: 30s
 
   rabbitmq:
-    image: rabbitmq:4.4.1-management-alpine@sha256:ad4bab5e9f3a2651ef2e0533721e5a52864e884e27986c4e02967ebd7e96f387
+    image: rabbitmq:4.4.1-management-alpine@sha256:e5912b7339fb6562df504f7c3f82da41848890eb587f349980a3576a57c79f44
     restart: unless-stopped
     # The image's rabbitmq user. The broker and the healthcheck's docker exec then run as the same user, so whichever
     # creates /var/lib/rabbitmq/.erlang.cookie on a new volume, the other can read it (TD-41). A new named volume gets

@@ -47,7 +47,7 @@ http.authorizeHttpRequests(auth -> auth
 ## Logging and errors
 
 - Never log bodies, secrets, tokens, cookies, `Authorization` values, webhook ingest tokens or destination credentials. Mask sensitive headers and query strings.
-- Nginx access logs write `/hooks/***` instead of the token and never record query strings, `Authorization` or `Cookie` values.
+- The Nginx edge writes one JSON access-log line per request with a fixed route label (`webhook`, `delivery-api`, `operations`, `shell` or `refused`), never the path, query string, request line, `Referer`, `User-Agent`, `Authorization` or `Cookie` values. Its error log stays at `crit`, because at `error` Nginx quotes the request line, webhook token included (TD-51). The Shell and Operations images log no requests.
 - Problem Details carry a correlation ID, never stack traces, SQL or internal hostnames.
 
 ## Least privilege and containers

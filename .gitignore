@@ -1,6 +1,7 @@
 # Build output
 target/
 *.class
+__pycache__/
 *.log
 HELP.md
 

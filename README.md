@@ -455,7 +455,7 @@ In PowerShell, run the same `docker compose` commands and use `curl.exe`. The `.
 The `app` profile runs the three services, the Shell, Operations and an Nginx edge in front of them (S13). The decision, its trade-offs and the evidence are in [ADR 0005](docs/adr/0005-containers-and-the-nginx-edge.md).
 
 **Requirements:**
-- Docker Engine 25 or later (health checks use `start_interval`) with Docker Compose v2. On Linux, use Engine 28 or later: Docker's 28.0 release notes say earlier versions let other hosts on the local network reach ports published on `127.0.0.1`. Checked here with Docker Desktop (Engine 28.3.0, Compose 2.38.1) only; Linux is checked in S14.
+- Docker Engine 25 or later with Docker Compose 2.20.2 or later: the health checks use `start_interval`, which Compose reads from 2.20.2 on. On Linux, use Engine 28 or later: Docker's 28.0 release notes say earlier versions let other hosts on the local network reach ports published on `127.0.0.1`. Checked with Docker Desktop on Windows (Engine 28.3.0, Compose 2.38.1), and on Linux by CI's `stack` job (S14).
 - The Shell and Operations images, built in [HookFerry-Frontend](https://github.com/dinhductai/HookFerry-Frontend) (its README) from its S13 revision or later: `hookferry-shell:local` and `hookferry-operations:local`. Compose never pulls or builds them (`pull_policy: never`), and a missing image stops it with an error. Images built before S13 (S11, S12) also run, but they write every request line, query string included, to Nginx's default access log; what this section says about logs holds only for S13 images. Compose cannot tell which revision an image was built from.
 - Port 8080 free. The S11 spike stack uses it: stop it with `docker compose -p hookferry-spike down`, which needs no Compose file (HookFerry-Frontend removed `spike/` in S13).
 
@@ -507,7 +507,7 @@ sed -n 's#^HOOKFERRY_DEV_SEED_TOKEN=\(.*\)#url = "http://127.0.0.1:8081/hooks/\1
 
 **Logs.** One JSON line per request: listener, method, a fixed route label (`webhook`, `delivery-api`, `operations`, `shell` or `refused`), status, sizes, durations, the client address and the correlation ID a service answered with. Never a path, query string, header or credential. Nginx's own messages are kept at `crit` only, because at `error` it quotes the request line, token and query string included; that reduces what is written, it does not redact it. The Shell and Operations log no requests, in images built from HookFerry-Frontend's S13 revision or later.
 
-**Networks.** PostgreSQL, RabbitMQ and Management are on Compose's `default` network only; the Shell and Operations on the `edge` network only; Ingestion and Delivery on both. This separates by membership only, not by authorization: every container on a network can reach the others on it directly, whatever the edge routes, so the Shell can reach Ingestion's and Delivery's Actuator endpoints. `HOOKFERRY_EDGE_SUBNET`, `HOOKFERRY_EDGE_IP_RANGE` and `HOOKFERRY_EDGE_ADDRESS` move the edge network if its subnet collides with one on this machine; the address must stay outside the range.
+**Networks.** PostgreSQL, RabbitMQ and Management are on Compose's `default` network only; the Shell and Operations on the `edge` network only; Ingestion and Delivery on both. This separates by membership only, not by authorization: every container on a network can reach the others on it directly, whatever the edge routes, so the Shell can reach Ingestion's and Delivery's Actuator endpoints. `HOOKFERRY_EDGE_SUBNET`, `HOOKFERRY_EDGE_IP_RANGE` and `HOOKFERRY_EDGE_ADDRESS` move the edge network if its subnet collides with one on this machine; the address must stay outside the range. `python deploy/verify/verify_stack.py preflight --edge-subnet <a /28>` checks a subnet first, creating nothing: it exits 2 if the subnet overlaps a Docker network or, on Linux, a host route (TD-49).
 
 ### Stop, and replace one container
 
@@ -515,6 +515,16 @@ sed -n 's#^HOOKFERRY_DEV_SEED_TOKEN=\(.*\)#url = "http://127.0.0.1:8081/hooks/\1
 - `docker compose … stop delivery-service` stops Delivery alone: the edge keeps running and answers 502 for its routes until it is back.
 - The edge gets 15 s. That does not cover a request waiting on a slow service (up to 60 s): it is cut when the edge is killed, and Ingestion may still store it.
 - **One app alone,** for example a new Operations build: `HOOKFERRY_OPERATIONS_IMAGE=hookferry-operations:<tag> docker compose … --profile app up -d --no-deps --wait operations`. The Shell and the edge keep running; the edge finds the new container within 5 s, and the next page load uses the new remote. A tab opened before may fail to load a chunk the new build no longer has; reloading it fixes that. A service is replaced the same way (`up -d --no-deps --wait delivery-service`).
+
+### Verify the whole stack
+
+[`docs/walking-skeleton.md`](docs/walking-skeleton.md) is the runbook for the 15 demonstration steps, by hand and automated, with recorded results. One command builds every image, starts a disposable copy of the stack beside any other, checks it, and removes only what it created (Python 3.10 or later, standard library only):
+
+```bash
+python deploy/verify/verify_stack.py run --frontend ../HookFerry-Frontend
+```
+
+The frontend checkout must be at the revision in `deploy/verify/frontend-revision`.
 
 ### Memory
 
@@ -529,7 +539,12 @@ Measured on Docker Desktop on 3 Dec 2026, idle: each service 180 to 240 MiB, the
 
 ## Continuous integration
 
-GitHub Actions runs `./mvnw verify` on every pull request and every push to `main` (`.github/workflows/ci.yml`). It builds no container image yet; S14 adds that.
+GitHub Actions runs three jobs on every pull request and every push to `main` (`.github/workflows/ci.yml`):
+- `build` runs `./mvnw verify`;
+- `stack` builds every image, the Shell and Operations from the pinned HookFerry-Frontend revision, and runs `deploy/verify/verify_stack.py` on Linux ([ADR 0006](docs/adr/0006-verify-the-container-stack-in-ci-with-a-committed-script.md)). It checks the files and API answers the dashboard is built from, not how a browser renders them;
+- `python-minimum` runs the verification script's unit tests and `pins` on its minimum, Python 3.10.
+
+Dependabot proposes updates of the pinned actions and of the Docker and Compose images, each reviewed and merged by hand ([`quality-tooling.md`](docs/engineering/quality-tooling.md)).
 
 ## Contributing
 
