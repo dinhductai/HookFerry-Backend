@@ -9,7 +9,7 @@
 
 Exit codes: 0 every check passed, 1 a check failed, 2 refused before changing anything (preflight, or cleanup of a
 run that is still running), 3 environment error.
-Python 3.12 or later, standard library only. docs/walking-skeleton.md describes what each check proves.
+Python 3.10 or later, standard library only. docs/walking-skeleton.md describes what each check proves.
 """
 
 import argparse
@@ -20,7 +20,7 @@ import subprocess
 import sys
 from pathlib import Path
 
-MINIMUM_PYTHON = (3, 12)
+MINIMUM_PYTHON = (3, 10)
 EXIT_PASSED, EXIT_FAILED, EXIT_REFUSED, EXIT_ENVIRONMENT = 0, 1, 2, 3
 PHASES = ("infra", "flow", "edge", "outages", "persistence")
 REPO_ROOT = Path(__file__).resolve().parents[2]

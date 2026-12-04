@@ -34,6 +34,28 @@ jobs:
       - name: Build, test and check formatting
         run: ./mvnw --batch-mode --no-transfer-progress verify
 
+  # The verification script on its minimum Python, 3.10: the system python3 of ubuntu-22.04, so nothing is installed.
+  # GitHub deprecated that image on 17 Sep 2026 and stops supporting it on 17 Apr 2027 (TD-56).
+  python-minimum:
+    name: Verification script on Python 3.10
+    runs-on: ubuntu-22.04
+    timeout-minutes: 10
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The job fails rather than test another version.
+      - name: Check the Python version
+        run: python3 -c 'import sys; print(sys.version); sys.exit(sys.version_info[:2] != (3, 10))'
+
+      - name: Compile, unit-test the verification script and check the image pins
+        run: |
+          python3 -m compileall -q deploy/verify
+          python3 -m unittest discover -s deploy/verify/tests -t deploy/verify -v
+          python3 deploy/verify/verify_stack.py pins
+
   # The whole stack on Linux (S14; TD-6, TD-8, TD-10, TD-41, TD-49, TD-53): builds every image from this commit and
   # from the pinned HookFerry-Frontend revision, runs deploy/verify in a disposable Compose project, and removes only
   # what it created. No secret, no registry login, no push. It checks the files and API answers the dashboard is built
@@ -64,9 +86,9 @@ jobs:
           path: frontend-checkout
           persist-credentials: false
 
-      # The runner's own python3 is 3.12, the script's minimum: the job fails rather than test another version.
-      - name: Check the Python version
-        run: python3 -c 'import sys; print(sys.version); sys.exit(sys.version_info[:2] != (3, 12))'
+      # The runner's own python3 (3.12 on ubuntu-24.04); the job python-minimum tests the script's minimum, 3.10.
+      - name: Record the Python version
+        run: python3 --version
 
       - name: Unit-test the verification script and check the image pins
         run: |

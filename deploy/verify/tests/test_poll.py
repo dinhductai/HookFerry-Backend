@@ -6,6 +6,7 @@ from pathlib import Path
 from stackcheck.poll import ConditionBroken, WaitTimeout, holds_for, wait_until
 
 PACKAGE = Path(__file__).resolve().parents[1] / "stackcheck"
+TESTS = Path(__file__).resolve().parent
 
 
 class WaitUntilTest(unittest.TestCase):
@@ -66,15 +67,16 @@ class NoSleepOutsidePollTest(unittest.TestCase):
 
 
 class MinimumPythonTest(unittest.TestCase):
-    def test_every_module_parses_as_python_3_12(self):
-        files = sorted(PACKAGE.glob("*.py")) + sorted(PACKAGE.parent.glob("*.py"))  # the package and the CLI
+    def test_every_module_and_test_parses_as_python_3_10(self):
+        # The package, the CLI and these tests. ast checks the grammar only: CI runs the tests on Python 3.10 itself.
+        files = sorted(PACKAGE.glob("*.py")) + sorted(PACKAGE.parent.glob("*.py")) + sorted(TESTS.glob("*.py"))
 
         for path in files:
             with self.subTest(path.name):
-                ast.parse(path.read_text(encoding="utf-8"), feature_version=(3, 12))
+                ast.parse(path.read_text(encoding="utf-8"), feature_version=(3, 10))
 
     def test_runs_on_the_supported_versions_only(self):
-        self.assertGreaterEqual(sys.version_info[:2], (3, 12))
+        self.assertGreaterEqual(sys.version_info[:2], (3, 10))
 
 
 if __name__ == "__main__":
