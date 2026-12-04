@@ -1,15 +1,26 @@
 import json
+import os
+import subprocess
+import sys
 import tempfile
 import unittest
 from datetime import datetime, timezone
 from pathlib import Path
 
 from stackcheck.docker import Completed
+from stackcheck.poll import wait_until
 from stackcheck.run import (
-    LABEL, LockHeld, acquire_locks, cleanup, compare_snapshots, held_locks, image_ref, lock_paths, new_run_id,
-    override_document, project_name, release_locks, snapshot, validate_run_id,
+    LABEL, LockHeld, RunLock, RunLockNotHeld, acquire_locks, cleanup, compare_snapshots, held_locks, image_ref,
+    lock_paths, new_run_id, override_document, project_name, release_locks, remove_local_state, snapshot,
+    validate_run_id,
 )
 from stackcheck.settings import Settings
+
+VERIFY = Path(__file__).resolve().parents[1]
+HOLD_THE_RUN_LOCK = (
+    "import sys; sys.path.insert(0, sys.argv[1]); from pathlib import Path; from stackcheck.run import RunLock; "
+    "lock = RunLock(sys.argv[2], Path(sys.argv[3])); print(lock.acquire(), flush=True); sys.stdin.read()"
+)
 
 RUN = "20261205t101500-3fa9c2"
 OTHER_RUN = "20261205t101500-000000"
@@ -128,11 +139,29 @@ class LockTest(unittest.TestCase):
             self.assertEqual(held_locks(paths), [])
 
 
+class FakeStack:
+    def __init__(self):
+        self.commands = []
+
+    def compose(self, *args, **_):
+        self.commands.append(list(args))
+        return Completed(0, "", "")
+
+
 class CleanupTest(unittest.TestCase):
+    def setUp(self):
+        self.directory = tempfile.TemporaryDirectory()
+        self.lock = RunLock(RUN, Path(self.directory.name))
+        self.assertTrue(self.lock.acquire())
+
+    def tearDown(self):
+        self.lock.release()
+        self.directory.cleanup()
+
     def test_removes_only_what_carries_the_runs_label(self):
         docker = owners_stack_and_one_run()
 
-        result = cleanup(docker, RUN)
+        result = cleanup(docker, self.lock)
 
         self.assertEqual(result.failures, [])
         self.assertEqual(docker.commands, [
@@ -148,7 +177,7 @@ class CleanupTest(unittest.TestCase):
         docker = owners_stack_and_one_run()
         docker.volumes.append({"name": f"{PROJECT}_stray", "labels": {}})
 
-        result = cleanup(docker, RUN)
+        result = cleanup(docker, self.lock)
 
         self.assertNotIn(["volume", "rm", f"{PROJECT}_stray"], docker.commands)
         self.assertEqual(result.failures, [f"not removed, no run label: volume {PROJECT}_stray"])
@@ -156,10 +185,86 @@ class CleanupTest(unittest.TestCase):
     def test_never_removes_an_image_by_id_while_another_tag_keeps_it(self):
         docker = owners_stack_and_one_run()
 
-        cleanup(docker, RUN)
+        cleanup(docker, self.lock)
 
         self.assertNotIn(["image", "rm", "sha256:shared"], docker.commands)
         self.assertNotIn(["image", "rm", "hookferry-delivery:mine"], docker.commands)
+
+    def test_compose_down_runs_when_everything_in_the_project_carries_the_runs_label(self):
+        stack = FakeStack()
+
+        result = cleanup(owners_stack_and_one_run(), self.lock, stack)
+
+        self.assertEqual(result.failures, [])
+        self.assertEqual([command[:3] for command in stack.commands], [["down", "-v", "--remove-orphans"]])
+
+    def test_compose_down_is_skipped_when_the_project_holds_a_resource_without_the_runs_label(self):
+        for labels in ({"com.docker.compose.project": PROJECT}, {"com.docker.compose.project": PROJECT, LABEL: OTHER_RUN}):
+            with self.subTest(labels=labels):
+                docker, stack = owners_stack_and_one_run(), FakeStack()
+                docker.containers.append({"id": "c-intruder", "name": "intruder", "labels": labels})
+
+                result = cleanup(docker, self.lock, stack)
+
+                self.assertEqual(stack.commands, [])
+                self.assertIn(["rm", "-f", "-v", "c-run"], docker.commands)
+                self.assertNotIn(["rm", "-f", "-v", "c-intruder"], docker.commands)
+                self.assertEqual(result.failures, [
+                    "compose down skipped, the project holds resources without the run label: container intruder",
+                    "not removed, no run label: container intruder"])
+
+    def test_nothing_is_removed_without_the_runs_lock(self):
+        docker, stack = owners_stack_and_one_run(), FakeStack()
+        self.lock.release()
+
+        with self.assertRaises(RunLockNotHeld):
+            cleanup(docker, self.lock, stack)
+        with self.assertRaises(RunLockNotHeld):
+            remove_local_state(self.lock, [])
+
+        self.assertEqual((docker.commands, stack.commands), ([], []))
+
+
+class RunLockTest(unittest.TestCase):
+    """The lock that keeps 'cleanup' away from a run that is still working, held here by another process."""
+
+    def setUp(self):
+        self.directory = tempfile.TemporaryDirectory()
+        self.holder = subprocess.Popen([sys.executable, "-I", "-c", HOLD_THE_RUN_LOCK, str(VERIFY), RUN,
+                                        self.directory.name], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+        self.assertEqual(self.holder.stdout.readline().strip(), "True")
+
+    def tearDown(self):
+        if self.holder.poll() is None:
+            self.holder.kill()
+        self.holder.wait(10)
+        self.holder.stdin.close()
+        self.holder.stdout.close()
+        self.directory.cleanup()
+
+    def test_is_refused_while_another_process_holds_it_and_free_once_that_process_is_killed(self):
+        lock = RunLock(RUN, Path(self.directory.name))
+        self.assertFalse(lock.acquire())
+
+        self.holder.kill()  # SIGKILL on POSIX, TerminateProcess on Windows: no chance to release it
+        self.holder.wait(10)
+
+        self.assertTrue(wait_until("the killed process's lock to be released", lock.acquire, 10,
+                                   interval_seconds=0.1))
+        lock.release()
+
+    def test_cleanup_of_a_run_that_is_still_working_is_refused_before_docker_is_called(self):
+        temporary = {name: self.directory.name for name in ("TMPDIR", "TEMP", "TMP")}
+        # An unreachable Docker endpoint: if the refusal regressed, cleanup would fail on it, not reach a daemon.
+        environment = {**os.environ, **temporary, "DOCKER_HOST": "tcp://127.0.0.1:9"}
+
+        # Run as users run it: -I would also leave the script's own directory off sys.path.
+        result = subprocess.run([sys.executable, "-E", "-s", str(VERIFY / "verify_stack.py"), "cleanup", "--run-id", RUN],
+                                env=environment, capture_output=True, text=True, timeout=60)
+
+        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+        self.assertIn(f"no process is still working on run {RUN}", result.stdout)
+        self.assertNotIn("Docker is this machine's daemon", result.stdout)
 
 
 class SnapshotTest(unittest.TestCase):

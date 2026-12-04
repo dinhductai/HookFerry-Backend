@@ -34,7 +34,8 @@ Commit one verification script, `deploy/verify/verify_stack.py` with its package
 
 **Ownership:**
 - Every container, volume, network and built image carries the label `io.github.dinhductai.hookferry.verify=<run ID>`.
-- Cleanup removes only what carries that label, and an image only by the run's own tag.
+- Cleanup removes only what carries that label, and an image only by the run's own tag. `docker compose down` runs only when everything in the run's Compose project carries the label.
+- The process working on a run holds an operating-system lock that `cleanup` must take first, so a run that is still working is never cleaned up under it.
 - Snapshots before and after prove that everything else is unchanged.
 - Lock files, one per port and one for the subnet, make a second run on the same ones refuse before it creates anything.
 

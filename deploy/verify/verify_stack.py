@@ -7,7 +7,8 @@
                       [--evidence DIR] [--any-frontend-revision]
   verify_stack.py cleanup --run-id ID
 
-Exit codes: 0 every check passed, 1 a check failed, 2 preflight refused, 3 environment error.
+Exit codes: 0 every check passed, 1 a check failed, 2 refused before changing anything (preflight, or cleanup of a
+run that is still running), 3 environment error.
 Python 3.12 or later, standard library only. docs/walking-skeleton.md describes what each check proves.
 """
 
@@ -109,7 +110,7 @@ def command_preflight(settings) -> int:
 def command_cleanup(run_id: str) -> int:
     from stackcheck.preflight import require_local_endpoint
     from stackcheck.report import Report
-    from stackcheck.run import cleanup, list_resources, owned_resources, remove_local_state, validate_run_id
+    from stackcheck.run import RunLock, cleanup, list_resources, owned_resources, remove_local_state, validate_run_id
 
     try:
         validate_run_id(run_id)
@@ -117,17 +118,26 @@ def command_cleanup(run_id: str) -> int:
         print(error, file=sys.stderr)
         return EXIT_ENVIRONMENT
     report = Report()
-    docker = plain_docker()
-    if not require_local_endpoint(report, docker):
+    run_lock = RunLock(run_id)
+    if not run_lock.acquire():
+        report.fail("O4", f"no process is still working on run {run_id}",
+                    "it is still running, or another cleanup of it is; nothing was removed")
         report.summary()
-        return EXIT_ENVIRONMENT
-    result = cleanup(docker, run_id)
-    removed = result.removed + remove_local_state(run_id)
-    for item in removed:
-        report.info(f"removed {item}")
-    left = [r for items in owned_resources(list_resources(docker), run_id).values() for r in items]
-    report.check("O2", f"nothing of run {run_id} is left", not left and not result.failures,
-                 result.failures + [str(r.get("name") or r.get("tags")) for r in left])
+        return EXIT_REFUSED
+    try:
+        docker = plain_docker()
+        if not require_local_endpoint(report, docker):
+            report.summary()
+            return EXIT_ENVIRONMENT
+        result = cleanup(docker, run_lock)
+        removed = result.removed + remove_local_state(run_lock)
+        for item in removed:
+            report.info(f"removed {item}")
+        left = [r for items in owned_resources(list_resources(docker), run_id).values() for r in items]
+        report.check("O2", f"nothing of run {run_id} is left", not left and not result.failures,
+                     result.failures + [str(r.get("name") or r.get("tags")) for r in left])
+    finally:
+        run_lock.release()
     report.summary()
     return EXIT_FAILED if report.failed else EXIT_PASSED
 

@@ -2,7 +2,9 @@
 
 Ownership is explicit: everything a run creates carries the label io.github.dinhductai.hookferry.verify=<run ID>
 (containers, volumes, networks and images), and its names carry the run ID. Cleanup removes only what carries that
-label, so it can never remove a resource of another project or of another run, even after a crash.
+label, so it can never remove a resource of another project or of another run, even after a crash. It also needs the
+run's lock, which the process working on the run holds until it ends, so a run that is still working is never cleaned
+up under it.
 """
 
 import json
@@ -113,6 +115,58 @@ def release_locks(paths: Iterable[Path], run_id: str) -> None:
                 path.unlink()
         except FileNotFoundError:
             pass
+
+
+class RunLock:
+    """Held by the process working on a run, from its start to its end, and by 'cleanup' while it removes the run's
+    resources. The operating system releases it when that process ends, even on SIGKILL or a crash, so a run that is
+    gone never blocks its own cleanup, and a run that is still working is never cleaned up under it. After a --keep
+    run, nothing holds it: the stack is the user's to inspect until they run cleanup."""
+
+    def __init__(self, run_id: str, directory: Optional[Path] = None):
+        self.run_id = validate_run_id(run_id)
+        self.path = (directory or Path(tempfile.gettempdir())) / f"hookferry-verify-{run_id}.active"
+        self._file = None
+
+    @property
+    def held(self) -> bool:
+        return self._file is not None
+
+    def acquire(self) -> bool:
+        """False, at once, when another process holds it."""
+        file = os.fdopen(os.open(self.path, os.O_RDWR | os.O_CREAT, 0o600), "r+b")
+        try:
+            _lock_file(file, unlock=False)
+        except OSError:
+            file.close()
+            return False
+        self._file = file
+        return True
+
+    def release(self) -> None:
+        if self._file is None:
+            return
+        try:
+            _lock_file(self._file, unlock=True)
+        finally:
+            self._file.close()
+            self._file = None
+        try:
+            self.path.unlink()
+        except OSError:
+            pass  # on Windows, while another process has it open; an empty file, never read
+
+
+def _lock_file(file, unlock: bool) -> None:
+    if os.name == "nt":
+        import msvcrt
+
+        file.seek(0)
+        msvcrt.locking(file.fileno(), msvcrt.LK_UNLCK if unlock else msvcrt.LK_NBLCK, 1)
+    else:
+        import fcntl
+
+        fcntl.flock(file.fileno(), fcntl.LOCK_UN if unlock else fcntl.LOCK_EX | fcntl.LOCK_NB)
 
 
 def locks_of_run(run_id: str, directory: Optional[Path] = None) -> list[Path]:
@@ -331,7 +385,7 @@ class Stack:
 
 
 # --------------------------------------------------------------------------------------------------------------------
-# Cleanup: only resources labelled with this run.
+# Cleanup: only resources labelled with this run, and only while holding the run's lock.
 
 
 @dataclass
@@ -340,19 +394,39 @@ class CleanupResult:
     failures: list[str]
 
 
-def cleanup(docker: Docker, run_id: str, stack: Optional[Stack] = None) -> CleanupResult:
+class RunLockNotHeld(Exception):
+    pass
+
+
+def unlabelled(owned: dict[str, list[dict]], run_id: str) -> dict[str, list[dict]]:
+    """Of the resources found by the run's name or Compose project, those without the run's label."""
+    return {kind: [r for r in items if (r["labels"] or {}).get(LABEL) != run_id] for kind, items in owned.items()}
+
+
+def cleanup(docker: Docker, lock: RunLock, stack: Optional[Stack] = None) -> CleanupResult:
+    """'compose down' stops the containers gracefully, but acts on everything in the Compose project, so it runs only
+    when everything there carries the run's label. Then each labelled resource is removed by ID; anything found by the
+    run's name or project without its label is reported, never removed."""
+    if not lock.held:
+        raise RunLockNotHeld(f"cleanup of run {lock.run_id} needs its lock")
+    run_id = lock.run_id
     removed, failures = [], []
     if stack is not None:
-        result = stack.compose("down", "-v", "--remove-orphans", "--timeout", str(STOP_TIMEOUT_SECONDS), check=False,
-                               timeout_seconds=STOP_TIMEOUT_SECONDS * 4)
-        if result.returncode != 0:
-            failures.append(docker.describe_failure(["compose", "down"], result))
-    # Found by the run's name or project but without its label: reported, never removed.
+        before = unlabelled(owned_resources(list_resources(docker), run_id), run_id)
+        foreign = [describe(kind, r) for kind in ("containers", "volumes", "networks") for r in before[kind]]
+        if foreign:
+            failures.append(f"compose down skipped, the project holds resources without the run label: "
+                            f"{', '.join(foreign)}")
+        else:
+            result = stack.compose("down", "-v", "--remove-orphans", "--timeout", str(STOP_TIMEOUT_SECONDS),
+                                   check=False, timeout_seconds=STOP_TIMEOUT_SECONDS * 4)
+            if result.returncode != 0:
+                failures.append(docker.describe_failure(["compose", "down"], result))
     owned = owned_resources(list_resources(docker), run_id)
-    unlabelled = {kind: [r for r in items if (r["labels"] or {}).get(LABEL) != run_id] for kind, items in owned.items()}
-    for kind, items in unlabelled.items():
+    unlabelled_now = unlabelled(owned, run_id)
+    for kind, items in unlabelled_now.items():
         failures += [f"not removed, no run label: {describe(kind, r)}" for r in items]
-    labelled = {kind: [r for r in items if r not in unlabelled[kind]] for kind, items in owned.items()}
+    labelled = {kind: [r for r in items if r not in unlabelled_now[kind]] for kind, items in owned.items()}
     for container in labelled["containers"]:
         _remove(docker, ["rm", "-f", "-v", container["id"]], describe("containers", container), removed, failures)
     for volume in labelled["volumes"]:
@@ -370,7 +444,10 @@ def cleanup(docker: Docker, run_id: str, stack: Optional[Stack] = None) -> Clean
     return CleanupResult(removed, failures)
 
 
-def remove_local_state(run_id: str, directories: Optional[list[Path]] = None) -> list[str]:
+def remove_local_state(run_lock: RunLock, directories: Optional[list[Path]] = None) -> list[str]:
+    if not run_lock.held:
+        raise RunLockNotHeld(f"removing run {run_lock.run_id}'s files needs its lock")
+    run_id = run_lock.run_id
     removed = []
     for directory in directories if directories is not None else state_directories(run_id):
         shutil.rmtree(directory, ignore_errors=True)

@@ -19,9 +19,9 @@ from .poll import ConditionBroken, WaitTimeout
 from .preflight import run_preflight
 from .report import Report
 from .run import (
-    LABEL, LockHeld, Stack, acquire_locks, cleanup, compare_snapshots, image_ref, image_variables, list_resources,
-    lock_paths, locks_of_run, new_run_id, override_document, owned_resources, release_locks, remove_local_state,
-    snapshot,
+    LABEL, LockHeld, RunLock, Stack, acquire_locks, cleanup, compare_snapshots, image_ref, image_variables,
+    list_resources, lock_paths, locks_of_run, new_run_id, override_document, owned_resources, release_locks,
+    remove_local_state, snapshot,
 )
 from .secret_values import Redactor, generate_marker, generate_secrets, write_env_file
 from .settings import Settings
@@ -38,6 +38,7 @@ class Verification:
         self.repo_root, self.frontend, self.settings = repo_root, frontend, settings
         self.phases, self.keep, self.any_frontend_revision = phases, keep, any_frontend_revision
         self.run_id = new_run_id()
+        self.run_lock = RunLock(self.run_id)
         secrets = generate_secrets()
         markers = {"QUERY_MARKER": generate_marker("q"), "BODY_MARKER": generate_marker("b")}
         self.redactor = Redactor(secrets, markers)
@@ -70,6 +71,15 @@ class Verification:
         refused = self._check_sources()
         if refused is not None:
             return self._finish(refused)
+        if not self.run_lock.acquire():
+            self.report.fail("P5", f"no other process works on run {self.run_id}", self.run_lock.path.name)
+            return self._finish(EXIT_REFUSED)
+        try:
+            return self._run_holding_the_run_lock()
+        finally:
+            self.run_lock.release()
+
+    def _run_holding_the_run_lock(self) -> int:
         try:
             acquire_locks(self.locks, self.run_id)
         except LockHeld as held:
@@ -229,8 +239,8 @@ class Verification:
                 signal.signal(number, handler)
 
     def _remove_and_compare(self) -> None:
-        result = cleanup(self.docker, self.run_id, self.stack)
-        remove_local_state(self.run_id, [self.state_dir] if self.state_dir else [])
+        result = cleanup(self.docker, self.run_lock, self.stack)
+        remove_local_state(self.run_lock, [self.state_dir] if self.state_dir else [])
         left = [f"{kind[:-1]} {r.get('name') or r.get('tags')}"
                 for kind, items in owned_resources(list_resources(self.docker), self.run_id).items() for r in items]
         self.report.check("O2", f"nothing of the run is left ({len(result.removed)} resources removed)",

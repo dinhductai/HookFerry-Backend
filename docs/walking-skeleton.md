@@ -52,11 +52,13 @@ python deploy/verify/verify_stack.py run --frontend ../HookFerry-Frontend --evid
 
 5. Scans every container's log and its own output for the secrets, the token and two markers (X2, X3).
 6. Removes everything carrying its label, then checks that nothing of the run is left (O2), and that every container, volume, network and image it did not create is unchanged (O1).
+   - `docker compose down` acts on the whole Compose project, so it runs only when every container, volume and network in the project carries the run's label. Otherwise it is skipped and reported, and the labelled resources are removed one by one, by ID.
+   - Something found by the run's name or project without its label is reported, never removed.
 
 **Exit codes:**
 - 0: every check passed.
 - 1: a check failed.
-- 2: refused before creating anything.
+- 2: refused before creating or removing anything: by preflight, or `cleanup` of a run that is still working.
 - 3: an environment problem, such as an old Python or Docker.
 
 **Timing.** A whole run took about 6 minutes (352 s and 366 s) on the machine in section 7, with the images' build cache warm. A first build takes longer.
@@ -66,6 +68,8 @@ python deploy/verify/verify_stack.py run --frontend ../HookFerry-Frontend --evid
 - the pinned base images it pulled, reported as `OBSERVE pinned base images pulled`.
 
 **After a crash or a killed terminal:** the run prints its cleanup command first, for example `python deploy/verify/verify_stack.py cleanup --run-id 20261204t121325-267b1d`. Ctrl+C, a failure or SIGTERM clean up by themselves; `--keep` leaves the stack running for inspection.
+- The process working on a run holds an operating-system lock on `hookferry-verify-<run ID>.active` in the temporary directory, from its start to its end. `cleanup` takes the same lock first, so it refuses (exit 2, O4) a run that is still working, before it calls Docker; a second `cleanup` of the same run refuses too.
+- The operating system releases the lock when the process ends, even when it is killed, so a crashed run never blocks its own cleanup. After `--keep`, the process has ended, and `cleanup` is allowed.
 
 **`--evidence DIR`** writes `results.txt` and `results.json`, without any generated value. A file found to hold one is deleted, and the run fails (X3).
 
