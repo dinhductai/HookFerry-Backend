@@ -1,0 +1,35 @@
+spring:
+  application:
+    name: bff-service
+  mvc:
+    formcontent:
+      filter:
+        # The filter would read a PUT, PATCH or DELETE form body into memory before the 405: the BFF only reads (M1-1).
+        enabled: false
+  web:
+    resources:
+      # No static files: an unknown path is a plain 404, without the path in the error.
+      add-mappings: false
+
+server:
+  # No login until M1-3, so listen on loopback only.
+  # Containers override this with SERVER_ADDRESS=0.0.0.0.
+  address: 127.0.0.1
+  port: 8094
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health
+
+logging:
+  structured:
+    format:
+      # JSON log lines in Elastic Common Schema; MDC values such as correlationId become fields.
+      console: ecs
+  level:
+    # Both would quote the request target, where a client may have put a secret: Spring MVC logs "No mapping for GET
+    # <path>" at WARN, and Tomcat logs a request target it refuses at INFO. As in Ingestion and Delivery.
+    org.springframework.web.servlet.PageNotFound: error
+    org.apache.coyote.http11.Http11Processor: warn
