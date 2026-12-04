@@ -43,6 +43,12 @@ class Docker:
     def __init__(self, contains_secret: Callable[[str], bool], redact: Callable[[str], str]):
         self._contains_secret = contains_secret
         self._redact = redact
+        self._endpoint: dict[str, str] = {}
+
+    def pin_endpoint(self, variables: dict[str, str]) -> None:
+        """Every later command, Compose's included, uses this endpoint: DOCKER_HOST or DOCKER_CONTEXT, checked to be
+        local by preflight. A 'docker context use' elsewhere during the run cannot move it."""
+        self._endpoint = dict(variables)
 
     def run(
         self,
@@ -61,6 +67,10 @@ class Docker:
             if self._contains_secret(arg):
                 raise SecretInArgument(f"refused to run docker {args[0]}: an argument holds a generated value")
         environment = clean_environment()
+        if self._endpoint:
+            environment.pop("DOCKER_HOST", None)
+            environment.pop("DOCKER_CONTEXT", None)
+            environment.update(self._endpoint)
         environment.update(pass_values or {})
         try:
             completed = subprocess.run(

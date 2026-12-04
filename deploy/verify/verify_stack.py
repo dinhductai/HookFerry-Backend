@@ -107,6 +107,7 @@ def command_preflight(settings) -> int:
 
 
 def command_cleanup(run_id: str) -> int:
+    from stackcheck.preflight import require_local_endpoint
     from stackcheck.report import Report
     from stackcheck.run import cleanup, list_resources, owned_resources, remove_local_state, validate_run_id
 
@@ -117,6 +118,9 @@ def command_cleanup(run_id: str) -> int:
         return EXIT_ENVIRONMENT
     report = Report()
     docker = plain_docker()
+    if not require_local_endpoint(report, docker):
+        report.summary()
+        return EXIT_ENVIRONMENT
     result = cleanup(docker, run_id)
     removed = result.removed + remove_local_state(run_id)
     for item in removed:

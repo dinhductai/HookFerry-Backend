@@ -1,9 +1,11 @@
-"""Checks made before a run creates anything: Docker's version, free ports, a free subnet and an unused namespace.
+"""Checks made before a run creates anything: a local Docker endpoint, Docker's and Compose's versions, free ports, a
+free subnet and an unused namespace.
 
 Preflight reads only. A refusal names the port, network or route in the way.
 """
 
 import ipaddress
+import os
 import re
 import shutil
 import socket
@@ -17,8 +19,10 @@ from .report import Report
 from .run import describe, held_locks, list_resources, lock_paths, owned_resources
 from .settings import Settings
 
-MINIMUM_ENGINE = (25, 0)
-MINIMUM_ENGINE_LINUX = (28, 0)  # earlier engines let other hosts reach ports published on 127.0.0.1
+MINIMUM_ENGINE = (25, 0, 0)  # health checks use start_interval
+MINIMUM_ENGINE_LINUX = (28, 0, 0)  # earlier engines let other hosts reach ports published on 127.0.0.1
+MINIMUM_COMPOSE = (2, 20, 2)  # start_interval in a Compose file (Compose file reference, healthcheck)
+LOCAL_ENDPOINTS = ("unix://", "npipe://")  # this machine's daemon: a Unix socket or a Windows named pipe
 ROUTE_TYPES = {"unicast", "local", "broadcast", "multicast", "throw", "unreachable", "prohibit", "blackhole", "nat",
                "anycast"}
 
@@ -33,16 +37,77 @@ class Outcome:
         return self.environment_ok and not self.refusals
 
 
-def parse_version(text: str) -> tuple[int, ...]:
-    match = re.match(r"v?(\d+)\.(\d+)", text.strip())
-    return (int(match.group(1)), int(match.group(2))) if match else (0, 0)
+def parse_version(text: str) -> tuple[int, int, int]:
+    """(major, minor, patch) of '28.3.0', 'v2.38.1-desktop.1' or '2.20'; (0, 0, 0) when there is no version."""
+    match = re.match(r"v?(\d+)\.(\d+)(?:\.(\d+))?", text.strip())
+    if not match:
+        return (0, 0, 0)
+    return int(match.group(1)), int(match.group(2)), int(match.group(3) or 0)
+
+
+def _dotted(version: tuple[int, ...]) -> str:
+    return ".".join(str(part) for part in version)
 
 
 def version_problem(engine: str, linux_host: bool) -> Optional[str]:
     minimum = MINIMUM_ENGINE_LINUX if linux_host else MINIMUM_ENGINE
     if parse_version(engine) < minimum:
-        return f"Docker Engine {engine} is older than {minimum[0]}.{minimum[1]}" + (" (Linux)" if linux_host else "")
+        return f"Docker Engine {engine or '(unknown)'} is older than {_dotted(minimum)}" + (" (Linux)" if linux_host else "")
     return None
+
+
+def compose_problem(compose: str) -> Optional[str]:
+    if parse_version(compose) < MINIMUM_COMPOSE:
+        return f"Docker Compose {compose or '(unknown)'} is older than {_dotted(MINIMUM_COMPOSE)}"
+    return None
+
+
+def endpoint_problem(host: str) -> Optional[str]:
+    """Why a Docker endpoint is not this machine's daemon, or None. Only the scheme is named: a remote URL may hold a
+    user name."""
+    if host.startswith(LOCAL_ENDPOINTS):
+        return None
+    kind = f"a {host.split('://', 1)[0]}:// endpoint" if "://" in host else "empty or unknown"
+    return (f"the Docker endpoint ({kind}) is not this machine's socket or named pipe: the run publishes its ports on "
+            "127.0.0.1 and checks them here, and it must never remove resources on another daemon")
+
+
+@dataclass(frozen=True)
+class Endpoint:
+    source: str  # "DOCKER_HOST" or "context <name>"
+    host: str
+    variables: dict  # what pins it for every later command
+
+    @property
+    def problem(self) -> Optional[str]:
+        return endpoint_problem(self.host)
+
+
+def resolve_endpoint(docker: Docker, environment: Optional[dict] = None) -> Endpoint:
+    """The daemon the docker CLI would use, as it decides: DOCKER_HOST first, then the current context (DOCKER_CONTEXT
+    or the configured one)."""
+    environment = os.environ if environment is None else environment
+    host = environment.get("DOCKER_HOST", "")
+    if host:
+        return Endpoint("DOCKER_HOST", host, {"DOCKER_HOST": host})
+    name, _, context_host = docker.text("context", "inspect", "--format",
+                                       "{{.Name}} {{.Endpoints.docker.Host}}").partition(" ")
+    return Endpoint(f"context {name}", context_host.strip(), {"DOCKER_CONTEXT": name})
+
+
+def require_local_endpoint(report: Report, docker: Docker) -> bool:
+    """P0: checks that Docker is this machine's daemon and pins it for the rest of the run."""
+    try:
+        endpoint = resolve_endpoint(docker)
+    except (DockerError, FileNotFoundError) as error:
+        report.fail("P0", "the Docker endpoint can be read", str(error))
+        return False
+    problem = endpoint.problem
+    shown = endpoint.host if problem is None else "not shown"
+    report.check("P0", f"Docker is this machine's daemon ({endpoint.source}, {shown})", problem is None, problem)
+    if problem is None:
+        docker.pin_endpoint(endpoint.variables)
+    return problem is None
 
 
 def port_problem(port: int) -> Optional[str]:
@@ -110,6 +175,9 @@ def run_preflight(report: Report, docker: Docker, settings: Settings, run_id: st
     outcome = Outcome()
     linux_host = sys.platform.startswith("linux")
 
+    if not require_local_endpoint(report, docker):
+        outcome.environment_ok = False
+        return outcome
     try:
         versions = docker.json("version", "--format", "{{json .}}")
         compose = docker.text("compose", "version", "--short")
@@ -117,11 +185,11 @@ def run_preflight(report: Report, docker: Docker, settings: Settings, run_id: st
         report.fail("P1", "Docker and Compose answer", str(error))
         outcome.environment_ok = False
         return outcome
-    engine = versions.get("Server", {}).get("Version", "")
-    problem = version_problem(engine, linux_host)
-    report.check("P1", f"Docker Engine {engine}, client {versions.get('Client', {}).get('Version')}, Compose {compose}"
-                 + (" on Linux" if linux_host else ""), problem is None and parse_version(compose) >= (2, 0), problem)
-    if problem:
+    engine = (versions.get("Server") or {}).get("Version", "")
+    problems = [p for p in (version_problem(engine, linux_host), compose_problem(compose)) if p]
+    report.check("P1", f"Docker Engine {engine}, client {(versions.get('Client') or {}).get('Version')}, Compose "
+                 f"{compose}" + (" on Linux" if linux_host else ""), not problems, problems)
+    if problems:
         outcome.environment_ok = False
         return outcome
 
