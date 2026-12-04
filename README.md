@@ -11,6 +11,7 @@ This repository holds the Java services. The dashboard lives in [HookFerry-Front
 | `management-service` | 8091 | Owns endpoint configuration and serves it to the other services |
 | `ingestion-service` | 8092 | Accepts webhooks durably and publishes them through the outbox |
 | `delivery-service` | 8093 | Delivers accepted events to their destinations, with retries and crash recovery |
+| `bff-service` | 8094 | The dashboard's backend for frontend: relays its API calls to the services (M1-1); login arrives in M1-3 |
 | `contracts` | — | Message records and names shared by the services; no Spring, no business logic |
 
 The services are walking-skeleton applications for now: each starts, reports its health and adds a correlation ID to every request. Management also stores endpoints in its own PostgreSQL database, seeds one development endpoint and serves the internal configuration API (S3). Ingestion and Delivery keep their own copies of that configuration, reconciled from Management at startup and every 60 seconds (S4). Ingestion accepts webhooks durably at `POST /hooks/{token}` (S5) and publishes each one to RabbitMQ through its outbox (S6). Delivery stores each published event once, with its initial run (S7). The other features arrive task by task.
@@ -366,6 +367,30 @@ curl -s http://127.0.0.1:8093/v3/api-docs
 ```
 
 Tests run against PostgreSQL from the pinned image (Testcontainers). They count every SQL statement, check query plans on 20,000 events, pause the detail between two statements while another transaction records the run (and show that `READ COMMITTED` would mix the two states), validate each answer against the generated API document, and check that no secret reaches an answer, a problem or the logs.
+
+### BFF: pass-through to Delivery
+
+The BFF relays the dashboard's two Delivery routes, `GET` and `HEAD` on `/api/delivery/events` and `/api/delivery/events/{eventId}`, to Delivery's query API (M1-1). It holds no state and checks no user yet: login, sessions and token relay arrive in M1-3 and M1-4. It needs neither the local infrastructure nor `deploy/.env`, only a running Delivery, at `HOOKFERRY_DELIVERY_URL` (default `http://127.0.0.1:8093`).
+
+- **What Delivery gets:** a new request on the route's own URL, never the path the client sent. It carries the list's query string unchanged, the client's `Accept` and the correlation ID. Cookies, `Authorization`, `Forwarded`, `X-Forwarded-*` and every other header stay behind.
+- **What the client gets:** Delivery's status, `Content-Type`, `Content-Length` and body, streamed as they arrive, plus the BFF's own `X-Correlation-ID` and `Cache-Control: no-store`. Delivery's errors pass through unchanged.
+- **Refused without reaching Delivery:**
+  - any other path: `404`;
+  - an event ID that is not letters, digits and hyphens: `404`;
+  - any other method: `405`; OPTIONS gets the allowed methods instead;
+  - a query string that is not percent-encoded: `400 invalid-query-string`.
+- **Delivery failing:**
+  - `502 upstream-unavailable` when Delivery cannot be reached;
+  - `504 upstream-timeout` when it sends no status line within 30 s, a deadline that also bounds the body;
+  - a body that breaks off after its status was sent on closes the client's connection.
+- **Logs:** one line per relayed request: route name, method, status, duration, outcome and correlation ID. Never the path, query string, headers or body.
+
+```bash
+./mvnw -pl bff-service spring-boot:run           # with Delivery running on 8093
+curl -s 'http://127.0.0.1:8094/api/delivery/events?limit=5'
+```
+
+The tests stand a WireMock, or a scripted socket server, in for Delivery.
 
 ## Local infrastructure
 
