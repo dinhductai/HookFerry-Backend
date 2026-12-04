@@ -58,7 +58,7 @@ python deploy/verify/verify_stack.py run --frontend ../HookFerry-Frontend --evid
 - 2: refused before creating anything.
 - 3: an environment problem, such as an old Python or Docker.
 
-**Timing.** A whole run took about TODO-RESULT minutes on the machine in section 7.
+**Timing.** A whole run took about 6 minutes (352 s and 366 s) on the machine in section 7, with the images' build cache warm. A first build takes longer.
 
 **What stays:**
 - BuildKit's cache;
@@ -115,7 +115,75 @@ In PowerShell, the `docker build`, `python` and `docker compose` commands are th
 
 ## 4. The 15 steps by hand
 
-TODO-RESULT
+Two more functions, in the same Git Bash session:
+- `send` posts one webhook through the edge with the correlation ID it is given, and prints the answer and its status code. As in the README, the token goes from the env file to curl on standard input, in a curl config line, never into an argument or a variable.
+- `q` runs one query as the superuser inside the demo's PostgreSQL container, which needs no password.
+
+```bash
+send() {
+  sed -n 's#^HOOKFERRY_DEV_SEED_TOKEN=\(.*\)#url = "http://127.0.0.1:32301/hooks/\1"#p' deploy/.env.demo |
+    curl -s -K - -w '\n%{http_code}\n' -H 'Content-Type: application/json' -H "X-Correlation-ID: $1" \
+      --data-binary "{\"demo\":\"$1\"}"
+}
+q() { demo exec -T postgres psql -X -U postgres -d "$1" -tAc "$2"; }
+```
+
+Then the steps, each followed by its own identifiers:
+
+```bash
+# 1, 2. PostgreSQL, RabbitMQ and the three services are healthy; ports are published on 127.0.0.1 only
+demo ps --format '{{.Service}}\t{{.Status}}\t{{.Ports}}'
+
+# 3. Management seeded one ACTIVE GENERIC endpoint
+q hookferry_management "select id, status, source_type, config_version from endpoint"
+# 4. Ingestion and Delivery copied it: the same ID, ACTIVE, the same config_version
+q hookferry_ingestion "select endpoint_id, status, config_version from endpoint_replica"
+q hookferry_delivery "select endpoint_id, status, config_version from endpoint_replica"
+
+# 5, 7. One webhook through the edge: 200 and a JSON event ID
+send demo-0001
+event=<the eventId>
+
+# 6, 8. The event and its outbox record, committed before the 200; the relay published it (DISPATCHED)
+q hookferry_ingestion "select e.event_id, e.correlation_id, o.message_id, o.status from intake_event e
+  join outbox_message o using (event_id) where e.event_id = '$event'"
+message=<the message_id>
+
+# 9. Delivery stored the event and recorded its Broker Message ID once
+q hookferry_delivery "select message_id, event_id from processed_message where message_id = '$message'"
+# 10, 12. One INITIAL run, SUCCEEDED after one attempt with status 200
+q hookferry_delivery "select kind, status, attempt_count from delivery_run where event_id = '$event'"
+q hookferry_delivery "select a.attempt_number, a.outcome, a.status_code from delivery_attempt a
+  join delivery_run r using (run_id) where r.event_id = '$event'"
+# 11. The test destination received it, the event ID in a header
+curl -s http://127.0.0.1:32305/__admin/requests | grep -o '"X-HookFerry-Event-Id" *: *"[^"]*"'
+# 13. The query API, through the dashboard listener: the event, its run, its attempt and its correlation ID
+curl -s "http://127.0.0.1:32300/api/delivery/events/$event"
+```
+
+**14, 15.** Open `http://127.0.0.1:32300/operations` in a browser:
+- Operations loads inside the Shell, and the list shows the event: Succeeded, 1 attempt, last response 200.
+- Its detail shows the correlation ID `demo-0001`, the body's SHA-256 and the run: `INITIAL`, Succeeded, attempt 1, HTTP 200.
+
+**Recorded on 4 Dec 2026** (section 7), trimmed:
+
+```text
+$ q hookferry_management "…"          edc2df1c-cc35-4cef-a36d-48edc088de06|ACTIVE|GENERIC|1
+$ q hookferry_ingestion "…replica"     edc2df1c-cc35-4cef-a36d-48edc088de06|ACTIVE|1
+$ q hookferry_delivery "…replica"      edc2df1c-cc35-4cef-a36d-48edc088de06|ACTIVE|1
+$ send demo-0001                       {"eventId":"f3910122-4b76-446f-b9f4-7a71ffde1e45"}
+                                       200
+$ q hookferry_ingestion "…outbox"      f3910122-…|demo-0001|a42b885f-f22b-4122-966b-df5fa7a7e9c9|DISPATCHED
+$ q hookferry_delivery "…processed"    a42b885f-…|f3910122-…
+$ q hookferry_delivery "…run"          INITIAL|SUCCEEDED|1
+$ q hookferry_delivery "…attempt"      1|SUCCEEDED|200
+$ curl …/__admin/requests              "X-HookFerry-Event-Id" : "f3910122-4b76-446f-b9f4-7a71ffde1e45"
+$ curl …/api/delivery/events/$event    {"eventId":"f3910122-…","correlationId":"demo-0001", …,
+                                        "runs":[{"kind":"INITIAL","status":"SUCCEEDED","attemptCount":1,
+                                        "attempts":[{"outcome":"SUCCEEDED","statusCode":200, …}]}]}
+```
+
+The stored headers hold no token: it travels only in the request path.
 
 ## 5. Follow one correlation ID
 
@@ -127,7 +195,17 @@ demo logs --no-log-prefix ingestion-service delivery-service | grep '"correlatio
   grep -o '"message":"[^"]*"'
 ```
 
-TODO-RESULT
+Recorded on 4 Dec 2026:
+
+```text
+{"time":"…","listener":"8081","method":"POST","route":"webhook","status":200,…,"correlation_id":"demo-0001"}
+"message":"Webhook accepted"                ← Ingestion, the request
+"message":"Outbox record dispatched"        ← Ingestion, the relay
+"message":"Event stored"                    ← Delivery, the consumer
+"message":"Webhook delivered"               ← Delivery, the dispatcher
+```
+
+Ingestion also logs its first RabbitMQ connection under the same ID: the relay opened it to publish this event. The edge's line holds only a route label, never the path with the token. The test destination never receives the ID: Delivery does not forward `X-Correlation-ID`.
 
 ## 6. Outages by hand
 
@@ -145,7 +223,10 @@ q hookferry_ingestion "select message_id, status from outbox_message where event
 demo kill -s SIGKILL ingestion-service
 send demo-0003                                   # 502 (or 504) Problem Details from the edge; nothing stored
 q hookferry_ingestion "select message_id, status from outbox_message where event_id = '$event'"   # same row, PENDING
-demo start ingestion-service                     # the row stays PENDING while RabbitMQ is down
+# Plain docker start: 'demo start' would start RabbitMQ too, as a dependency of Ingestion
+docker start hookferry-demo-ingestion-service-1
+demo ps -a ingestion-service rabbitmq            # Ingestion healthy (about 10 s), RabbitMQ still exited
+q hookferry_ingestion "select message_id, status from outbox_message where event_id = '$event'"   # still PENDING
 demo start rabbitmq                              # within seconds: the same message_id, DISPATCHED, then delivered
 ```
 
@@ -173,7 +254,36 @@ demo start management-service
 
 ## 7. Results
 
-TODO-RESULT
+Recorded on 4 Dec 2026, on Windows 11 with Docker Desktop (Engine 28.3.0, Compose 2.38.1) and Python 3.14.0. The checkouts were fresh clones: HookFerry-Backend at `ec515b5` (S14's last code change) and HookFerry-Frontend at `7fa2b83`, the pinned revision.
+
+**Automated (section 2), two complete runs:**
+
+| Run | Checks | Passed | Failed | Skipped | Manual | Time |
+| --- | --- | --- | --- | --- | --- | --- |
+| `20261204t125917-713311` | 182 | 177 | 0 | 3 | 2 | 366 s |
+| `20261204t130532-545ab2` | 182 | 177 | 0 | 3 | 2 | 352 s |
+
+- **Skipped:** the two POSIX file-mode checks (X1, I1) and the host-route check (P3), none of which Windows can run.
+- **Manual:** the browser rendering of steps 14 and 15, checked by hand below.
+- **D1:** while Ingestion was down, the edge answered `504 upstream-timeout` in both runs (section 6 explains why). Nothing was stored.
+- **D7:** no event was received more than once.
+- **O1:** every container, volume, network and image the runs did not create was unchanged. A separate snapshot of the machine's Docker resources, taken before the first run and after the second, was identical too.
+
+**By hand (sections 3 to 6), on a third fresh project:**
+- `demo up -d --wait` returned in 50 s, with the images' build cache warm.
+- Steps 1 to 13 and the correlation trace showed what sections 4 and 5 record.
+- **Steps 14 and 15**, in the Claude desktop app's built-in browser (Chromium-based): the Operations list showed the event Succeeded with response 200, and its detail showed the run and attempt. The console had no message, so no Content Security Policy violation.
+- **Outages:**
+  - RabbitMQ down: the webhook was accepted with a `PENDING` record.
+  - Ingestion killed with SIGKILL: the edge answered 502 the first time and 504 the second, nothing was stored, and the record kept its message ID.
+  - After Ingestion restarted, the record stayed `PENDING` until RabbitMQ was back. About 5 s later the same message ID was `DISPATCHED`, then processed once and `SUCCEEDED`.
+  - Delivery down: the message waited in `delivery.events` (1 message), survived the broker's recreation, and was delivered once Delivery returned; the queue went back to 0. The dashboard API answered 502 while the Shell answered 200.
+  - Management down: the webhook was accepted and delivered.
+  - All five accepted events ended `SUCCEEDED`, and the destination received each once.
+- **A correction from this run:** `demo start ingestion-service` also started RabbitMQ, a dependency, so section 6 now uses `docker start` for that step. The automated check always used `docker start`.
+- Section 9's cleanup left nothing behind: the snapshot comparison was again identical.
+
+**Linux:** the `stack` job runs the same script on GitHub's ubuntu-24.04 runner, from the S14 pull request on. Its first result is that pull request's job log.
 
 ## 8. Limitations
 
