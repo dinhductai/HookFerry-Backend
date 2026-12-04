@@ -42,7 +42,7 @@ class ConsistencyTest(unittest.TestCase):
     def setUp(self):
         self.directory = tempfile.TemporaryDirectory()
         self.copy = Path(self.directory.name)
-        for pattern in ("deploy/docker-compose*.yml", "*-service/Dockerfile", "*-service/src/test/java/**/Test*.java",
+        for pattern in ("deploy/docker-compose*.yml", "*-service/Dockerfile", "*/src/test/java/**/Test*.java",
                         "deploy/verify/frontend-revision"):
             for source in REPO.glob(pattern):
                 target = self.copy / source.relative_to(REPO)
@@ -81,6 +81,37 @@ class ConsistencyTest(unittest.TestCase):
 
         self.assertIn("wiremock/wiremock:latest is not pinned", messages)
         self.assertIn("eclipse-temurin (jre-alpine) differs between the services", messages)
+
+    def test_a_testcontainers_image_without_a_digest_is_a_problem(self):
+        broker = "delivery-service/src/test/java/io/github/dinhductai/hookferry/delivery/TestBroker.java"
+        text = (self.copy / broker).read_text(encoding="utf-8")
+        pinned = text.split('DockerImageName.parse("', 1)[1].split('"', 1)[0]
+        self.replace(broker, pinned, "rabbitmq:4.4.1-management-alpine")
+
+        _, problems = check_pins(self.copy)
+
+        self.assertEqual([(p.file, p.message) for p in problems], [
+            (broker, 'DockerImageName.parse("rabbitmq:4.4.1-management-alpine") has no name@sha256:<digest>')])
+
+    def test_an_image_named_by_a_string_is_a_problem_in_any_test_source(self):
+        source = self.copy / "management-service/src/test/java/io/github/dinhductai/hookferry/management/HookIT.java"
+        source.write_text('class HookIT {\n  GenericContainer<?> hook = new GenericContainer<>("wiremock/wiremock:3.13.2");\n'
+                          '  PostgreSQLContainer db = new PostgreSQLContainer(\n      "postgres:18");\n}\n', encoding="utf-8")
+
+        _, problems = check_pins(self.copy)
+
+        self.assertEqual(sorted(p.message for p in problems), [
+            'the image "postgres:18" is named by a string; use a DockerImageName.parse constant pinned by digest',
+            'the image "wiremock/wiremock:3.13.2" is named by a string; use a DockerImageName.parse constant pinned '
+            "by digest"])
+
+    def test_no_testcontainers_pin_at_all_is_a_problem(self):
+        for path in self.copy.glob("*/src/test/java/**/Test*.java"):
+            path.unlink()
+
+        _, problems = check_pins(self.copy)
+
+        self.assertIn("no Testcontainers image pin found", [p.message for p in problems])
 
     def test_the_frontend_revision_must_be_a_full_sha(self):
         (self.copy / "deploy/verify/frontend-revision").write_text("main\n", encoding="utf-8")

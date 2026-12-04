@@ -12,7 +12,14 @@ from typing import Optional
 PINNED = re.compile(r"^(?P<name>[a-z0-9][a-z0-9._/-]*):(?P<tag>[A-Za-z0-9._-]+)@(?P<digest>sha256:[0-9a-f]{64})$")
 COMPOSE_IMAGE = re.compile(r"^\s*image:\s*(?P<ref>[^\s#]+)", re.MULTILINE)  # a trailing comment is allowed
 DOCKERFILE_FROM = re.compile(r"^FROM\s+(?:--platform=\S+\s+)?(?P<ref>\S+)", re.MULTILINE | re.IGNORECASE)
-TESTCONTAINERS_IMAGE = re.compile(r'DockerImageName\.parse\("(?P<name>[a-z0-9._/-]+)@(?P<digest>sha256:[0-9a-f]{64})"\)')
+TESTCONTAINERS_PARSE = re.compile(r'DockerImageName\.parse\(\s*"(?P<ref>[^"]*)"\s*\)')
+TESTCONTAINERS_PINNED = re.compile(r"^(?P<name>[a-z0-9][a-z0-9._/-]*)@(?P<digest>sha256:[0-9a-f]{64})$")
+# An image named by a string where a container is created: new GenericContainer<>("…"), new RabbitMQContainer("…"),
+# .withImage("…") or DockerImageName.of("…"). Such a name escapes the digest rule, so it is refused.
+TESTCONTAINERS_STRING = re.compile(
+    r'(?:new\s+\w*Container\s*(?:<[^>]*>)?\s*\(\s*"|\.withImage(?:Name)?\(\s*"|DockerImageName\.of\(\s*")'
+    r'(?P<ref>[^"]*)"')
+TEST_SOURCES = "*/src/test/java/**/*.java"
 FULL_SHA = re.compile(r"^[0-9a-f]{40}$")
 
 COMPOSE_FILES = ("deploy/docker-compose.yml", "deploy/docker-compose.dev.yml")
@@ -55,11 +62,23 @@ def parse_pins(file: str, references: list[str], problems: list[Problem]) -> lis
     return pins
 
 
-def testcontainers_pins(root: Path) -> list[Pin]:
+def testcontainers_pins(root: Path, problems: list[Problem]) -> list[Pin]:
+    """Every image the Java tests name, in any test source of any module. Each must be name@sha256:<digest>, given
+    to DockerImageName.parse; an image without a digest, or named by a plain string, is a problem."""
     pins = []
-    for path in sorted(root.glob("*-service/src/test/java/**/Test*.java")):
-        for match in TESTCONTAINERS_IMAGE.finditer(path.read_text(encoding="utf-8")):
-            pins.append(Pin(path.relative_to(root).as_posix(), match.group("name"), "", match.group("digest")))
+    for path in sorted(root.glob(TEST_SOURCES)):
+        file = path.relative_to(root).as_posix()
+        text = path.read_text(encoding="utf-8")
+        for match in TESTCONTAINERS_PARSE.finditer(text):
+            pinned = TESTCONTAINERS_PINNED.match(match.group("ref"))
+            if pinned:
+                pins.append(Pin(file, pinned.group("name"), "", pinned.group("digest")))
+            else:
+                problems.append(Problem(file, f'DockerImageName.parse("{match.group("ref")}") has no '
+                                              "name@sha256:<digest>"))
+        for match in TESTCONTAINERS_STRING.finditer(text):
+            problems.append(Problem(file, f'the image "{match.group("ref")}" is named by a string; use a '
+                                          "DockerImageName.parse constant pinned by digest"))
     return pins
 
 
@@ -88,7 +107,7 @@ def check_pins(root: Path, frontend: Optional[Path] = None) -> tuple[list[Pin], 
 
     # Testcontainers uses the Compose images, pinned by the same digest.
     compose_digests = {pin.name: pin.digest for pin in compose}
-    test_pins = testcontainers_pins(root)
+    test_pins = testcontainers_pins(root, problems)
     if not test_pins:
         problems.append(Problem("*-service/src/test", "no Testcontainers image pin found"))
     for pin in test_pins:

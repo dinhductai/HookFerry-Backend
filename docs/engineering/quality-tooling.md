@@ -77,6 +77,7 @@ Every image is pinned as `name:tag@sha256:<digest>`, the multi-platform index di
 - an image reference is not pinned that way;
 - the three services' Dockerfiles use different JDK or JRE pins;
 - a Testcontainers digest differs from Compose's for the same image;
+- an image in any Java test source has no digest, or is named by a plain string (`new GenericContainer<>("…")`, `.withImage("…")`) instead of a `DockerImageName.parse` constant pinned by digest;
 - `deploy/verify/frontend-revision` is not a full commit SHA.
 
 `.github/dependabot.yml` adds two weekly entries, each opening one grouped pull request with `build:` commits:
