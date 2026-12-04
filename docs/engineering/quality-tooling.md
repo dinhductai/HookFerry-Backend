@@ -88,10 +88,11 @@ Every image is pinned as `name:tag@sha256:<digest>`, the multi-platform index di
 Dependabot does not read the Java tests. Its Compose pull request therefore fails `pins` until the same pull request updates `TestDatabase` or `TestBroker`, by hand. Nothing is merged automatically.
 
 **Not yet confirmed.** Each point is settled by the first pull requests, or by the Dependabot job log (**Insights → Dependency graph → Dependabot**). TD-48 stays mitigated until then.
-- **Rebuilt tags.** GitHub's documentation does not say whether a digest-only change, the same tag rebuilt, gets a pull request. Dependabot's source (`digest_requirement_up_to_date?` in `docker/lib/dependabot/docker/update_checker.rb`) compares the pinned digest with the tag's current one, so one is expected.
+- **Rebuilt tags.** GitHub's documentation does not say whether a digest-only change, the same tag rebuilt, gets a pull request. Dependabot's source (`digest_requirement_up_to_date?` in `docker/lib/dependabot/docker/update_checker.rb`) compares the pinned digest with the tag's current one, so one is expected. Yet the first run on `main` (4 Dec 2026, 17:05 UTC) opened none for RabbitMQ, whose tag had moved to `sha256:74a59d95…` (below). The job log, not yet read, says why.
 - **`docker-compose.dev.yml`.** The documentation does not list which Compose file names are read. WireMock is pinned only there.
-- **`directories` with `docker`.** The documentation describes `directories` for every ecosystem without naming Docker. If Dependabot refuses it, the entry becomes one `directory` per Dockerfile.
 - **Tag suffixes.** How `21.0.13.1_2-jdk-alpine` or `4.4.1-management-alpine` are parsed into versions is not documented. The `ignore` rules are adjusted if the first pull requests show a mis-parse.
+
+**Confirmed** by the first run on `main` (4 Dec 2026): Dependabot accepts `directories` with `docker`. The job, named `docker in /delivery-service, /ingestion-service, /management-service`, succeeded.
 
 **Reviewing an image update:**
 1. Read the upstream change: the official-images commit and the release notes.
@@ -103,7 +104,7 @@ Dependabot does not read the Java tests. Its Compose pull request therefore fail
 - Both are RabbitMQ 4.4.1 on Erlang/OTP 29.1.3 and Alpine 3.24.4, with identical Dockerfile commands and configuration.
 - The rebuild changed OpenSSL from 3.5.9 to 3.5.10, a patch release.
 - **Volume check.** In a disposable project, a broker on the old digest created a durable classic queue and a persistent message, and stopped cleanly. The new digest, started on the same volume with the same hostname, kept the user, the virtual host, the queue and the same message: same body, message ID and delivery mode 2.
-- **The tag moved again** on 4 Dec, to index `sha256:74a59d95…`. That index differs only in a rebuilt `linux/riscv64` image. Every other platform's manifest, amd64 and arm64 included, is byte-identical to `e5912b73…`. The reviewed digest is pinned, and Dependabot is expected to propose the new index.
+- **The tag moved again** on 4 Dec, to index `sha256:74a59d95…`. That index differs only in a rebuilt `linux/riscv64` image. Every other platform's manifest, amd64 and arm64 included, is byte-identical to `e5912b73…`. The reviewed digest is pinned. Dependabot was expected to propose the new index; its first run did not.
 
 The Dockerfiles' `# syntax=docker/dockerfile:1` line is not pinned: BuildKit fetches that frontend image by its moving tag (TD-55).
 
