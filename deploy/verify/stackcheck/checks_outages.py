@@ -23,12 +23,12 @@ def _wait_health(ctx: Context, service: str, timeout_seconds: float) -> str:
                       until=lambda state: state == "running healthy")
 
 
-def _wait_stopped(ctx: Context, service: str) -> str:
+def wait_stopped(ctx: Context, service: str) -> str:
     return wait_until(f"{service} to stop", lambda: ctx.stack.health(service), 90,
                       until=lambda state: state.startswith("exited"))
 
 
-def _accept(ctx: Context, check_id: str, name: str, suffix: str) -> Accepted:
+def accept(ctx: Context, check_id: str, name: str, suffix: str) -> Accepted:
     response, accepted = ctx.send_webhook(suffix)
     ctx.report.check(check_id, name, accepted is not None, response.status)
     if accepted is None:
@@ -36,7 +36,7 @@ def _accept(ctx: Context, check_id: str, name: str, suffix: str) -> Accepted:
     return accepted
 
 
-def _delivered(ctx: Context, check_id: str, name: str, accepted: Accepted, message_id: str) -> None:
+def delivered(ctx: Context, check_id: str, name: str, accepted: Accepted, message_id: str) -> None:
     """The event reached Delivery under its Broker Message ID, its run succeeded and the destination received it."""
     status = wait_until(f"event {accepted.event_id[:8]}'s run to finish", lambda: ctx.run_status(accepted.event_id), 120,
                         until=lambda value: value in ("SUCCEEDED", "FAILED"))
@@ -56,15 +56,15 @@ def _service_down(response) -> bool:
 def ingestion_crash(ctx: Context) -> None:
     """D1, D2: Ingestion is killed while an accepted event has not been published yet."""
     ctx.docker.run(["stop", ctx.stack.container("rabbitmq")])
-    _wait_stopped(ctx, "rabbitmq")
-    accepted = _accept(ctx, "D1", "RabbitMQ stopped: a webhook is still accepted (200 and an event ID)", "D1")
+    wait_stopped(ctx, "rabbitmq")
+    accepted = accept(ctx, "D1", "RabbitMQ stopped: a webhook is still accepted (200 and an event ID)", "D1")
     outbox = ctx.outbox(accepted.event_id)
     ctx.report.check("D1", "at the 200, the event and a PENDING outbox record are committed",
                      ctx.intake_rows(accepted.event_id) == 1 and [s for _, s in outbox] == ["PENDING"], outbox)
     message_id = outbox[0][0]
 
     ctx.docker.run(["kill", "--signal", "KILL", ctx.stack.container("ingestion-service")])
-    state = _wait_stopped(ctx, "ingestion-service")
+    state = wait_stopped(ctx, "ingestion-service")
     exit_code = ctx.stack.state("ingestion-service")["ExitCode"]
     ctx.report.check("D1", "Ingestion killed with SIGKILL before the event was published", exit_code == 137,
                      f"{state}, exit {exit_code}")
@@ -92,7 +92,7 @@ def ingestion_crash(ctx: Context) -> None:
                             until=lambda found: found == [(message_id, "DISPATCHED")])
     ctx.report.check("D2", "RabbitMQ back: the same record (same Broker Message ID) is DISPATCHED",
                      dispatched == [(message_id, "DISPATCHED")], dispatched)
-    _delivered(ctx, "D2", "the event is stored by Delivery under that message ID, its run SUCCEEDED, the destination "
+    delivered(ctx, "D2", "the event is stored by Delivery under that message ID, its run SUCCEEDED, the destination "
                           "received it intact", accepted, message_id)
     ctx.report.check("D2", "no service was restarted to recover: Ingestion's container and start time are unchanged",
                      _started(ctx, "ingestion-service") == restarted)
@@ -102,13 +102,13 @@ def queued_while_delivery_down(ctx: Context) -> None:
     """D3-D5: Delivery is down; the message waits in the durable queue, survives the broker's recreation, and is
     delivered once Delivery is back."""
     ctx.docker.run(["stop", ctx.stack.container("delivery-service")])
-    _wait_stopped(ctx, "delivery-service")
-    accepted = _accept(ctx, "D3", "Delivery stopped: a webhook is accepted", "D3")
+    wait_stopped(ctx, "delivery-service")
+    accepted = accept(ctx, "D3", "Delivery stopped: a webhook is accepted", "D3")
     found = wait_until("the outbox record to be dispatched", lambda: ctx.outbox(accepted.event_id), 30,
                        until=lambda rows: [s for _, s in rows] == ["DISPATCHED"])
     message_id = found[0][0]
     ctx.report.check("D3", "the outbox record is DISPATCHED", [s for _, s in found] == ["DISPATCHED"], found)
-    waiting = _waiting_message(ctx, message_id)
+    waiting = waiting_message(ctx, message_id)
     ctx.report.check("D3", "delivery.events holds the message by its Broker Message ID, persistent, with the "
                            "correlation ID", waiting is not None, f"{ctx.queue_counts()} ready/unacked")
     api = ctx.dashboard_get("/api/delivery/events")
@@ -134,11 +134,11 @@ def queued_while_delivery_down(ctx: Context) -> None:
     ctx.report.check("D4", "the broker user, virtual host and durable queue are kept (I11)",
                      ctx.values["RABBITMQ_DEFAULT_USER"] in users and queues.get("delivery.events", {}).get("durable") is True)
     ctx.report.check("D4", "the waiting message is still in delivery.events, same Broker Message ID (I11)",
-                     _waiting_message(ctx, message_id) is not None, ctx.queue_counts())
+                     waiting_message(ctx, message_id) is not None, ctx.queue_counts())
 
     ctx.docker.run(["start", ctx.stack.container("delivery-service")])
     _wait_health(ctx, "delivery-service", 240)
-    _delivered(ctx, "D5", "Delivery back: it consumed the waiting message, the run SUCCEEDED, the destination received "
+    delivered(ctx, "D5", "Delivery back: it consumed the waiting message, the run SUCCEEDED, the destination received "
                           "the event", accepted, message_id)
     counts = wait_until("delivery.events to drain", ctx.queue_counts, 120, until=lambda c: c == (0, 0))
     detail = ctx.event_detail(accepted.event_id) or {}
@@ -146,7 +146,7 @@ def queued_while_delivery_down(ctx: Context) -> None:
                      counts == (0, 0) and (detail.get("runs") or [{}])[0].get("status") == "SUCCEEDED", counts)
 
 
-def _waiting_message(ctx: Context, message_id: str):
+def waiting_message(ctx: Context, message_id: str):
     def find():
         for message in ctx.peek_messages():
             properties = message.get("properties", {})
@@ -164,11 +164,11 @@ def _waiting_message(ctx: Context, message_id: str):
 def management_down(ctx: Context) -> None:
     """D6: Management is down; Ingestion and Delivery use their copies of the configuration."""
     ctx.docker.run(["stop", ctx.stack.container("management-service")])
-    _wait_stopped(ctx, "management-service")
-    accepted = _accept(ctx, "D6", "Management stopped: a webhook is still accepted (Ingestion's copy)", "D6")
+    wait_stopped(ctx, "management-service")
+    accepted = accept(ctx, "D6", "Management stopped: a webhook is still accepted (Ingestion's copy)", "D6")
     found = wait_until("the outbox record to be dispatched", lambda: ctx.outbox(accepted.event_id), 30,
                        until=lambda rows: [s for _, s in rows] == ["DISPATCHED"])
-    _delivered(ctx, "D6", "the event is still delivered (Delivery's copy)", accepted, found[0][0])
+    delivered(ctx, "D6", "the event is still delivered (Delivery's copy)", accepted, found[0][0])
     ctx.docker.run(["start", ctx.stack.container("management-service")])
     _wait_health(ctx, "management-service", 240)
 
