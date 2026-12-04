@@ -48,7 +48,7 @@ python deploy/verify/verify_stack.py run --frontend ../HookFerry-Frontend --evid
 | `flow` | S1–S15: the 15 steps below, read from the stored data by event ID and Broker Message ID. T1: one correlation ID through the edge, Ingestion and Delivery |
 | `edge` | E1–E8: the edge's routing, limits, framing, forwarding and logs, over raw sockets |
 | `outages` | D1–D7: durable acceptance and recovery (section 6) |
-| `persistence` | I12: `down` and `up` on the same volumes keep every database, role, event, run, queue and the broker user |
+| `persistence` | I12: `down` and `up` on the same volumes keep every row, compared by identifier: databases, roles, the endpoint, events with the SHA-256 of their stored bodies, outbox records, processed messages, runs and attempts, plus the broker's vhosts, users and queues. A message accepted while Delivery was stopped waits in the queue across `down` and `up`; afterwards it is consumed under the same Broker Message ID |
 
 5. Scans every container's log and its own output for the secrets, the token and two markers (X2, X3).
    - It fails closed: a log `docker logs` cannot read, a service without any log read, or a scan that never completed before cleanup fails X2. An unread log is never counted as a clean one.

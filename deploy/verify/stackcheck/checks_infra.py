@@ -1,5 +1,5 @@
-"""Images, containers and infrastructure: S2's checks (TD-10), the init script on Linux (TD-6), RabbitMQ on new and
-existing volumes (TD-41), and the stack's persistence (TD-8)."""
+"""Images, containers and infrastructure: S2's checks (TD-10), the init script on Linux (TD-6), and RabbitMQ on new
+and existing volumes (TD-41). The stack's persistence (TD-8) is in checks_persistence."""
 
 import os
 import subprocess
@@ -303,41 +303,6 @@ def check_env_file(ctx: Context, env_file: Path) -> None:
                          f"{file_mode:o} in {directory_mode:o}")
     else:
         ctx.report.skip("X1", "the env file is 0600 in a 0700 directory", f"no POSIX modes on {sys.platform}")
-
-
-# --------------------------------------------------------------------------------------------------------------------
-# Persistence (I12): the whole stack recreated on its existing volumes
-
-
-def persistent_state(ctx: Context) -> dict:
-    return {
-        "databases": ctx.stack.psql("postgres", "select string_agg(datname || ':' || pg_get_userbyid(datdba), ',' order "
-                                                "by datname) from pg_database where datname like 'hookferry_%'"),
-        "endpoint": ctx.stack.psql(MANAGEMENT_DB, "select id || ' ' || status || ' ' || config_version from endpoint"),
-        "events": ctx.stack.psql(INGESTION_DB, "select count(*) from intake_event"),
-        "runs": ctx.stack.psql(DELIVERY_DB, "select string_agg(status || ':' || n, ',' order by status) from "
-                                            "(select status, count(*) n from delivery_run group by status) s"),
-        "queues": sorted(q["name"] for q in ctx.stack.rabbitmqctl("list_queues", "-p",
-                                                                  ctx.values["RABBITMQ_DEFAULT_VHOST"], "name")),
-        "users": sorted(u["user"] for u in ctx.stack.rabbitmqctl("list_users")),
-    }
-
-
-def check_persistence(ctx: Context) -> None:
-    before = persistent_state(ctx)
-    ctx.collect_logs()  # down removes the containers and their logs
-    ctx.stack.compose("down", "--timeout", "70", timeout_seconds=300)
-    volumes = ctx.docker.text("volume", "ls", "-q", "--filter", f"label={LABEL}={ctx.run_id}").split()
-    ctx.report.check("I12", "down without -v keeps both volumes", len(volumes) == 2, len(volumes))
-    ctx.stack.compose("up", "-d", "--no-build", "--wait", "--wait-timeout", "240", timeout_seconds=300)
-    after = persistent_state(ctx)
-    changed = sorted(key for key in before if before[key] != after[key])
-    ctx.report.check("I12", "recreated on its volumes: databases, roles, the seed endpoint, every event and run status, "
-                            "queues and the broker user are kept", not changed, changed)
-    rows = isolation_matrix(ctx)
-    own = sorted(f"{role}->{db}" for kind, role, db, result in rows
-                 if kind == "own" and OWNED_DATABASE.get(role) == db and result == "allowed")
-    ctx.report.check("I12", "each role's password still opens its own database", len(own) == 3, own)
 
 
 # --------------------------------------------------------------------------------------------------------------------
