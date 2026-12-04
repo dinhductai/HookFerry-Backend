@@ -148,8 +148,9 @@ class EndpointTest(unittest.TestCase):
         docker.pin_endpoint({"DOCKER_CONTEXT": "desktop-linux"})
         inherited = {"PATH": "/usr/bin", "DOCKER_HOST": "tcp://elsewhere:2375", "DOCKER_CONTEXT": "other"}
 
-        with mock.patch.dict("os.environ", inherited, clear=True),                 mock.patch("stackcheck.docker.subprocess.run", return_value=Completed(0, b"", b"")) as run:
-            docker.run(["ps"])
+        with mock.patch.dict("os.environ", inherited, clear=True):
+            with mock.patch("stackcheck.docker.subprocess.run", return_value=Completed(0, b"", b"")) as run:
+                docker.run(["ps"])
 
         environment = run.call_args.kwargs["env"]
         self.assertEqual(environment.get("DOCKER_CONTEXT"), "desktop-linux")
