@@ -1,5 +1,8 @@
 package io.github.dinhductai.hookferry.bff.error;
 
+import io.github.dinhductai.hookferry.bff.delivery.InvalidQueryStringException;
+import io.github.dinhductai.hookferry.bff.delivery.RelayAbortedException;
+import io.github.dinhductai.hookferry.bff.delivery.UpstreamFailedException;
 import jakarta.servlet.http.HttpServletRequest;
 import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
@@ -26,6 +29,47 @@ import org.springframework.web.servlet.mvc.method.annotation.ResponseEntityExcep
 class ProblemDetailsAdvice extends ResponseEntityExceptionHandler {
 
     private static final Logger log = LoggerFactory.getLogger(ProblemDetailsAdvice.class);
+
+    @ExceptionHandler(InvalidQueryStringException.class)
+    ResponseEntity<ProblemDetail> invalidQueryString(InvalidQueryStringException invalid, HttpServletRequest request) {
+        return Problems.response(
+                HttpStatus.BAD_REQUEST,
+                "invalid-query-string",
+                "The query string must be percent-encoded as RFC 3986 requires.",
+                request);
+    }
+
+    /**
+     * Delivery could not be reached, or sent no status line in time. The types are the edge's own for the same
+     * failures; the correlationId tells the BFF's answer from the edge's. Already logged by the relay.
+     */
+    @ExceptionHandler(UpstreamFailedException.class)
+    ResponseEntity<ProblemDetail> upstreamFailed(UpstreamFailedException failed, HttpServletRequest request) {
+        return switch (failed.failure()) {
+            case UNAVAILABLE ->
+                Problems.response(
+                        HttpStatus.BAD_GATEWAY,
+                        "upstream-unavailable",
+                        "Delivery could not be reached. Try again later.",
+                        request);
+            case TIMEOUT ->
+                Problems.response(
+                        HttpStatus.GATEWAY_TIMEOUT,
+                        "upstream-timeout",
+                        "Delivery did not answer in time. Try again later.",
+                        request);
+        };
+    }
+
+    /**
+     * Delivery's answer broke off after its status and headers were sent on, so nothing can be answered any more.
+     * Rethrown, so that Tomcat closes the connection and the client cannot take the cut-off body for a whole one.
+     * Already logged by the relay; Tomcat logs it again, with this exception's fixed message.
+     */
+    @ExceptionHandler(RelayAbortedException.class)
+    void relayAborted(RelayAbortedException aborted) {
+        throw aborted;
+    }
 
     /**
      * Anything unexpected: logged once, here, with its correlation ID, the classes and stack frames of its cause chain
