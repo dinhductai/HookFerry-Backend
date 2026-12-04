@@ -22,7 +22,7 @@ public final class TestBroker {
     public static final String VIRTUAL_HOST = "hookferry-test";
 
     private static final DockerImageName RABBITMQ_4_4_1_MANAGEMENT_ALPINE =
-            DockerImageName.parse("rabbitmq@sha256:ad4bab5e9f3a2651ef2e0533721e5a52864e884e27986c4e02967ebd7e96f387");
+            DockerImageName.parse("rabbitmq@sha256:e5912b7339fb6562df504f7c3f82da41848890eb587f349980a3576a57c79f44");
     private static final String USER = "test-only-broker-user";
     private static final String PASSWORD = "test-only-broker-password";
 
