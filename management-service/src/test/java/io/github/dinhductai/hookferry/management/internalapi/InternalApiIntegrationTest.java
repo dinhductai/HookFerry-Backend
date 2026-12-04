@@ -88,7 +88,7 @@ class InternalApiIntegrationTest {
                 SourceType.GENERIC,
                 EndpointStatus.ACTIVE,
                 INGEST_TOKEN,
-                "http://localhost:8099/hook"));
+                LeakCheck.ACTIVE_DESTINATION));
         endpoints.upsert(new EndpointSettings(
                 DELETED_ID,
                 PROJECT_ID,
@@ -96,7 +96,7 @@ class InternalApiIntegrationTest {
                 SourceType.GENERIC,
                 EndpointStatus.DELETED,
                 "test-only-other-ingest-token",
-                "http://localhost:8099/deleted"));
+                LeakCheck.DELETED_DESTINATION));
     }
 
     @Test
@@ -108,8 +108,7 @@ class InternalApiIntegrationTest {
         assertThat(JsonPath.<List<String>>read(response.body(), "$.endpoints[*].endpointId"))
                 .contains(ACTIVE_ID.toString(), DELETED_ID.toString());
         assertThat(entry(response.body(), ACTIVE_ID)).containsExactlyEntriesOf(expectedIngestionView());
-        assertThat(response.body())
-                .doesNotContain(INGEST_TOKEN, "test-only-other-ingest-token", "destinationUrl", "8099");
+        LeakCheck.assertLeaksNothing(response.body(), INGEST_TOKEN, "test-only-other-ingest-token", "destinationUrl");
     }
 
     @Test
@@ -182,7 +181,7 @@ class InternalApiIntegrationTest {
 
         assertProblem(response, 401, "urn:hookferry:problem:unauthorized");
         assertThat(response.headers().firstValue("WWW-Authenticate")).hasValue("Bearer");
-        assertThat(response.body()).doesNotContain("endpoints", "8099");
+        LeakCheck.assertLeaksNothing(response.body(), "endpoints");
     }
 
     @ParameterizedTest
@@ -281,8 +280,7 @@ class InternalApiIntegrationTest {
         get(INGESTION_LIST, bearer("test-only-wrong-token-0123456789abcdef0123456789"));
         get(DELIVERY_LIST + "/" + UUID.randomUUID(), bearer(internalToken));
 
-        assertThat(output)
-                .doesNotContain(internalToken, "test-only-wrong-token", INGEST_TOKEN, INGEST_TOKEN_SHA256, "8099");
+        LeakCheck.assertLeaksNothing(output, internalToken, "test-only-wrong-token", INGEST_TOKEN, INGEST_TOKEN_SHA256);
         assertThat(POSTGRES.getLogs()).doesNotContain(internalToken, INGEST_TOKEN);
     }
 
@@ -313,7 +311,7 @@ class InternalApiIntegrationTest {
                 "status",
                 "ACTIVE",
                 "destinationUrl",
-                "http://localhost:8099/hook");
+                LeakCheck.ACTIVE_DESTINATION);
     }
 
     private static Map<String, Object> orderedMap(Object... keysAndValues) {
