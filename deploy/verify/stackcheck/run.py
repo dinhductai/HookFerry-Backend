@@ -380,7 +380,8 @@ class Stack:
                                            "--formatter", "json"))
 
     def logs(self, service: str) -> tuple[str, str]:
-        result = self.docker.run(["logs", self.container(service)], check=False)
+        """Raises DockerError when the log cannot be read: a check never sees an unread log as an empty one."""
+        result = self.docker.run(["logs", self.container(service)])
         return result.stdout, result.stderr
 
 

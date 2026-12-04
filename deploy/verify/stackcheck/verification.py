@@ -58,6 +58,7 @@ class Verification:
         self.before: Optional[dict] = None
         self.compose_digests: dict[str, str] = {}
         self.pinned: set[str] = set()
+        self.logs_scanned = False
 
     # ----------------------------------------------------------------------------------------------------------------
 
@@ -104,6 +105,7 @@ class Verification:
             if not created:
                 release_locks(self.locks, self.run_id)
             elif self.keep:
+                self._scan_logs()
                 self.report.info(f"kept for inspection; remove it with: python deploy/verify/verify_stack.py cleanup "
                                  f"--run-id {self.run_id}")
             else:
@@ -219,10 +221,15 @@ class Verification:
                            timeout_seconds=START_TIMEOUT_SECONDS + 120)
 
     def _scan_logs(self) -> None:
+        """Once, before cleanup removes the containers and their logs. A scan that raises fails X2; one cut short by
+        Ctrl+C is run again by cleanup, and a stack whose scan never completed fails the run in _finish."""
+        if self.logs_scanned or self.ctx is None:
+            return
         try:
             checks_infra.check_logs(self.ctx)
-        except FAILURES as error:
-            self.report.fail("X2", "the containers' logs could be read", str(error))
+        except Exception as error:  # FAILURES, or a bug: either way the scan is incomplete
+            self.report.fail("X2", "every container's log was read and scanned", f"{type(error).__name__}: {error}")
+        self.logs_scanned = True
 
     def _cleanup_and_verify(self) -> None:
         self.report.section("clean up")
@@ -230,6 +237,7 @@ class Verification:
         stop_signals = [signal.SIGINT] + ([signal.SIGTERM] if os.name == "posix" else [])
         previous = {number: signal.signal(number, signal.SIG_IGN) for number in stop_signals}
         try:
+            self._scan_logs()  # when the run was interrupted before its own scan
             self._remove_and_compare()
         except FAILURES as error:
             self.report.fail("O2", "cleanup could not finish", f"{error}; retry with: python "
@@ -259,6 +267,8 @@ class Verification:
                              f"{difference.other_runs}")
 
     def _finish(self, status: int) -> int:
+        if self.ctx is not None and not self.logs_scanned:
+            self.report.fail("X2", "every container's log was read and scanned before cleanup", "the scan never completed")
         leaked = sum(1 for line in self.report.lines if self.redactor.contains_any(line))
         self.report.check("X3", "the script's own output holds no generated value", leaked == 0, f"{leaked} lines")
         self.report.summary()

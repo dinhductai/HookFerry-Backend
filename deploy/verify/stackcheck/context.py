@@ -7,7 +7,7 @@ own data and never depends on another check's.
 import hashlib
 import re
 from base64 import b64decode
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Optional
 from urllib.error import URLError
@@ -50,11 +50,13 @@ class Context:
     compose_digests: dict[str, str]  # image name -> pinned digest
     probe_count: int = 0
     collected_logs: dict = None  # container ID -> (service, log text)
+    unreadable_logs: list = field(default_factory=list)  # containers whose log 'docker logs' could not read
 
     # ---- logs
 
     def collect_logs(self) -> None:
-        """Keeps every project container's log, so a log scan still sees containers that were recreated since."""
+        """Keeps every project container's log, so a log scan still sees containers that were recreated since. A log
+        that cannot be read is recorded, and fails X2: an unread log is never counted as a clean one."""
         if self.collected_logs is None:
             self.collected_logs = {}
         rows = self.docker.text("ps", "-a", "--no-trunc", "--filter", f"label=com.docker.compose.project={self.stack.project}",
@@ -62,6 +64,10 @@ class Context:
         for row in rows.splitlines():
             container_id, _, service = row.partition(" ")
             result = self.docker.run(["logs", container_id], check=False)
+            if result.returncode != 0:
+                self.unreadable_logs.append(f"{service} {container_id[:12]}: "
+                                            f"{self.docker.describe_failure(['logs'], result)}")
+                continue
             self.collected_logs[container_id] = (service, result.stdout + result.stderr)
 
     # ---- identities

@@ -170,8 +170,10 @@ def isolation_matrix(ctx: Context) -> list[tuple[str, str, str, str]]:
     for name in names:
         args += ["-e", name]
     args += [ctx.compose_image("postgres"), "-c", _ISOLATION_SCRIPT]
-    output = ctx.docker.run(args, pass_values={name: ctx.values[name] for name in names}).stdout
-    ctx.report.check("X2", "the isolation helper's output holds no password", not ctx.redactor.find(output, SECRET_NAMES))
+    result = ctx.docker.run(args, pass_values={name: ctx.values[name] for name in names})
+    output = result.stdout
+    ctx.report.check("X2", "the isolation helper's output and error output hold no password",
+                     not ctx.redactor.find(result.stdout + result.stderr, SECRET_NAMES))
     rows = []
     for line in output.splitlines():
         kind, role, database, exit_code, *message = line.split(" ", 4)
@@ -262,7 +264,7 @@ def check_new_volume_brokers(ctx: Context, count: int = 3) -> None:
             status = wait_until(f"helper broker {name} to turn healthy",
                                 lambda: ctx.docker.text("inspect", "--format", "{{.State.Health.Status}}", name), 120,
                                 until=lambda health: health in ("healthy", "unhealthy"))
-            log = ctx.docker.run(["logs", name], check=False)
+            log = ctx.docker.run(["logs", name])  # raises when unreadable: X2 then fails with the phase
             text = log.stdout + log.stderr
             ctx.report.check("I10", f"a new-volume start ({name.rsplit('-', 1)[-1]}): healthy, no eacces, cookie 100:101",
                              status == "healthy" and "eacces" not in text and cookie_owner(ctx, name) == "100:101 400",
@@ -342,9 +344,20 @@ def check_persistence(ctx: Context) -> None:
 # Logs (X2)
 
 
+def log_coverage_problems(services: list[str], collected: dict, unreadable: list[str]) -> list[str]:
+    """Why the scan would not cover the whole stack: a log 'docker logs' could not read, or a service without any
+    container whose log was read."""
+    seen = {service for service, _ in collected.values()}
+    return unreadable + [f"no log read for {service}" for service in services if service not in seen]
+
+
 def check_logs(ctx: Context) -> None:
     """No generated secret, token or query marker in any container's log; body markers only at the test destination."""
     ctx.collect_logs()
+    services = ctx.stack.services()
+    missing = log_coverage_problems(services, ctx.collected_logs, ctx.unreadable_logs)
+    ctx.report.check("X2", f"the logs of all {len(services)} services were read ({len(ctx.collected_logs)} containers)",
+                     not missing, missing)
     problems = []
     for container_id, (service, text) in sorted(ctx.collected_logs.items(), key=lambda item: item[1][0]):
         found = ctx.redactor.find(text, SECRET_NAMES + ("QUERY_MARKER",))

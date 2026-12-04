@@ -51,6 +51,7 @@ python deploy/verify/verify_stack.py run --frontend ../HookFerry-Frontend --evid
 | `persistence` | I12: `down` and `up` on the same volumes keep every database, role, event, run, queue and the broker user |
 
 5. Scans every container's log and its own output for the secrets, the token and two markers (X2, X3).
+   - It fails closed: a log `docker logs` cannot read, a service without any log read, or a scan that never completed before cleanup fails X2. An unread log is never counted as a clean one.
 6. Removes everything carrying its label, then checks that nothing of the run is left (O2), and that every container, volume, network and image it did not create is unchanged (O1).
    - `docker compose down` acts on the whole Compose project, so it runs only when every container, volume and network in the project carries the run's label. Otherwise it is skipped and reported, and the labelled resources are removed one by one, by ID.
    - Something found by the run's name or project without its label is reported, never removed.
