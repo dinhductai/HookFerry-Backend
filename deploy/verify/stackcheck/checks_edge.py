@@ -45,6 +45,15 @@ def security_problems(response: Response, listener: str) -> list[str]:
     return problems
 
 
+def resolved_addresses(output: str) -> list[str]:
+    """The addresses BusyBox nslookup found for a name: every 'Address:' line but the server's, which follows
+    'Server:'. Its exit status cannot tell: a name the upstream DNS answers with no record prints
+    "*** Can't find <name>: No answer" and exits 0, while NXDOMAIN exits 1."""
+    lines = [line.strip() for line in output.splitlines()]
+    return [line.split(":", 1)[1].strip() for index, line in enumerate(lines)
+            if line.startswith("Address:") and not (index and lines[index - 1].startswith("Server:"))]
+
+
 def is_edge_problem(response: Response, status: int, kind: str) -> bool:
     """True for the edge's own Problem Details of this status and type."""
     return (response.status == status and response.first("content-type") == "application/problem+json"
@@ -306,8 +315,11 @@ class EdgeChecks:
         for name in ("postgres", "rabbitmq", "management-service"):
             lookup = self.ctx.docker.run(["exec", shell, "nslookup", name], check=False)
             output = lookup.stdout + lookup.stderr
+            addresses = resolved_addresses(output)
             self.report.check("E7", f"the Shell's container cannot resolve {name} (separate network)",
-                              lookup.returncode != 0 or "can't find" in output or "NXDOMAIN" in output, lookup.returncode)
+                              "Server:" in output and not addresses,
+                              f"exit {lookup.returncode}, {'addresses ' + str(addresses) if addresses else 'no address'}"
+                              + ("" if "Server:" in output else ", nslookup did not run"))
 
     def dashboard(self) -> None:
         response = request(self.dash, "GET", "/")

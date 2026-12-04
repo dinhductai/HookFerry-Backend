@@ -1,6 +1,6 @@
 import unittest
 
-from stackcheck.checks_edge import ENTRYPOINT_LINE
+from stackcheck.checks_edge import ENTRYPOINT_LINE, resolved_addresses
 from stackcheck.checks_infra import classify
 
 
@@ -22,6 +22,27 @@ class EdgeLogTest(unittest.TestCase):
 
         self.assertTrue(all(ENTRYPOINT_LINE.match(line) for line in startup))
         self.assertFalse(any(ENTRYPOINT_LINE.match(line) for line in other))
+
+
+class NameLookupTest(unittest.TestCase):
+    """BusyBox nslookup's output in the pinned Nginx image, recorded on Docker Desktop on 4 Dec 2026."""
+
+    SERVER = "Server:\t\t127.0.0.11\nAddress:\t127.0.0.11:53\n\n"
+
+    def test_no_record_and_nxdomain_both_mean_not_resolved_whatever_the_exit_status(self):
+        no_answer = self.SERVER + "Non-authoritative answer:\n\n*** Can't find postgres: No answer\n\n"  # exit 0
+        nxdomain = self.SERVER + "Non-authoritative answer:\n\n** server can't find postgres: NXDOMAIN\n\n"  # exit 1
+
+        self.assertEqual(resolved_addresses(no_answer), [])
+        self.assertEqual(resolved_addresses(nxdomain), [])
+
+    def test_a_name_that_resolves_gives_its_address_not_the_servers(self):
+        found = self.SERVER + "Non-authoritative answer:\n\nNon-authoritative answer:\nName:\tpostgres\nAddress: 172.20.0.2\n\n"
+
+        self.assertEqual(resolved_addresses(found), ["172.20.0.2"])
+
+    def test_an_output_without_an_answer_section_still_shows_the_address(self):
+        self.assertEqual(resolved_addresses(self.SERVER + "Name:\tpostgres\nAddress: fd00::53\n"), ["fd00::53"])
 
 
 class IsolationResultTest(unittest.TestCase):
