@@ -1,0 +1,198 @@
+# Walking skeleton: the end-to-end demonstration (S14)
+
+This runbook shows the walking skeleton end to end, as the S14 task card asks: one webhook goes through all 15 steps, from the edge to the destination and back into the dashboard, and durable acceptance holds across outages. It can be followed by hand, or run as one command. The last sections record what was verified, where, and what was not.
+
+**What it shows:**
+- A webhook is accepted durably: the 200 comes only after the event and its outbox record are committed.
+- It is published through the outbox, consumed once per Broker Message ID, delivered, and shown in Operations.
+- Accepted webhooks survive RabbitMQ, Delivery, Management and a killed Ingestion, and are delivered once the part is back.
+- Delivery is **at least once**, never exactly once: a provider's retry, or a redelivery after a crash, can deliver an event again.
+
+**What it does not show:** login (M1-4), retries and replay (M2), TLS or anything public (M1-8). The dashboard has no authentication: keep every port on `127.0.0.1`.
+
+## 1. Prerequisites
+
+- Docker Engine 25 or later with Compose v2; on Linux, Engine 28 or later (the README's "Run everything in containers" says why). About 4 GB of free memory for the stack.
+- Python 3.12 or later for the automated run. It uses the standard library only; nothing is installed. The script refuses an older Python (exit 3).
+- Git Bash on Windows, for the commands by hand. PowerShell differences are noted.
+- A HookFerry-Frontend checkout at the revision in `deploy/verify/frontend-revision`, beside this repository:
+
+```bash
+git clone https://github.com/dinhductai/HookFerry-Frontend.git ../HookFerry-Frontend
+git -C ../HookFerry-Frontend checkout --detach "$(cat deploy/verify/frontend-revision)"
+```
+
+## 2. The automated run
+
+From this repository's root:
+
+```bash
+python deploy/verify/verify_stack.py run --frontend ../HookFerry-Frontend --evidence ../s14-evidence
+```
+
+**What it does:**
+1. Refuses before creating anything when:
+   - an image pin is broken;
+   - the frontend checkout is at another revision or has changes;
+   - one of its six ports (32100 to 32105) or its edge subnet (`172.31.252.0/28`) is in use, or another run holds them.
+
+   `--port-base` and `--edge-subnet` choose others, so two runs can work side by side.
+2. Builds the five images: the services from this checkout, the Shell and Operations from the frontend checkout. Each is tagged `hookferry-<app>:verify-<run ID>`.
+3. Starts them in its own Compose project, `hookferry-verify-<run ID>`, with generated secrets. They reach Compose through a temporary env file (mode 0600) outside both checkouts, never through an argument, and are never printed.
+4. Runs five phases, `--phases` choosing a subset:
+
+| Phase | Checks |
+| --- | --- |
+| `infra` | B: images pinned, unprivileged, no secret inside. I: the init script, three databases and their isolation with real passwords, RabbitMQ on new volumes, its topology, loopback ports, each container's variables |
+| `flow` | S1–S15: the 15 steps below, read from the stored data by event ID and Broker Message ID. T1: one correlation ID through the edge, Ingestion and Delivery |
+| `edge` | E1–E8: the edge's routing, limits, framing, forwarding and logs, over raw sockets |
+| `outages` | D1–D7: durable acceptance and recovery (section 6) |
+| `persistence` | I12: `down` and `up` on the same volumes keep every database, role, event, run, queue and the broker user |
+
+5. Scans every container's log and its own output for the secrets, the token and two markers (X2, X3).
+6. Removes everything carrying its label, then checks that nothing of the run is left (O2), and that every container, volume, network and image it did not create is unchanged (O1).
+
+**Exit codes:**
+- 0: every check passed.
+- 1: a check failed.
+- 2: refused before creating anything.
+- 3: an environment problem, such as an old Python or Docker.
+
+**Timing.** A whole run took about TODO-RESULT minutes on the machine in section 7.
+
+**What stays:**
+- BuildKit's cache;
+- the pinned base images it pulled, reported as `OBSERVE pinned base images pulled`.
+
+**After a crash or a killed terminal:** the run prints its cleanup command first, for example `python deploy/verify/verify_stack.py cleanup --run-id 20261204t121325-267b1d`. Ctrl+C, a failure or SIGTERM clean up by themselves; `--keep` leaves the stack running for inspection.
+
+**`--evidence DIR`** writes `results.txt` and `results.json`, without any generated value. A file found to hold one is deleted, and the run fails (X3).
+
+Other commands:
+- `python deploy/verify/verify_stack.py pins` checks the image pins and needs no Docker.
+- `python deploy/verify/verify_stack.py preflight` checks the ports and subnet and creates nothing.
+
+## 3. Start a demonstration stack by hand
+
+The steps use their own Compose project, `hookferry-demo`, with its own env file, ports, subnet, volumes and image tags. That way they work next to an existing `hookferry` stack and never touch it. In Git Bash, from this repository's root:
+
+```bash
+# The Shell and Operations images, from the frontend checkout at the pinned revision
+docker build --tag hookferry-shell:demo --file ../HookFerry-Frontend/apps/shell/Dockerfile ../HookFerry-Frontend
+docker build --tag hookferry-operations:demo --file ../HookFerry-Frontend/apps/operations/Dockerfile ../HookFerry-Frontend
+
+# Check the ports and subnet first: exit 0, or 2 with the reason. Nothing is created.
+python deploy/verify/verify_stack.py preflight --port-base 32300 --edge-subnet 172.31.251.0/28
+
+# deploy/.env.demo (git-ignored): .env.example with every empty value generated, plus the demo's ports, subnet and
+# image tags. It is never overwritten and never printed.
+[ -e deploy/.env.demo ] || {
+  while IFS= read -r line; do
+    case "$line" in
+      [A-Z]*=) printf '%s%s\n' "$line" "$(openssl rand -hex 32)" ;;
+      *)       printf '%s\n' "$line" ;;
+    esac
+  done < deploy/.env.example
+  printf '%s\n' HOOKFERRY_DASHBOARD_PORT=32300 HOOKFERRY_WEBHOOK_PORT=32301 HOOKFERRY_POSTGRES_PORT=32302 \
+    HOOKFERRY_RABBITMQ_PORT=32303 HOOKFERRY_RABBITMQ_UI_PORT=32304 HOOKFERRY_TEST_DESTINATION_PORT=32305 \
+    HOOKFERRY_EDGE_SUBNET=172.31.251.0/28 HOOKFERRY_EDGE_IP_RANGE=172.31.251.8/29 HOOKFERRY_EDGE_ADDRESS=172.31.251.2 \
+    HOOKFERRY_SHELL_IMAGE=hookferry-shell:demo HOOKFERRY_OPERATIONS_IMAGE=hookferry-operations:demo \
+    HOOKFERRY_MANAGEMENT_IMAGE=hookferry-management:demo HOOKFERRY_INGESTION_IMAGE=hookferry-ingestion:demo \
+    HOOKFERRY_DELIVERY_IMAGE=hookferry-delivery:demo
+} > deploy/.env.demo
+
+# Every command below goes through this function. --env-file keeps Compose away from deploy/.env.
+demo() {
+  docker compose -p hookferry-demo --env-file deploy/.env.demo \
+    -f deploy/docker-compose.yml -f deploy/docker-compose.dev.yml --profile app "$@"
+}
+
+# Build the service images and start everything; returns when every container is healthy
+demo up -d --wait
+```
+
+In PowerShell, the `docker build`, `python` and `docker compose` commands are the same (`.\` paths work too), and `demo` becomes `function demo { docker compose -p hookferry-demo --env-file deploy/.env.demo -f deploy/docker-compose.yml -f deploy/docker-compose.dev.yml --profile app @args }`. Creating `deploy/.env.demo` and sending a webhook need Git Bash: the token goes from the file to curl on standard input, never into an argument or a variable.
+
+## 4. The 15 steps by hand
+
+TODO-RESULT
+
+## 5. Follow one correlation ID
+
+The webhook in section 4 carries `X-Correlation-ID: demo-0001`. Every part logs it in a field of its JSON lines: `correlation_id` in the edge's access log, `correlationId` in the services' logs. Ingestion stores it with the event, and Delivery's API returns it.
+
+```bash
+demo logs --no-log-prefix edge | grep '"correlation_id":"demo-0001"'
+demo logs --no-log-prefix ingestion-service delivery-service | grep '"correlationId":"demo-0001"' |
+  grep -o '"message":"[^"]*"'
+```
+
+TODO-RESULT
+
+## 6. Outages by hand
+
+Each case sends one more webhook with the `send` function from section 4 and follows it by event ID. The automated `outages` phase runs the same cases (D1 to D7) and checks every observation below.
+
+**When a service is down, the edge answers** `502 upstream-unavailable`. In the first seconds after a container stops, it can also answer `504 upstream-timeout`. The edge looks each service up again every 5 s; until then it may still try the old address and give up after its 2 s connect timeout. Either way, nothing reached the service, so nothing was stored.
+
+**RabbitMQ down, then Ingestion killed (D1, D2).** This proves durable acceptance across a crash: the event is accepted but not yet published when Ingestion dies.
+
+```bash
+demo stop rabbitmq
+send demo-0002                                   # 200 {"eventId":"…"}: Ingestion accepts without the broker
+event=<the eventId>
+q hookferry_ingestion "select message_id, status from outbox_message where event_id = '$event'"   # PENDING
+demo kill -s SIGKILL ingestion-service
+send demo-0003                                   # 502 (or 504) Problem Details from the edge; nothing stored
+q hookferry_ingestion "select message_id, status from outbox_message where event_id = '$event'"   # same row, PENDING
+demo start ingestion-service                     # the row stays PENDING while RabbitMQ is down
+demo start rabbitmq                              # within seconds: the same message_id, DISPATCHED, then delivered
+```
+
+**Delivery down (D3 to D5).** The message waits in the durable queue, even across the broker's recreation.
+
+```bash
+demo stop delivery-service
+send demo-0004                                   # 200; its outbox row becomes DISPATCHED
+demo exec rabbitmq rabbitmqctl list_queues -p hookferry name messages   # delivery.events 1
+curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:32300/api/delivery/events   # 502; the Shell still loads
+demo up -d --no-deps --force-recreate --wait rabbitmq                   # a new broker container, same volume
+demo exec rabbitmq rabbitmqctl list_queues -p hookferry name messages   # delivery.events 1: the message is kept
+demo start delivery-service                      # consumed, delivered, the queue back to 0
+```
+
+**Management down (D6).** Ingestion and Delivery work from their own copies of the configuration.
+
+```bash
+demo stop management-service
+send demo-0005                                   # 200, then delivered as usual
+demo start management-service
+```
+
+**At least once (D7).** Every accepted event reaches the destination at least once, and every run ends `SUCCEEDED`. An event received twice would be counted and reported, not refused: HookFerry never claims exactly-once delivery.
+
+## 7. Results
+
+TODO-RESULT
+
+## 8. Limitations
+
+- **Linux** evidence comes only from GitHub's ubuntu-24.04 x86_64 runner, whose Docker version the job prints. Docker Desktop refuses its CLI inside its own WSL distribution, and installing another distribution is a system-wide change, so Linux was not run locally.
+- **Windows** (Docker Desktop on WSL 2):
+  - Host and VPN routes are not checked for collisions, only Docker networks (P3).
+  - The file-mode checks are skipped: the env file's 0600 (X1) and the init script's executable bit in the checkout (I1). The Git index's `100755` is still checked.
+  - The stored source address is what the edge saw: on Docker Desktop, an address of its own network rather than the client's.
+- **Not run:** macOS and arm64 (TD-7). The base images are multi-platform; HookFerry's own images are built for the host's architecture only.
+- **Browser rendering** (steps 14 and 15) is checked by hand, on Windows only. CI checks the files and the API answers the dashboard is built from, not what a browser shows.
+- **Kept as S13 evidence, not repeated here:** load, memory under load, shutdown timing, the 60 s upstream timeout and replacing one app ([ADR 0005](adr/0005-containers-and-the-nginx-edge.md)).
+- **Cross-repository drift:** a HookFerry-Frontend change that breaks the stack is noticed only when `deploy/verify/frontend-revision` moves.
+- **Delivery is at least once.** The outage checks count events received more than once instead of failing on them; none has been seen in the recorded runs.
+
+## 9. Clean up
+
+```bash
+demo down -v                       # the demo's containers, networks and volumes, nothing else
+docker image rm hookferry-shell:demo hookferry-operations:demo \
+  hookferry-management:demo hookferry-ingestion:demo hookferry-delivery:demo
+rm deploy/.env.demo
+```
