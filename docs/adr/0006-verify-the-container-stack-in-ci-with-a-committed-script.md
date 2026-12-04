@@ -1,6 +1,6 @@
 # 0006. Verify the container stack in CI with a committed script
 
-- **Status:** Proposed
+- **Status:** Accepted on 2026-12-05, after the owner's independent review of S14 (PR #16, merged as `9dc9b74`).
 - **Date:** 2026-12-04
 - **Deciders:** project owner
 - **Related:** S14; TD-6, TD-8, TD-10, TD-41, TD-48, TD-49, TD-53, TD-55, TD-56; [ADR 0005](0005-containers-and-the-nginx-edge.md); [`docs/walking-skeleton.md`](../walking-skeleton.md)
