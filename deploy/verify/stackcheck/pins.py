@@ -23,7 +23,12 @@ TEST_SOURCES = "*/src/test/java/**/*.java"
 FULL_SHA = re.compile(r"^[0-9a-f]{40}$")
 
 COMPOSE_FILES = ("deploy/docker-compose.yml", "deploy/docker-compose.dev.yml")
-SERVICE_DOCKERFILES = ("management-service/Dockerfile", "ingestion-service/Dockerfile", "delivery-service/Dockerfile")
+SERVICE_DOCKERFILES = (
+    "management-service/Dockerfile",
+    "ingestion-service/Dockerfile",
+    "delivery-service/Dockerfile",
+    "bff-service/Dockerfile",
+)
 FRONTEND_DOCKERFILES = ("apps/shell/Dockerfile", "apps/operations/Dockerfile")
 
 
@@ -97,7 +102,7 @@ def check_pins(root: Path, frontend: Optional[Path] = None) -> tuple[list[Pin], 
             text = (frontend / file).read_text(encoding="utf-8")
             frontend_pins += parse_pins(f"frontend:{file}", dockerfile_references(text), problems)
 
-    # The three service images build from the same JDK and run on the same JRE.
+    # The service images build from the same JDK and run on the same JRE.
     by_name: dict[tuple[str, str], set[str]] = {}
     for pin in dockerfile_pins:
         by_name.setdefault((pin.name, pin.tag.split("-", 1)[-1]), set()).add(f"{pin.tag}@{pin.digest}")

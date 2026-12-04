@@ -14,10 +14,10 @@ updates:
       github-actions:
         patterns: ["*"]
 
-  # The base images of the three service Dockerfiles (TD-48). An update changes the tag and its digest together. A tag
+  # The base images of the four service Dockerfiles (TD-48). An update changes the tag and its digest together. A tag
   # rebuilt upstream is expected, not yet seen, to get a digest-only update.
   - package-ecosystem: docker
-    directories: ["/management-service", "/ingestion-service", "/delivery-service"]
+    directories: ["/management-service", "/ingestion-service", "/delivery-service", "/bff-service"]
     schedule:
       interval: weekly
     commit-message:
