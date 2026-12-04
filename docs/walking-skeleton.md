@@ -80,44 +80,105 @@ Other commands:
 
 ## 3. Start a demonstration stack by hand
 
-The steps use their own Compose project, `hookferry-demo`, with its own env file, ports, subnet, volumes and image tags. That way they work next to an existing `hookferry` stack and never touch it. In Git Bash, from this repository's root:
+The steps need Git Bash, from this repository's root: the env file, the token and the checks below use bash.
+
+**One ID per demonstration.** The project `hookferry-demo-<ID>`, the image tags `demo-<ID>` and the env file `deploy/.env.demo-<ID>` all carry it. So the demonstration creates and removes only what is named with it, next to an existing `hookferry` stack or another demonstration. Keep the ID that is printed: section 9 needs it.
 
 ```bash
-# The Shell and Operations images, from the frontend checkout at the pinned revision
-docker build --tag hookferry-shell:demo --file ../HookFerry-Frontend/apps/shell/Dockerfile ../HookFerry-Frontend
-docker build --tag hookferry-operations:demo --file ../HookFerry-Frontend/apps/operations/Dockerfile ../HookFerry-Frontend
-
-# Check the ports and subnet first: exit 0, or 2 with the reason. Nothing is created.
-python deploy/verify/verify_stack.py preflight --port-base 32300 --edge-subnet 172.31.251.0/28
-
-# deploy/.env.demo (git-ignored): .env.example with every empty value generated, plus the demo's ports, subnet and
-# image tags. It is never overwritten and never printed.
-[ -e deploy/.env.demo ] || {
-  while IFS= read -r line; do
-    case "$line" in
-      [A-Z]*=) printf '%s%s\n' "$line" "$(openssl rand -hex 32)" ;;
-      *)       printf '%s\n' "$line" ;;
-    esac
-  done < deploy/.env.example
-  printf '%s\n' HOOKFERRY_DASHBOARD_PORT=32300 HOOKFERRY_WEBHOOK_PORT=32301 HOOKFERRY_POSTGRES_PORT=32302 \
-    HOOKFERRY_RABBITMQ_PORT=32303 HOOKFERRY_RABBITMQ_UI_PORT=32304 HOOKFERRY_TEST_DESTINATION_PORT=32305 \
-    HOOKFERRY_EDGE_SUBNET=172.31.251.0/28 HOOKFERRY_EDGE_IP_RANGE=172.31.251.8/29 HOOKFERRY_EDGE_ADDRESS=172.31.251.2 \
-    HOOKFERRY_SHELL_IMAGE=hookferry-shell:demo HOOKFERRY_OPERATIONS_IMAGE=hookferry-operations:demo \
-    HOOKFERRY_MANAGEMENT_IMAGE=hookferry-management:demo HOOKFERRY_INGESTION_IMAGE=hookferry-ingestion:demo \
-    HOOKFERRY_DELIVERY_IMAGE=hookferry-delivery:demo
-} > deploy/.env.demo
-
-# Every command below goes through this function. --env-file keeps Compose away from deploy/.env.
-demo() {
-  docker compose -p hookferry-demo --env-file deploy/.env.demo \
-    -f deploy/docker-compose.yml -f deploy/docker-compose.dev.yml --profile app "$@"
-}
-
-# Build the service images and start everything; returns when every container is healthy
-demo up -d --wait
+DEMO_ID=$(date -u +%Y%m%dt%H%M%S)-$(openssl rand -hex 3); echo "demonstration $DEMO_ID"
 ```
 
-In PowerShell, the `docker build`, `python` and `docker compose` commands are the same (`.\` paths work too), and `demo` becomes `function demo { docker compose -p hookferry-demo --env-file deploy/.env.demo -f deploy/docker-compose.yml -f deploy/docker-compose.dev.yml --profile app @args }`. Creating `deploy/.env.demo` and sending a webhook need Git Bash: the token goes from the file to curl on standard input, never into an argument or a variable.
+**The names and two functions.** To clean up from a new shell, set `DEMO_ID` to the printed ID and run this block again. The ID is also in the env file's name: `ls deploy/.env.demo-*`.
+- `demo_docker` runs Docker on the context chosen here, whatever `DOCKER_HOST` or the current context becomes later.
+- It also unsets, for that one command, the shell's own values of the variables the Compose files read, and every `COMPOSE_*` variable. Compose prefers the shell's values to `--env-file`, so an exported `HOOKFERRY_WEBHOOK_PORT` or `POSTGRES_PASSWORD` would otherwise win.
+- `demo` is Compose for this demonstration's project only.
+
+```bash
+DEMO_PROJECT=hookferry-demo-$DEMO_ID DEMO_TAG=demo-$DEMO_ID DEMO_ENV=deploy/.env.demo-$DEMO_ID
+DEMO_PORT=32300 DEMO_NET=172.31.251    # ports 32300-32305, edge subnet 172.31.251.0/28: change them if refused
+DEMO_CONTEXT=$(docker context show)
+demo_docker() (
+  unset DOCKER_HOST $(compgen -e | grep '^COMPOSE_') \
+    $(grep -ohE '\$\{[A-Z0-9_]+' deploy/docker-compose.yml deploy/docker-compose.dev.yml | cut -c3- | sort -u)
+  docker --context "$DEMO_CONTEXT" "$@"
+)
+demo() {
+  demo_docker compose -p "$DEMO_PROJECT" --env-file "$DEMO_ENV" \
+    -f deploy/docker-compose.yml -f deploy/docker-compose.dev.yml --profile app "$@"
+}
+```
+
+**Refuse, then create.** `demo_refusals` creates nothing. It prints every reason to stop and fails, so `demo_create` runs only when there is none:
+- `DOCKER_HOST` is set, or the context is not this machine's daemon (a `unix://` socket or an `npipe://` pipe);
+- the frontend checkout is not at the pinned revision, or has changes;
+- the env file exists already;
+- a container, volume or network is named with the project, or carries its Compose label;
+- an image is tagged `demo-<ID>`;
+- preflight refuses the ports or the subnet (`verify_stack.py preflight`, which also checks the Docker endpoint and the Docker and Compose versions).
+
+A Docker command that fails counts as a reason to stop, never as "nothing found".
+
+`demo_create` writes the env file with the shell's `noclobber` set, so it never overwrites one. The file is `.env.example` with every empty value generated, plus the demonstration's ports, subnet and image tags. It is git-ignored, never printed, and created with mode 0600 where the file system has POSIX modes (Windows shows 644). Then it builds the Shell and Operations from the frontend checkout, and starts everything: `demo up` builds the three services' images and returns when every container is healthy.
+
+```bash
+demo_refusals() {
+  local problems
+  problems=$(
+    [ -z "${DOCKER_HOST:-}" ] || echo "DOCKER_HOST is set: unset it and use a context for this machine's daemon"
+    docker context inspect --format '{{.Endpoints.docker.Host}}' "$DEMO_CONTEXT" 2>/dev/null |
+      grep -Eq '^(unix|npipe)://' || echo "the Docker context $DEMO_CONTEXT is not this machine's daemon"
+    [ "$(git -C ../HookFerry-Frontend rev-parse HEAD 2>/dev/null)" = "$(cat deploy/verify/frontend-revision)" ] &&
+      [ -z "$(git -C ../HookFerry-Frontend status --porcelain --untracked-files=no)" ] ||
+      echo "../HookFerry-Frontend is not at the revision in deploy/verify/frontend-revision, without changes"
+    [ ! -e "$DEMO_ENV" ] || echo "$DEMO_ENV exists"
+    for filter in "name=$DEMO_PROJECT" "label=com.docker.compose.project=$DEMO_PROJECT"; do
+      for kind in container volume network; do
+        all=; [ "$kind" = container ] && all=-a
+        found=$(demo_docker "$kind" ls -q $all --filter "$filter") || echo "docker $kind ls failed"
+        [ -z "$found" ] || echo "a $kind matches $filter"
+      done
+    done
+    found=$(demo_docker image ls -q --filter "reference=hookferry-*:$DEMO_TAG") || echo "docker image ls failed"
+    [ -z "$found" ] || echo "an image is tagged $DEMO_TAG"
+    found=$(python deploy/verify/verify_stack.py preflight --port-base "$DEMO_PORT" --edge-subnet "$DEMO_NET.0/28" 2>&1) ||
+      printf 'preflight refused (exit %s):\n%s\n' "$?" "$(printf '%s\n' "$found" | grep -vE '^(PASS|SKIP|==)')"
+  )
+  [ -z "$problems" ] && return 0
+  printf 'refused, nothing was created:\n%s\n' "$problems"
+  return 1
+}
+
+demo_create() {
+  (
+    set -C; umask 077    # noclobber: refuse to overwrite; 0600
+    {
+      while IFS= read -r line; do
+        case "$line" in
+          [A-Z]*=) printf '%s%s\n' "$line" "$(openssl rand -hex 32)" ;;
+          *)       printf '%s\n' "$line" ;;
+        esac
+      done < deploy/.env.example
+      printf '%s\n' "HOOKFERRY_DASHBOARD_PORT=$DEMO_PORT" "HOOKFERRY_WEBHOOK_PORT=$((DEMO_PORT + 1))" \
+        "HOOKFERRY_POSTGRES_PORT=$((DEMO_PORT + 2))" "HOOKFERRY_RABBITMQ_PORT=$((DEMO_PORT + 3))" \
+        "HOOKFERRY_RABBITMQ_UI_PORT=$((DEMO_PORT + 4))" "HOOKFERRY_TEST_DESTINATION_PORT=$((DEMO_PORT + 5))" \
+        "HOOKFERRY_EDGE_SUBNET=$DEMO_NET.0/28" "HOOKFERRY_EDGE_IP_RANGE=$DEMO_NET.8/29" \
+        "HOOKFERRY_EDGE_ADDRESS=$DEMO_NET.2"
+      for app in shell operations management ingestion delivery; do
+        printf 'HOOKFERRY_%s_IMAGE=hookferry-%s:%s\n' "$(echo "$app" | tr a-z A-Z)" "$app" "$DEMO_TAG"
+      done
+    } > "$DEMO_ENV"
+  ) || return 1
+  for app in shell operations; do
+    demo_docker build --tag "hookferry-$app:$DEMO_TAG" --file "../HookFerry-Frontend/apps/$app/Dockerfile" \
+      ../HookFerry-Frontend || return 1
+  done
+  demo up -d --wait
+}
+
+demo_refusals && demo_create
+```
+
+Ports and the subnet are checked, not reserved: start one demonstration at a time on the same ones. A refused check leaves nothing to clean up. If `demo_create` stops after writing the env file, section 9 removes what it created.
 
 ## 4. The 15 steps by hand
 
@@ -127,7 +188,7 @@ Two more functions, in the same Git Bash session:
 
 ```bash
 send() {
-  sed -n 's#^HOOKFERRY_DEV_SEED_TOKEN=\(.*\)#url = "http://127.0.0.1:32301/hooks/\1"#p' deploy/.env.demo |
+  sed -n "s#^HOOKFERRY_DEV_SEED_TOKEN=\(.*\)#url = \"http://127.0.0.1:$((DEMO_PORT + 1))/hooks/\1\"#p" "$DEMO_ENV" |
     curl -s -K - -w '\n%{http_code}\n' -H 'Content-Type: application/json' -H "X-Correlation-ID: $1" \
       --data-binary "{\"demo\":\"$1\"}"
 }
@@ -162,12 +223,12 @@ q hookferry_delivery "select kind, status, attempt_count from delivery_run where
 q hookferry_delivery "select a.attempt_number, a.outcome, a.status_code from delivery_attempt a
   join delivery_run r using (run_id) where r.event_id = '$event'"
 # 11. The test destination received it, the event ID in a header
-curl -s http://127.0.0.1:32305/__admin/requests | grep -o '"X-HookFerry-Event-Id" *: *"[^"]*"'
+curl -s "http://127.0.0.1:$((DEMO_PORT + 5))/__admin/requests" | grep -o '"X-HookFerry-Event-Id" *: *"[^"]*"'
 # 13. The query API, through the dashboard listener: the event, its run, its attempt and its correlation ID
-curl -s "http://127.0.0.1:32300/api/delivery/events/$event"
+curl -s "http://127.0.0.1:$DEMO_PORT/api/delivery/events/$event"
 ```
 
-**14, 15.** Open `http://127.0.0.1:32300/operations` in a browser:
+**14, 15.** Open `http://127.0.0.1:32300/operations` (the port is `DEMO_PORT`) in a browser:
 - Operations loads inside the Shell, and the list shows the event: Succeeded, 1 attempt, last response 200.
 - Its detail shows the correlation ID `demo-0001`, the body's SHA-256 and the run: `INITIAL`, Succeeded, attempt 1, HTTP 200.
 
@@ -230,7 +291,7 @@ demo kill -s SIGKILL ingestion-service
 send demo-0003                                   # 502 (or 504) Problem Details from the edge; nothing stored
 q hookferry_ingestion "select message_id, status from outbox_message where event_id = '$event'"   # same row, PENDING
 # Plain docker start: 'demo start' would start RabbitMQ too, as a dependency of Ingestion
-docker start hookferry-demo-ingestion-service-1
+demo_docker start "$DEMO_PROJECT-ingestion-service-1"
 demo ps -a ingestion-service rabbitmq            # Ingestion healthy (about 10 s), RabbitMQ still exited
 q hookferry_ingestion "select message_id, status from outbox_message where event_id = '$event'"   # still PENDING
 demo start rabbitmq                              # within seconds: the same message_id, DISPATCHED, then delivered
@@ -242,7 +303,7 @@ demo start rabbitmq                              # within seconds: the same mess
 demo stop delivery-service
 send demo-0004                                   # 200; its outbox row becomes DISPATCHED
 demo exec rabbitmq rabbitmqctl list_queues -p hookferry name messages   # delivery.events 1
-curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:32300/api/delivery/events   # 502; the Shell still loads
+curl -s -o /dev/null -w '%{http_code}\n' "http://127.0.0.1:$DEMO_PORT/api/delivery/events"   # 502; the Shell loads
 demo up -d --no-deps --force-recreate --wait rabbitmq                   # a new broker container, same volume
 demo exec rabbitmq rabbitmqctl list_queues -p hookferry name messages   # delivery.events 1: the message is kept
 demo start delivery-service                      # consumed, delivered, the queue back to 0
@@ -288,6 +349,23 @@ Recorded on 4 Dec 2026, on Windows 11 with Docker Desktop (Engine 28.3.0, Compos
   - All five accepted events ended `SUCCEEDED`, and the destination received each once.
 - **A correction from this run:** `demo start ingestion-service` also started RabbitMQ, a dependency, so section 6 now uses `docker start` for that step. The automated check always used `docker start`.
 - Section 9's cleanup left nothing behind: the snapshot comparison was again identical.
+- This run used an earlier section 3, with the fixed project name `hookferry-demo`, fixed image tags and env file, and no checks before creating. Sections 3, 4, 6 and 9 now use one name per demonstration, and were run again as below.
+
+**The runbook's names and refusals, run again on 4 Dec 2026** in a fresh clone of this branch, from the document's own bash blocks:
+- **Refusals:** `demo_refusals` passed with nothing in the way, and refused each of these, with `demo_create` never reached:
+  - an existing env file;
+  - a volume named with the project;
+  - a network carrying the project's Compose label;
+  - an image tagged `demo-<ID>`;
+  - `DOCKER_HOST` set;
+  - a context that does not exist;
+  - a port of the range in use;
+  - a Docker network on the subnet;
+  - a changed frontend checkout.
+- **Inherited variables:** the shell exported `HOOKFERRY_WEBHOOK_PORT`, `HOOKFERRY_EDGE_SUBNET`, `HOOKFERRY_SHELL_IMAGE`, `POSTGRES_PASSWORD`, `COMPOSE_PROJECT_NAME=hookferry`, `COMPOSE_PROFILES` and `COMPOSE_FILE`. None reached Compose. The edge published the env file's ports 32300 and 32301, its network had the env file's subnet, the Shell ran its `demo-<ID>` image, and every container was healthy in project `hookferry-demo-<ID>`.
+- Section 4's webhook was `DISPATCHED`, then `SUCCEEDED` after one attempt.
+- Section 6's first case: with RabbitMQ stopped and Ingestion killed, `demo_docker start` brought Ingestion back alone, and RabbitMQ stayed exited. The record stayed `PENDING` until RabbitMQ started, then became `DISPATCHED` and `SUCCEEDED`.
+- Section 9 left no container, volume, network, image tag or env file of the demonstration. A snapshot of every container, volume, network and image on the machine (6, 81, 5 and 34) was identical before and after.
 
 **Linux:** the `stack` job runs the same script on GitHub's ubuntu-24.04 runner, from the S14 pull request on. Its first result is that pull request's job log.
 
@@ -306,9 +384,15 @@ Recorded on 4 Dec 2026, on Windows 11 with Docker Desktop (Engine 28.3.0, Compos
 
 ## 9. Clean up
 
+Everything here is named with the demonstration's ID; nothing else is touched. From a new shell, set `DEMO_ID` and run section 3's second block first.
+
 ```bash
-demo down -v                       # the demo's containers, networks and volumes, nothing else
-docker image rm hookferry-shell:demo hookferry-operations:demo \
-  hookferry-management:demo hookferry-ingestion:demo hookferry-delivery:demo
-rm deploy/.env.demo
+demo down -v --remove-orphans      # project hookferry-demo-<ID> only: its containers, networks and volumes
+for app in shell operations management ingestion delivery; do
+  demo_docker image rm "hookferry-$app:$DEMO_TAG"    # only this tag; an image another tag still names stays
+done
+rm -f "$DEMO_ENV"
+for kind in "container ls -a" "volume ls" "network ls"; do
+  demo_docker $kind -q --filter "name=$DEMO_PROJECT"    # prints nothing: nothing of the demonstration is left
+done
 ```
