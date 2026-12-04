@@ -1,0 +1,6 @@
+# Tests only.
+hookferry:
+  delivery:
+    # Nothing listens on the discard port, so no test reaches a Delivery running on this machine. Tests that relay
+    # point this at their own stand-in for Delivery.
+    url: http://127.0.0.1:9
