@@ -33,3 +33,87 @@ jobs:
 
       - name: Build, test and check formatting
         run: ./mvnw --batch-mode --no-transfer-progress verify
+
+  # The whole stack on Linux (S14; TD-6, TD-8, TD-10, TD-41, TD-49, TD-53): builds every image from this commit and
+  # from the pinned HookFerry-Frontend revision, runs deploy/verify in a disposable Compose project, and removes only
+  # what it created. No secret, no registry login, no push. It checks the files and API answers the dashboard is built
+  # from, not how a browser renders them: that is checked by hand (docs/walking-skeleton.md).
+  stack:
+    name: Verify the container stack
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - name: Check out
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The frontend is checked out by the full SHA in a committed file, never by a moving branch.
+      - name: Read the pinned HookFerry-Frontend revision
+        id: frontend
+        run: |
+          sha=$(cat deploy/verify/frontend-revision)
+          printf '%s' "$sha" | grep -Eq '^[0-9a-f]{40}$' || { echo "frontend-revision is not a full SHA" >&2; exit 1; }
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+
+      - name: Check out HookFerry-Frontend at that revision
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: dinhductai/HookFerry-Frontend
+          ref: ${{ steps.frontend.outputs.sha }}
+          path: frontend-checkout
+          persist-credentials: false
+
+      # The runner's own python3 is 3.12, the script's minimum: the job fails rather than test another version.
+      - name: Check the Python version
+        run: python3 -c 'import sys; print(sys.version); sys.exit(sys.version_info[:2] != (3, 12))'
+
+      - name: Unit-test the verification script and check the image pins
+        run: |
+          python3 -m unittest discover -s deploy/verify/tests -t deploy/verify -v
+          python3 deploy/verify/verify_stack.py pins --frontend frontend-checkout
+
+      - name: Record the Docker versions
+        run: docker version && docker compose version
+
+      # Resources the run must leave alone: a volume and a stopped container named as the default project names them,
+      # and a network on the subnet the next step tries.
+      - name: Create resources the run must not touch
+        run: |
+          image=$(grep -m1 -Eo 'postgres:[^[:space:]]+@sha256:[0-9a-f]{64}' deploy/docker-compose.yml)
+          docker volume create hookferry_postgres-data >/dev/null
+          docker create --name hookferry-postgres-1 "$image" >/dev/null
+          docker network create --subnet 172.31.253.0/28 hookferry-ci-sentinel >/dev/null
+          { docker volume inspect --format '{{.Name}} {{.CreatedAt}}' hookferry_postgres-data
+            docker inspect --format '{{.Id}} {{.State.Status}}' hookferry-postgres-1
+            docker network inspect --format '{{.Id}}' hookferry-ci-sentinel; } > "$RUNNER_TEMP/sentinels.txt"
+
+      - name: Preflight must refuse a subnet that collides
+        run: |
+          status=0
+          python3 deploy/verify/verify_stack.py preflight --edge-subnet 172.31.253.0/28 || status=$?
+          [ "$status" -eq 2 ] || { echo "FAIL: preflight exited $status, expected 2" >&2; exit 1; }
+
+      # The run cleans up after itself, also on SIGINT and SIGTERM. The step's own timeout leaves the next step time to
+      # report anything left; a step killed before its cleanup ends is reported there, and the hosted runner is
+      # discarded after the job either way.
+      - name: Verify the stack
+        timeout-minutes: 35
+        run: python3 deploy/verify/verify_stack.py run --frontend frontend-checkout
+
+      - name: Check that the run touched only what it created
+        if: always()
+        run: |
+          { docker volume inspect --format '{{.Name}} {{.CreatedAt}}' hookferry_postgres-data
+            docker inspect --format '{{.Id}} {{.State.Status}}' hookferry-postgres-1
+            docker network inspect --format '{{.Id}}' hookferry-ci-sentinel; } | cmp -s - "$RUNNER_TEMP/sentinels.txt" \
+            || { echo "FAIL: a resource the run did not create changed" >&2; exit 1; }
+          left=$(docker ps -aq --filter label=io.github.dinhductai.hookferry.verify
+                 docker volume ls -q --filter label=io.github.dinhductai.hookferry.verify
+                 docker network ls -q --filter label=io.github.dinhductai.hookferry.verify
+                 docker image ls -q --filter label=io.github.dinhductai.hookferry.verify
+                 docker ps -aq --filter name=hookferry-verify-
+                 docker volume ls -q --filter name=hookferry-verify-
+                 docker network ls -q --filter name=hookferry-verify-)
+          [ -z "$left" ] || { echo "FAIL: left behind: $left" >&2; exit 1; }
+          echo "Only the sentinels' own state, and nothing of the run, is left."

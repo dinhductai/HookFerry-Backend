@@ -216,14 +216,17 @@ class Verification:
 
     def _cleanup_and_verify(self) -> None:
         self.report.section("clean up")
-        previous = signal.signal(signal.SIGINT, signal.SIG_IGN)  # a second Ctrl+C must not cut cleanup short
+        # A second Ctrl+C, or the SIGTERM a cancelled CI step sends after its SIGINT, must not cut cleanup short.
+        stop_signals = [signal.SIGINT] + ([signal.SIGTERM] if os.name == "posix" else [])
+        previous = {number: signal.signal(number, signal.SIG_IGN) for number in stop_signals}
         try:
             self._remove_and_compare()
         except FAILURES as error:
             self.report.fail("O2", "cleanup could not finish", f"{error}; retry with: python "
                              f"deploy/verify/verify_stack.py cleanup --run-id {self.run_id}")
         finally:
-            signal.signal(signal.SIGINT, previous)
+            for number, handler in previous.items():
+                signal.signal(number, handler)
 
     def _remove_and_compare(self) -> None:
         result = cleanup(self.docker, self.run_id, self.stack)
