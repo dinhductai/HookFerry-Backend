@@ -2,11 +2,20 @@
 
 import json
 import os
+import re
 import subprocess
 from dataclasses import dataclass
 from typing import Callable, Optional, Sequence
 
 DEFAULT_TIMEOUT_SECONDS = 300
+
+# What a failed command's report keeps of its output: the last lines, and before them the first earlier lines that name
+# a failure. A build's cause, such as a Maven or Maven Wrapper error, comes long before its last lines, which only
+# repeat the exit code. Both counts are bounded, and a long line keeps its start and its end.
+TAIL_LINES = 15
+CAUSE_LINES = 10
+LINE_LENGTH = 400
+_NAMES_A_FAILURE = re.compile(r"error|fail|fatal|not found|cannot|could not|denied|exit code", re.IGNORECASE)
 
 # Variables that would change what Compose reads or resolves. The run passes everything through its own env file, so
 # none of these may leak in from the caller's environment.
@@ -98,5 +107,27 @@ class Docker:
         return json.loads(self.run(args).stdout)
 
     def describe_failure(self, args: Sequence[str], result: Completed) -> str:
-        tail = (result.stderr.strip() or result.stdout.strip()).splitlines()[-15:]
-        return self._redact(f"docker {' '.join(args[:3])} ... exited {result.returncode}: " + " | ".join(tail))
+        # Redacted before lines are cut, so a cut never leaves part of a secret that the redactor no longer recognises.
+        kept = failure_lines(self._redact(result.stderr.strip() or result.stdout.strip()))
+        return self._redact(f"docker {' '.join(args[:3])} ... exited {result.returncode}: " + " | ".join(kept))
+
+
+def failure_lines(output: str) -> list[str]:
+    """The lines a failure report keeps: up to CAUSE_LINES earlier lines that name a failure, each once, then "...",
+    then the last TAIL_LINES lines. Blank lines are left out."""
+    lines = [line.strip() for line in output.splitlines() if line.strip()]
+    tail = lines[-TAIL_LINES:]
+    causes: list[str] = []
+    for line in lines[:-TAIL_LINES]:
+        if _NAMES_A_FAILURE.search(line) and line not in causes and line not in tail:
+            causes.append(line)
+            if len(causes) == CAUSE_LINES:
+                break
+    return [_shorten(line) for line in (causes + ["..."] if causes else []) + tail]
+
+
+def _shorten(line: str) -> str:
+    if len(line) <= LINE_LENGTH:
+        return line
+    half = (LINE_LENGTH - 5) // 2
+    return f"{line[:half]} ... {line[-half:]}"
