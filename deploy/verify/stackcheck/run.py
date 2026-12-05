@@ -25,7 +25,7 @@ LABEL = "io.github.dinhductai.hookferry.verify"
 COMPOSE_PROJECT_LABEL = "com.docker.compose.project"
 PROJECT_PREFIX = "hookferry-verify-"
 RUN_ID_PATTERN = re.compile(r"^\d{8}t\d{6}-[0-9a-f]{6}$")  # Compose project names are lower case
-APP_IMAGES = ("management", "ingestion", "delivery", "shell", "operations")
+APP_IMAGES = ("management", "ingestion", "delivery", "bff", "shell", "operations")
 STOP_TIMEOUT_SECONDS = 70  # the services' 60 s grace period, plus a margin
 
 

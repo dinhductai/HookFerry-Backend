@@ -38,16 +38,16 @@ python deploy/verify/verify_stack.py run --frontend ../HookFerry-Frontend --evid
    - one of its six ports (32100 to 32105) or its edge subnet (`172.31.252.0/28`) is in use, or another run holds them.
 
    `--port-base` and `--edge-subnet` choose others, so two runs can work side by side.
-2. Builds the five images: the services from this checkout, the Shell and Operations from the frontend checkout. Each is tagged `hookferry-<app>:verify-<run ID>`.
+2. Builds the six images: the services and the BFF from this checkout, the Shell and Operations from the frontend checkout. Each is tagged `hookferry-<app>:verify-<run ID>`.
 3. Starts them in its own Compose project, `hookferry-verify-<run ID>`, with generated secrets. They reach Compose through a temporary env file (mode 0600) outside both checkouts, never through an argument, and are never printed.
 4. Runs five phases, `--phases` choosing a subset:
 
 | Phase | Checks |
 | --- | --- |
 | `infra` | B: images pinned, unprivileged, no secret inside. I: the init script, three databases and their isolation with real passwords, RabbitMQ on new volumes, its topology, loopback ports, each container's variables |
-| `flow` | S1–S15: the 15 steps below, read from the stored data by event ID and Broker Message ID. T1: one correlation ID through the edge, Ingestion and Delivery |
+| `flow` | S1–S15: the 15 steps below, read from the stored data by event ID and Broker Message ID. T1: one correlation ID through the edge, Ingestion and Delivery. T2: the dashboard's two query routes through the edge and the BFF to Delivery, one correlation ID in the edge's and the BFF's logs (M1-1) |
 | `edge` | E1–E8: the edge's routing, limits, framing, forwarding and logs, over raw sockets |
-| `outages` | D1–D7: durable acceptance and recovery (section 6) |
+| `outages` | D1–D7: durable acceptance and recovery (section 6). D8: Delivery recreated at another address while the BFF keeps running; the BFF must reach it again without a restart, and the run records how long that took (M1-1) |
 | `persistence` | I12: `down` and `up` on the same volumes keep every row, compared by identifier: databases, roles, the endpoint, events with the SHA-256 of their stored bodies, outbox records, processed messages, runs and attempts, plus the broker's vhosts, users and queues. A message accepted while Delivery was stopped waits in the queue across `down` and `up`; afterwards it is consumed under the same Broker Message ID |
 
 5. Scans every container's log and its own output for the secrets, the token and two markers (X2, X3).
@@ -96,6 +96,7 @@ DEMO_ID=$(date -u +%Y%m%dt%H%M%S)-$(openssl rand -hex 3); echo "demonstration $D
 ```bash
 DEMO_PROJECT=hookferry-demo-$DEMO_ID DEMO_TAG=demo-$DEMO_ID DEMO_ENV=deploy/.env.demo-$DEMO_ID
 DEMO_PORT=32300 DEMO_NET=172.31.251    # ports 32300-32305, edge subnet 172.31.251.0/28: change them if refused
+DEMO_APPS="shell operations management ingestion delivery bff"    # every image Compose runs: each gets the demo's tag
 DEMO_CONTEXT=$(docker context show)
 demo_docker() (
   unset DOCKER_HOST $(compgen -e | grep '^COMPOSE_') \
@@ -118,7 +119,7 @@ demo() {
 
 A Docker command that fails counts as a reason to stop, never as "nothing found".
 
-`demo_create` writes the env file with the shell's `noclobber` set, so it never overwrites one. The file is `.env.example` with every empty value generated, plus the demonstration's ports, subnet and image tags. It is git-ignored, never printed, and created with mode 0600 where the file system has POSIX modes (Windows shows 644). Then it builds the Shell and Operations from the frontend checkout, and starts everything: `demo up` builds the three services' images and returns when every container is healthy.
+`demo_create` writes the env file with the shell's `noclobber` set, so it never overwrites one. The file is `.env.example` with every empty value generated, plus the demonstration's ports, subnet and image tags: one `HOOKFERRY_<APP>_IMAGE` for each image in `DEMO_APPS`. An image Compose runs that the list misses would get its default tag, such as `hookferry-bff:local`, and the demonstration would build over an image of that name. It is git-ignored, never printed, and created with mode 0600 where the file system has POSIX modes (Windows shows 644). Then it builds the Shell and Operations from the frontend checkout, and starts everything: `demo up` builds the images of the three services and the BFF, and returns when every container is healthy.
 
 ```bash
 demo_refusals() {
@@ -163,7 +164,7 @@ demo_create() {
         "HOOKFERRY_RABBITMQ_UI_PORT=$((DEMO_PORT + 4))" "HOOKFERRY_TEST_DESTINATION_PORT=$((DEMO_PORT + 5))" \
         "HOOKFERRY_EDGE_SUBNET=$DEMO_NET.0/28" "HOOKFERRY_EDGE_IP_RANGE=$DEMO_NET.8/29" \
         "HOOKFERRY_EDGE_ADDRESS=$DEMO_NET.2"
-      for app in shell operations management ingestion delivery; do
+      for app in $DEMO_APPS; do
         printf 'HOOKFERRY_%s_IMAGE=hookferry-%s:%s\n' "$(echo "$app" | tr a-z A-Z)" "$app" "$DEMO_TAG"
       done
     } > "$DEMO_ENV"
@@ -198,7 +199,8 @@ q() { demo exec -T postgres psql -X -U postgres -d "$1" -tAc "$2"; }
 Then the steps, each followed by its own identifiers:
 
 ```bash
-# 1, 2. PostgreSQL, RabbitMQ and the three services are healthy; ports are published on 127.0.0.1 only
+# 1, 2. PostgreSQL, RabbitMQ and the three services (and the BFF, since M1-1) are healthy; ports are published on
+# 127.0.0.1 only
 demo ps --format '{{.Service}}\t{{.Status}}\t{{.Ports}}'
 
 # 3. Management seeded one ACTIVE GENERIC endpoint
@@ -224,7 +226,7 @@ q hookferry_delivery "select a.attempt_number, a.outcome, a.status_code from del
   join delivery_run r using (run_id) where r.event_id = '$event'"
 # 11. The test destination received it, the event ID in a header
 curl -s "http://127.0.0.1:$((DEMO_PORT + 5))/__admin/requests" | grep -o '"X-HookFerry-Event-Id" *: *"[^"]*"'
-# 13. The query API, through the dashboard listener: the event, its run, its attempt and its correlation ID
+# 13. The query API, through the dashboard listener and the BFF: the event, its run, its attempt and its correlation ID
 curl -s "http://127.0.0.1:$DEMO_PORT/api/delivery/events/$event"
 ```
 
@@ -274,9 +276,11 @@ Recorded on 4 Dec 2026:
 
 Ingestion also logs its first RabbitMQ connection under the same ID: the relay opened it to publish this event. The edge's line holds only a route label, never the path with the token. The test destination never receives the ID: Delivery does not forward `X-Correlation-ID`.
 
+Since M1-1, a request to the query API through the dashboard is logged under its own correlation ID by the edge (route `api`) and the BFF (`Relayed to Delivery`, with the route's name, status and outcome). Delivery logs no line for a query it answers. Not recorded by hand; the automated run checks it (T2).
+
 ## 6. Outages by hand
 
-Each case sends one more webhook with the `send` function from section 4 and follows it by event ID. The automated `outages` phase runs the same cases (D1 to D7) and checks every observation below.
+Each case sends one more webhook with the `send` function from section 4 and follows it by event ID. The automated `outages` phase runs the same cases (D1 to D7) and checks every observation below. It also recreates Delivery at another address (D8, M1-1), a case with no step by hand.
 
 **When a service is down, the edge answers** `502 upstream-unavailable`. In the first seconds after a container stops, it can also answer `504 upstream-timeout`. The edge looks each service up again every 5 s; until then it may still try the old address and give up after its 2 s connect timeout. Either way, nothing reached the service, so nothing was stored.
 
@@ -303,7 +307,7 @@ demo start rabbitmq                              # within seconds: the same mess
 demo stop delivery-service
 send demo-0004                                   # 200; its outbox row becomes DISPATCHED
 demo exec rabbitmq rabbitmqctl list_queues -p hookferry name messages   # delivery.events 1
-curl -s -o /dev/null -w '%{http_code}\n' "http://127.0.0.1:$DEMO_PORT/api/delivery/events"   # 502; the Shell loads
+curl -s -o /dev/null -w '%{http_code}\n' "http://127.0.0.1:$DEMO_PORT/api/delivery/events"   # 502 from the BFF; the Shell loads
 demo up -d --no-deps --force-recreate --wait rabbitmq                   # a new broker container, same volume
 demo exec rabbitmq rabbitmqctl list_queues -p hookferry name messages   # delivery.events 1: the message is kept
 demo start delivery-service                      # consumed, delivered, the queue back to 0
@@ -367,6 +371,15 @@ Recorded on 4 Dec 2026, on Windows 11 with Docker Desktop (Engine 28.3.0, Compos
 - Section 6's first case: with RabbitMQ stopped and Ingestion killed, `demo_docker start` brought Ingestion back alone, and RabbitMQ stayed exited. The record stayed `PENDING` until RabbitMQ started, then became `DISPATCHED` and `SUCCEEDED`.
 - Section 9 left no container, volume, network, image tag or env file of the demonstration. A snapshot of every container, volume, network and image on the machine (6, 81, 5 and 34) was identical before and after.
 
+**M1-1, recorded on 5 Dec 2026** on the same machine (Engine 28.3.0, Python 3.14.0), with HookFerry-Backend at `e011ea7` and HookFerry-Frontend at `7fa2b83`:
+- **Automated, one complete run without `--keep`** (`20261205t003643-8f3905`, about 7 min): 211 checks, 206 passed, 0 failed, 3 skipped and 2 manual, as above. Cleanup removed everything of the run (O2), and every container, volume, network and image it did not create was unchanged (O1).
+- **E7 over TCP:** from the BFF's container, Delivery's address on the default network answered `HTTP/1.1 200`; from the edge's and the Shell's, `nc` got no connection and exited 1 after its 3 s timeout.
+- **D8:** Delivery was recreated at another address while the BFF kept running; one placeholder took the old address. Every answer before the BFF's first 200 was its own 504, and its container, start time and restart count were unchanged. An earlier run of the edge and outages phases alone (`20261205t002736-a03c4b`, the same code before it was committed: 126 checks, 124 passed, 0 failed) gave the first figures:
+  - `20261205t002736-a03c4b`: Delivery answered at its new address 16.1 s after the recreation began, and the BFF relayed again 9.5 s later, 25.6 s after the recreation began, after seven 504s.
+  - `20261205t003643-8f3905`: 12.1 s, then 12.8 s later, 24.9 s after the recreation began, after eight 504s.
+  - Both fit the JDK's default cache of a lookup, 30 s from the BFF's last lookup before Delivery stopped; the runs do not measure that bound itself.
+- **Sections 3 and 9, in fresh clones,** from the document's own bash blocks, with a `hookferry-bff:local` present (a second tag of the pinned Nginx image, made for the check). Before `ab57bce` the env file named no BFF image, so Compose's default `hookferry-bff:local` applied. Now every container ran its `demo-<ID>` image, the BFF's included, and the dashboard API answered 200 through the demonstration's edge. `hookferry-bff:local` kept its image ID. Section 9 removed exactly the six `demo-<ID>` tags, and a snapshot of every image, container, volume and network was identical before and after.
+
 **Linux:** the `stack` job runs the same script on GitHub's ubuntu-24.04 runner, from the S14 pull request on. Its first result is that pull request's job log.
 
 ## 8. Limitations
@@ -388,7 +401,7 @@ Everything here is named with the demonstration's ID; nothing else is touched. F
 
 ```bash
 demo down -v --remove-orphans      # project hookferry-demo-<ID> only: its containers, networks and volumes
-for app in shell operations management ingestion delivery; do
+for app in $DEMO_APPS; do
   demo_docker image rm "hookferry-$app:$DEMO_TAG"    # only this tag; an image another tag still names stays
 done
 rm -f "$DEMO_ENV"

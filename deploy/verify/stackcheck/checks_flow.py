@@ -1,5 +1,5 @@
-"""The walking skeleton's 15 demonstration steps, followed for one webhook by its identifiers, and its correlation ID
-traced through every log and record (S1-S15, T1)."""
+"""The walking skeleton's 15 demonstration steps, followed for one webhook by its identifiers, its correlation ID
+traced through every log and record (S1-S15, T1), and the dashboard's query routes through the edge and the BFF (T2)."""
 
 import hashlib
 import json
@@ -155,6 +155,33 @@ def check_correlation_trace(ctx: Context, accepted: Accepted) -> None:
                      stored == cid and detail.get("correlationId") == cid)
 
 
+def _relayed_by_bff(ctx: Context, correlation_id: str) -> list[tuple]:
+    stdout, _ = ctx.stack.logs("bff-service")
+    return [(entry.get("route"), entry.get("status"), entry.get("outcome")) for entry in _json_lines(stdout)
+            if entry.get("correlationId") == correlation_id and entry.get("message") == "Relayed to Delivery"]
+
+
+def check_query_routes(ctx: Context, accepted: Accepted) -> None:
+    """T2 (M1-1): the dashboard's two query routes go through the edge and the BFF to Delivery, with one correlation ID
+    in the edge's and the BFF's logs. Delivery logs no line for a query it answers; the BFF's tests show the ID
+    reaches it."""
+    for route, target in (("delivery-events", "/api/delivery/events?limit=50"),
+                          ("delivery-event", f"/api/delivery/events/{accepted.event_id}")):
+        cid = ctx.correlation_id(f"T2-{route}")
+        response = request(ctx.dashboard, "GET", target, correlation_id=cid)
+        body = response.json() if response.status == 200 else {}
+        answered = accepted.event_id in json.dumps(body) and response.first("x-correlation-id") == cid
+        ctx.report.check("T2", f"{route}: 200 with the event, through the edge and the BFF, the correlation ID echoed",
+                         response.status == 200 and answered, response.status)
+        edge = wait_until(f"the edge's line for {route}",
+                          lambda: [entry.get("route") for entry in _json_lines(ctx.stack.logs("edge")[0])
+                                   if entry.get("correlation_id") == cid], 30)
+        ctx.report.check("T2", f"{route}: the edge logged it once, as route api", edge == ["api"], edge)
+        relayed = wait_until(f"the BFF's line for {route}", lambda: _relayed_by_bff(ctx, cid), 30)
+        ctx.report.check("T2", f"{route}: the BFF logged it once, relayed to Delivery: 200, completed",
+                         relayed == [(route, 200, "completed")], relayed)
+
+
 def run_flow_checks(ctx: Context) -> Optional[Accepted]:
     states = {service: ctx.stack.health(service) for service in ("postgres", "rabbitmq")}
     ctx.report.check("S1", "1. PostgreSQL and RabbitMQ are healthy", set(states.values()) == {"running healthy"}, states)
@@ -166,4 +193,5 @@ def run_flow_checks(ctx: Context) -> Optional[Accepted]:
     check_operations_loads(ctx, accepted)
     if accepted is not None:
         check_correlation_trace(ctx, accepted)
+        check_query_routes(ctx, accepted)
     return accepted

@@ -4,7 +4,9 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from stackcheck.docker import Docker, SecretInArgument, clean_environment
+from stackcheck.docker import (
+    CAUSE_LINES, LINE_LENGTH, TAIL_LINES, Completed, Docker, SecretInArgument, clean_environment, failure_lines,
+)
 from stackcheck.secret_values import (
     FORBIDDEN_IN_VALUES, PASSWORD_LENGTH, PASSWORD_SPECIALS, SECRET_NAMES, TOKEN_LENGTH, Redactor, env_file_text,
     generate_password, generate_secrets, generate_token, write_env_file,
@@ -99,6 +101,62 @@ class DockerGuardTest(unittest.TestCase):
                                          "POSTGRES_PASSWORD": "p", "INGESTION_DB_PASSWORD": "p", "DOCKER_HOST": "h"})
 
         self.assertEqual(environment, {"PATH": "/bin", "DOCKER_HOST": "h"})
+
+
+class FailureDescriptionTest(unittest.TestCase):
+    """A failed build reports its cause, which comes long before the last lines, bounded and redacted."""
+
+    CAUSE = "#58 8.063 ./mvnw: exec: line 150: /root/.m2/wrapper/dists/apache-maven-3.9.16/56ba1f9f/bin/mvn: not found"
+    LAST = "failed to solve: process \"/bin/sh -c sh ./mvnw ...\" did not complete successfully: exit code: 127"
+
+    def describe(self, output: str, redactor: Redactor = Redactor({})) -> str:
+        docker = Docker(redactor.contains_any, redactor.redact)
+        return docker.describe_failure(["compose", "-p", "x", "build"], Completed(1, "", output))
+
+    def test_keeps_a_cause_that_comes_before_the_last_lines(self):
+        progress = [f"#57 {n}.0 [INFO] Compiling {n} source files" for n in range(200)]
+        output = "\n".join([self.CAUSE, "", *progress, "#58 ERROR: process did not complete", self.LAST])
+
+        message = self.describe(output)
+
+        self.assertIn(self.CAUSE, message)
+        self.assertTrue(message.endswith(self.LAST))
+        self.assertNotIn("Compiling 100 source files", message)
+        self.assertLess(message.index(self.CAUSE), message.index(" | ... | "))
+
+    def test_a_short_output_is_kept_whole_without_a_gap(self):
+        message = self.describe("first\n\nsecond error\nthird")
+
+        self.assertTrue(message.endswith(": first | second error | third"))
+
+    def test_lines_and_their_length_are_bounded_and_a_long_line_keeps_its_end(self):
+        long_line = "error " + "x" * 5000 + " exit code: 1"
+        output = "\n".join([f"error {n} {long_line}" for n in range(1000)])
+
+        kept = failure_lines(output)
+        message = self.describe(output)
+
+        self.assertEqual(len(kept), CAUSE_LINES + 1 + TAIL_LINES)
+        self.assertTrue(all(len(line) <= LINE_LENGTH for line in kept))
+        self.assertTrue(kept[0].endswith("exit code: 1"))
+        self.assertLess(len(message), (CAUSE_LINES + 1 + TAIL_LINES) * (LINE_LENGTH + 3) + 100)
+
+    def test_repeated_causes_are_kept_once(self):
+        output = "\n".join([self.CAUSE] * 50 + [f"line {n}" for n in range(30)])
+
+        self.assertEqual(self.describe(output).count(self.CAUSE), 1)
+
+    def test_a_secret_is_redacted_before_a_line_is_cut(self):
+        secret = "hunter2-secret-value"
+        redactor = Redactor({"POSTGRES_PASSWORD": secret})
+        # The secret straddles the cut, so cutting before redacting would leave its first ten or so characters.
+        cause = "error " + "y" * (LINE_LENGTH // 2 - 20) + secret + "z" * LINE_LENGTH
+        output = "\n".join([cause, *[f"line {n}" for n in range(30)]])
+
+        message = self.describe(output, redactor)
+
+        self.assertNotIn("hunter2", message)
+        self.assertFalse(redactor.contains_any(message))
 
 
 if __name__ == "__main__":

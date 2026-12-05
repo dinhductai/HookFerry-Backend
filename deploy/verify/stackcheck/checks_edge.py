@@ -19,11 +19,12 @@ CSP_DASHBOARD = ("default-src 'none'; script-src 'self'; style-src 'self'; img-s
 CSP_WEBHOOK = "default-src 'none'; frame-ancestors 'none'"
 IMMUTABLE = "public, max-age=31536000, immutable"
 MIB = 1048576
-ROUTES = {"webhook", "delivery-api", "operations", "shell", "refused"}
+ROUTES = {"webhook", "api", "operations", "shell", "refused"}
 # What the Nginx image's own entrypoint prints on stdout before Nginx starts, such as "/docker-entrypoint.sh: Launching
 # /docker-entrypoint.d/30-tune-worker-processes.sh": fixed text, not requests.
 ENTRYPOINT_LINE = re.compile(r"^(?:/docker-entrypoint\.sh|\d{2}-[a-z0-9-]+\.(?:sh|envsh)): ")
 ANY_EVENT_ID = "0f8fad5b-d9cb-469f-a165-70867728950e"
+READINESS = "/actuator/health/readiness"
 
 
 def security_problems(response: Response, listener: str) -> list[str]:
@@ -54,6 +55,15 @@ def resolved_addresses(output: str) -> list[str]:
             if line.startswith("Address:") and not (index and lines[index - 1].startswith("Server:"))]
 
 
+def absolute_name(name: str) -> str:
+    """The name nslookup is given: absolute, with a trailing dot. BusyBox nslookup sends a name without a dot only with
+    each search domain of /etc/resolv.conf appended, never as it is. Docker copies the host's search domains into the
+    container, so on a host that has one, as GitHub's runners have, 'nslookup bff-service' asks only for
+    bff-service.<domain> and gets NXDOMAIN, and a name the container can resolve looks unresolvable. 'bff-service.'
+    asks for exactly the name, on every host."""
+    return name if name.endswith(".") else name + "."
+
+
 def is_edge_problem(response: Response, status: int, kind: str) -> bool:
     """True for the edge's own Problem Details of this status and type."""
     return (response.status == status and response.first("content-type") == "application/problem+json"
@@ -75,7 +85,7 @@ class EdgeChecks:
 
     def leaks(self, body: bytes) -> list[str]:
         text = body.decode("latin-1")
-        suspicious = (self.token, self.marker, "ingestion-service", "delivery-service", "shell:8080",
+        suspicious = (self.token, self.marker, "ingestion-service", "delivery-service", "bff-service", "shell:8080",
                       "operations:8080", "172.", "/hooks", "nginx")
         return [item for item in suspicious if item in text]
 
@@ -102,6 +112,27 @@ class EdgeChecks:
             if self.leaks(response.body):
                 problems.append("leak in body")
         return problems + security_problems(response, listener)
+
+    def bff_problem(self, response: Response, status: int, kind: str) -> list[str]:
+        """What differs from the BFF's own Problem Details for this status, passed on by the edge with the dashboard's
+        security headers. Unlike the edge's, they carry the request's correlation ID and a fixed instance."""
+        problems = []
+        if response.status != status:
+            problems.append(f"status {response.status}")
+        if (response.first("content-type") or "") != "application/problem+json":
+            problems.append(f"content-type {response.first('content-type')}")
+        if response.all("cache-control") != ["no-store"]:
+            problems.append(f"cache-control {response.all('cache-control')}")
+        document = response.json()
+        if document.get("type") != "urn:hookferry:problem:" + kind or document.get("status") != status:
+            problems.append("body " + response.body.decode("latin-1")[:80])
+        if not document.get("correlationId") or document.get("correlationId") != response.first("x-correlation-id"):
+            problems.append("no correlation ID: not the BFF's")
+        if document.get("instance") not in ("/", "/api/delivery/events"):
+            problems.append(f"instance {document.get('instance')}")
+        if self.leaks(response.body):
+            problems.append("leak in body")
+        return problems + security_problems(response, "dashboard")
 
     def expect_problem(self, check_id, name, response, status, kind, listener, allow=None, head=False) -> bool:
         problems = self.problem(response, status, kind, listener, allow, head)
@@ -312,14 +343,32 @@ class EdgeChecks:
         self.report.check("E7", "another container on the edge network is not trusted: its own address is stored",
                           result.stdout.startswith("HTTP/1.1 200") and source == shell_address,
                           f"source {source}, container {shell_address}")
-        for name in ("postgres", "rabbitmq", "management-service"):
-            lookup = self.ctx.docker.run(["exec", shell, "nslookup", name], check=False)
-            output = lookup.stdout + lookup.stderr
-            addresses = resolved_addresses(output)
-            self.report.check("E7", f"the Shell's container cannot resolve {name} (separate network)",
-                              "Server:" in output and not addresses,
-                              f"exit {lookup.returncode}, {'addresses ' + str(addresses) if addresses else 'no address'}"
-                              + ("" if "Server:" in output else ", nslookup did not run"))
+        for name in ("postgres", "rabbitmq", "management-service", "delivery-service"):
+            self.expect_resolved("the Shell's container", shell, name, False)
+        # M1-1: the edge reaches Delivery's query API only through the BFF.
+        edge = self.ctx.stack.container("edge")
+        self.expect_resolved("the edge", edge, "bff-service", True)
+        self.expect_resolved("the edge", edge, "delivery-service", False)
+        # Not the name alone: Delivery's address on the default network, tried directly over TCP from the edge
+        # network, gets no connection, while the BFF, on both networks, gets an answer from the same address.
+        address = self.ctx.address(self.ctx.stack.container("delivery-service"))
+        line, exit_code = self.ctx.tcp_get(self.ctx.stack.container("bff-service"), address, READINESS)
+        self.report.check("E7", "the BFF reaches Delivery's address over TCP (the control for the next two checks)",
+                          line.startswith("HTTP/1.1 200"), f"{line or 'no answer'}, exit {exit_code}")
+        for who, container in (("the edge", edge), ("the Shell's container", shell)):
+            line, exit_code = self.ctx.tcp_get(container, address, READINESS)
+            self.report.check("E7", f"{who} gets no TCP connection to Delivery's address (separate network)",
+                              bool(address) and not line and exit_code == 1, f"{line or 'no answer'}, exit {exit_code}")
+
+    def expect_resolved(self, who: str, container: str, name: str, resolvable: bool) -> bool:
+        lookup = self.ctx.docker.run(["exec", container, "nslookup", absolute_name(name)], check=False)
+        output = lookup.stdout + lookup.stderr
+        addresses = resolved_addresses(output)
+        return self.report.check("E7", f"{who} {'resolves' if resolvable else 'cannot resolve'} {name}"
+                                       f"{'' if resolvable else ' (separate network)'}",
+                                 "Server:" in output and bool(addresses) == resolvable,
+                                 f"exit {lookup.returncode}, {'addresses ' + str(addresses) if addresses else 'no address'}"
+                                 + ("" if "Server:" in output else ", nslookup did not run"))
 
     def dashboard(self) -> None:
         response = request(self.dash, "GET", "/")
@@ -358,8 +407,7 @@ class EdgeChecks:
                     bad.append(f"{method} {target}: {'; '.join(problems)}")
         self.report.check("E5", "other methods on every dashboard route: 405, Allow: GET, HEAD", not bad, bad)
 
-        reserved = ["/api", "/api/", "/api/x", "/api/delivery", "/api/delivery/events/", "/api/delivery/events/a/b",
-                    "/api/management/endpoints", "/internal", "/internal/config/endpoints", "/actuator",
+        reserved = ["/api", "/internal", "/internal/config/endpoints", "/actuator",
                     "/actuator/health", "/v3/api-docs", f"/hooks/{self.token}", "/error", "/apps", "/apps/x",
                     "/apps/operations", "/apps/management/remoteEntry.js", "/API/delivery/events", "/Internal/x",
                     "/ACTUATOR/health", "/Apps/operations/remoteEntry.js"]
@@ -371,6 +419,22 @@ class EdgeChecks:
                 if problems:
                     bad.append(f"{method} {target}: {'; '.join(problems)}")
         self.report.check("E5", f"{len(reserved)} reserved roots, any letter case, GET and POST: 404 Problem Details",
+                          not bad, bad)
+        # Every /api/ path goes to the BFF (M1-1), which knows its two routes and answers the rest with its own 404.
+        # The edge still refuses every method but GET and HEAD first.
+        unknown_api = ["/api/", "/api/x", "/api/delivery", "/api/delivery/events/", "/api/delivery/events/a/b",
+                       "/api/management/endpoints", "/api/internal/config/endpoints", "/api/actuator/health"]
+        bad = []
+        for target in unknown_api:
+            response = request(self.dash, "GET", f"{target}?{self.marker}=1", correlation_id=self.cid("E5"))
+            problems = self.bff_problem(response, 404, "not-found")
+            if target.encode() in response.body:
+                problems.append("path in body")
+            response = request(self.dash, "POST", f"{target}?{self.marker}=1", body=b"{}")
+            problems += self.problem(response, 405, "method-not-allowed", "dashboard", allow="GET, HEAD")
+            if problems:
+                bad.append(f"{target}: {'; '.join(problems)}")
+        self.report.check("E5", f"{len(unknown_api)} other /api/ paths: the BFF's 404 for GET, the edge's 405 for POST",
                           not bad, bad)
         noncanonical = ["//", "/operations//events", "/./", "/operations/../operations/events",
                         "/apps/operations/%72emoteEntry.js", "/apps/operations/..%2f..%2fapi/delivery/events",

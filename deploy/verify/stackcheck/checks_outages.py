@@ -4,13 +4,18 @@ Delivery is at least once: a destination may receive an event more than once, an
 such repeats instead of hiding them. Nothing here claims exactly once.
 """
 
+import time
 from collections import Counter
+from itertools import groupby
 
-from .checks_edge import is_edge_problem
+from .checks_edge import READINESS, is_edge_problem
 from .context import DELIVERY_DB, INGESTION_DB, Abort, Accepted, Context
 from .poll import holds_for, wait_until
+from .run import LABEL
 
 RELAY_WINDOW_SECONDS = 5  # ten relay intervals of 500 ms
+MAX_PLACEHOLDERS = 8
+RECOVERY_TIMEOUT_SECONDS = 180
 
 
 def _started(ctx: Context, service: str) -> tuple[str, str, int]:
@@ -51,6 +56,15 @@ def _service_down(response) -> bool:
     """The edge's answer for a stopped service. It looks a service up again every 5 s; until then it may still try the
     gone container's address and give up after its 2 s connect timeout (504). Once the name is gone it answers 502."""
     return is_edge_problem(response, 502, "upstream-unavailable") or is_edge_problem(response, 504, "upstream-timeout")
+
+
+def _delivery_down(response) -> bool:
+    """The BFF's answer while Delivery is stopped (M1-1), passed on by the edge: 502 upstream-unavailable, or 504
+    upstream-timeout while the JVM still holds the gone container's address and the 2 s connect timeout expires (D8
+    measures for how long). Unlike the edge's own, it carries the request's correlation ID."""
+    correlation_id = response.first("x-correlation-id")
+    return (_service_down(response) and correlation_id is not None
+            and response.json().get("correlationId") == correlation_id)
 
 
 def ingestion_crash(ctx: Context) -> None:
@@ -113,8 +127,8 @@ def queued_while_delivery_down(ctx: Context) -> None:
                            "correlation ID", waiting is not None, f"{ctx.queue_counts()} ready/unacked")
     api = ctx.dashboard_get("/api/delivery/events")
     shell = ctx.dashboard_get("/")
-    ctx.report.check("D3", "the dashboard API answers 502 upstream-unavailable or 504 upstream-timeout (as in D1); "
-                           "the Shell is still served", _service_down(api) and shell.status == 200,
+    ctx.report.check("D3", "the BFF answers the dashboard API with 502 upstream-unavailable or 504 upstream-timeout, "
+                           "with its correlation ID; the Shell is still served", _delivery_down(api) and shell.status == 200,
                      f"{api.status}, {shell.status}")
 
     before = _started(ctx, "rabbitmq")
@@ -161,6 +175,79 @@ def waiting_message(ctx: Context, message_id: str):
     return message
 
 
+def run_lengths(statuses: list[int]) -> str:
+    """Statuses in the order seen, repeats counted: "502 x3, 504, 200"."""
+    return ", ".join(f"{status} x{count}" if count > 1 else str(status)
+                     for status, count in ((status, len(list(group))) for status, group in groupby(statuses)))
+
+
+def delivery_recreated(ctx: Context) -> None:
+    """D8: Delivery is recreated at another address while the BFF keeps running (M1-1). The BFF must reach it again
+    by itself; the check measures how long that takes instead of assuming the JVM's DNS cache.
+
+    Docker gives a starting container the lowest free address on its network, so a recreated Delivery would get its
+    old address back. Placeholder containers, labelled with the run, take the free addresses up to and including the
+    old one first, and are removed as soon as the new Delivery has its address."""
+    bff_before = _started(ctx, "bff-service")
+    delivery = ctx.stack.container("delivery-service")
+    old_id, old_address = ctx.stack.inspect("delivery-service")["Id"], ctx.address(delivery)
+    before = ctx.dashboard_get("/api/delivery/events?limit=1")
+    ctx.report.check("D8", "before: the BFF relays the list from Delivery (200)",
+                     before.status == 200 and bool(old_address), before.status)
+
+    ctx.collect_logs()  # the recreation removes the old container's log
+    ctx.docker.run(["stop", delivery])
+    wait_stopped(ctx, "delivery-service")
+    placeholders = []
+    try:
+        for _ in range(MAX_PLACEHOLDERS):
+            name = ctx.probe_name()
+            ctx.docker.run(["run", "-d", "--name", name, "--label", f"{LABEL}={ctx.run_id}",
+                            "--network", f"{ctx.stack.project}_default", "--entrypoint", "sleep",
+                            ctx.compose_image("nginx"), "600"])
+            placeholders.append(name)
+            if ctx.address(name) == old_address:
+                break
+        recreated = time.monotonic()
+        ctx.stack.compose("up", "-d", "--no-deps", "--no-build", "--force-recreate", "delivery-service",
+                          timeout_seconds=240)
+        new_id, new_address = ctx.stack.inspect("delivery-service")["Id"], ctx.address(delivery)
+    finally:
+        for name in placeholders:
+            ctx.docker.run(["rm", "-f", name], check=False)
+    ctx.report.check("D8", f"Delivery recreated: a new container at another address on the default network "
+                           f"({len(placeholders)} placeholders)",
+                     new_id != old_id and bool(new_address) and new_address != old_address,
+                     "same address" if new_address == old_address else new_address or "no address")
+
+    bff = ctx.stack.container("bff-service")
+    answers, ready = [], []
+
+    def probe():
+        if not ready and ctx.tcp_get(bff, new_address, READINESS)[0].startswith("HTTP/1.1 200"):
+            ready.append(time.monotonic())
+        response = ctx.dashboard_get("/api/delivery/events?limit=1")
+        answers.append(response)
+        return response
+
+    wait_until("the BFF to reach the recreated Delivery", probe, RECOVERY_TIMEOUT_SECONDS,
+               until=lambda response: response.status == 200)
+    recovered = time.monotonic()
+    statuses = run_lengths([response.status for response in answers])
+    ctx.report.check("D8", "until then, every answer was the BFF's 502 or 504 with its correlation ID",
+                     all(_delivery_down(response) for response in answers[:-1]), statuses)
+    ctx.report.check("D8", "the BFF reached the recreated Delivery without a restart: 200 through the edge, the BFF's "
+                           "container, start time and restart count unchanged",
+                     _started(ctx, "bff-service") == bff_before, statuses)
+    if ready:
+        timing = (f"Delivery answered the BFF's container at its new address {ready[0] - recreated:.1f} s after the "
+                  f"recreation began, and the BFF relayed again {recovered - ready[0]:.1f} s after that")
+    else:
+        timing = f"the BFF relayed again {recovered - recreated:.1f} s after the recreation began"
+    ctx.report.info(f"OBSERVE D8 recovery: {timing} ({len(answers)} probes); answers through the edge: {statuses}")
+    _wait_health(ctx, "delivery-service", 240)
+
+
 def management_down(ctx: Context) -> None:
     """D6: Management is down; Ingestion and Delivery use their copies of the configuration."""
     ctx.docker.run(["stop", ctx.stack.container("management-service")])
@@ -193,5 +280,6 @@ def accounting(ctx: Context) -> None:
 def run_outage_checks(ctx: Context) -> None:
     ingestion_crash(ctx)
     queued_while_delivery_down(ctx)
+    delivery_recreated(ctx)
     management_down(ctx)
     accounting(ctx)

@@ -17,9 +17,11 @@ COPY bff-service/pom.xml bff-service/
 # The BFF needs no contracts: it relays HTTP and shares no message with the services.
 COPY bff-service/src/ bff-service/src/
 # CI runs the tests (./mvnw verify); the image only packages. The cache keeps Maven and the dependencies between builds.
+# The cache is locked: Compose builds the images at once, and two builds that install Maven into it or write to it at
+# the same time break each other: the Maven Wrapper takes a half-copied Maven for an installed one. Builds wait.
 # The repackaged jar is the only bff-service-*.jar in target, so cp fails if that ever changes. Its layers are
 # extracted so that a code change rebuilds only the application layer.
-RUN --mount=type=cache,target=/root/.m2 \
+RUN --mount=type=cache,target=/root/.m2,sharing=locked \
     sh ./mvnw --batch-mode --no-transfer-progress -pl bff-service -am package -Dmaven.test.skip=true \
     && cp bff-service/target/bff-service-*.jar application.jar \
     && java -Djarmode=tools -jar application.jar extract --layers --destination extracted --application-filename application.jar
