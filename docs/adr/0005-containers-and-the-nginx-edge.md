@@ -3,7 +3,7 @@
 - **Status:** Accepted on 2026-12-04, after the owner's independent review of S13 (PR #14, merged as `daa1233`).
 - **Date:** 2026-12-03
 - **Deciders:** project owner
-- **Related:** S13; TD-17, TD-22, TD-24, TD-26, TD-41, TD-46 (and TD-47 to TD-54, new); HookFerry-Frontend ADR 0002 (the S11 spike this replaces)
+- **Related:** S13; TD-17, TD-22, TD-24, TD-26, TD-41, TD-46 (and TD-47 to TD-54, new); HookFerry-Frontend ADR 0002 (the S11 spike this replaces); [ADR 0007](0007-the-bff-relays-the-dashboard-api-to-delivery.md) changes its dashboard routing and networks: from M1-1 the edge sends `/api/` to the BFF, and Delivery is off the edge network
 
 ## Context
 
