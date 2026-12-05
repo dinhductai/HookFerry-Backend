@@ -377,13 +377,14 @@ The BFF relays the dashboard's two Delivery routes, `GET` and `HEAD` on `/api/de
 - **Refused without reaching Delivery:**
   - any other path: `404`;
   - an event ID that is not letters, digits and hyphens: `404`;
-  - any other method: `405`; OPTIONS gets the allowed methods instead;
+  - any other method: `405`; OPTIONS gets the allowed methods instead, though the edge answers it with 405 first (TD-59);
   - a query string that is not percent-encoded: `400 invalid-query-string`.
 - **Delivery failing:**
   - `502 upstream-unavailable` when Delivery cannot be reached;
   - `504 upstream-timeout` when it sends no status line within 30 s, a deadline that also bounds the body;
   - a body that breaks off after its status was sent on, or is still unfinished at that deadline, closes the client's connection: the client sees the answer fail, never a shorter body that looks whole. Both are logged as `broken-off`.
 - **Logs:** one line per relayed request: route name, method, status, duration, outcome and correlation ID. Never the path, query string, headers or body.
+- **Known limits:** the 30 s deadline can cut a large event detail off for a client that reads it slowly (TD-61); Delivery logs no line for the queries it answers (TD-60); HookFerry-Frontend's development servers still call Delivery directly, not the BFF (TD-57).
 
 ```bash
 ./mvnw -pl bff-service spring-boot:run           # with Delivery running on 8093
@@ -534,7 +535,7 @@ sed -n 's#^HOOKFERRY_DEV_SEED_TOKEN=\(.*\)#url = "http://127.0.0.1:8081/hooks/\1
 
 **Logs.** One JSON line per request: listener, method, a fixed route label (`webhook`, `api`, `operations`, `shell` or `refused`; `api` was `delivery-api` before M1-1), status, sizes, durations, the client address and the correlation ID a service answered with. Never a path, query string, header or credential. Nginx's own messages are kept at `crit` only, because at `error` it quotes the request line, token and query string included; that reduces what is written, it does not redact it. The Shell and Operations log no requests, in images built from HookFerry-Frontend's S13 revision or later.
 
-**Networks.** PostgreSQL, RabbitMQ, Management and Delivery are on Compose's `default` network only; the Shell and Operations on the `edge` network only; Ingestion and the BFF on both. Since M1-1 only the BFF, among the containers on the edge network, reaches Delivery. This separates by membership only, not by authorization: every container on a network can reach the others on it directly, whatever the edge routes, so the Shell can reach Ingestion's and the BFF's Actuator endpoints, and through the BFF Delivery's two query routes. `HOOKFERRY_EDGE_SUBNET`, `HOOKFERRY_EDGE_IP_RANGE` and `HOOKFERRY_EDGE_ADDRESS` move the edge network if its subnet collides with one on this machine; the address must stay outside the range. `python deploy/verify/verify_stack.py preflight --edge-subnet <a /28>` checks a subnet first, creating nothing: it exits 2 if the subnet overlaps a Docker network or, on Linux, a host route (TD-49).
+**Networks.** PostgreSQL, RabbitMQ, Management and Delivery are on Compose's `default` network only; the Shell and Operations on the `edge` network only; Ingestion and the BFF on both. Since M1-1 only the BFF, among the containers on the edge network, reaches Delivery. This separates by membership only, not by authorization: every container on a network can reach the others on it directly, whatever the edge routes, so the Shell can reach Ingestion's and the BFF's Actuator endpoints, and through the BFF Delivery's two query routes, and the BFF can reach PostgreSQL, RabbitMQ and Management without credentials for them (TD-58). The stack run checks that the edge and the Shell get no TCP connection to Delivery's address (E7). `HOOKFERRY_EDGE_SUBNET`, `HOOKFERRY_EDGE_IP_RANGE` and `HOOKFERRY_EDGE_ADDRESS` move the edge network if its subnet collides with one on this machine; the address must stay outside the range. `python deploy/verify/verify_stack.py preflight --edge-subnet <a /28>` checks a subnet first, creating nothing: it exits 2 if the subnet overlaps a Docker network or, on Linux, a host route (TD-49).
 
 ### Stop, and replace one container
 
