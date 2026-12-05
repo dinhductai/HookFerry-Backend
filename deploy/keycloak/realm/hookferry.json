@@ -18,6 +18,8 @@
   "quickLoginCheckMilliSeconds": 1000,
   "minimumQuickLoginWaitSeconds": 60,
   "passwordPolicy": "length(12) and notUsername and maxLength(128)",
+  "ssoSessionIdleTimeout": 1800,
+  "ssoSessionMaxLifespan": 28800,
   "roles": {
     "realm": [
       {
@@ -422,14 +424,28 @@
       "frontchannelLogout": false,
       "fullScopeAllowed": false,
       "redirectUris": [
-        "${HOOKFERRY_DASHBOARD_URL}/login/oauth2/code/keycloak"
+        "${HOOKFERRY_DASHBOARD_URL}/api/auth/callback"
       ],
       "webOrigins": [],
       "attributes": {
         "pkce.code.challenge.method": "S256",
-        "post.logout.redirect.uris": "${HOOKFERRY_DASHBOARD_URL}/"
+        "post.logout.redirect.uris": "${HOOKFERRY_DASHBOARD_URL}/login"
       },
       "protocolMappers": [
+        {
+          "name": "realm roles in ID token",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-usermodel-realm-role-mapper",
+          "config": {
+            "claim.name": "realm_access.roles",
+            "jsonType.label": "String",
+            "multivalued": "true",
+            "id.token.claim": "true",
+            "access.token.claim": "false",
+            "userinfo.token.claim": "false",
+            "introspection.token.claim": "false"
+          }
+        },
         {
           "name": "audience hookferry-delivery",
           "protocol": "openid-connect",
@@ -512,6 +528,12 @@
       "fullScopeAllowed": false,
       "defaultClientScopes": [],
       "optionalClientScopes": []
+    }
+  ],
+  "scopeMappings": [
+    {
+      "client": "hookferry-bff",
+      "roles": ["hookferry-admin"]
     }
   ],
   "defaultDefaultClientScopes": [
