@@ -38,14 +38,14 @@ python deploy/verify/verify_stack.py run --frontend ../HookFerry-Frontend --evid
    - one of its six ports (32100 to 32105) or its edge subnet (`172.31.252.0/28`) is in use, or another run holds them.
 
    `--port-base` and `--edge-subnet` choose others, so two runs can work side by side.
-2. Builds the five images: the services from this checkout, the Shell and Operations from the frontend checkout. Each is tagged `hookferry-<app>:verify-<run ID>`.
+2. Builds the six images: the services and the BFF from this checkout, the Shell and Operations from the frontend checkout. Each is tagged `hookferry-<app>:verify-<run ID>`.
 3. Starts them in its own Compose project, `hookferry-verify-<run ID>`, with generated secrets. They reach Compose through a temporary env file (mode 0600) outside both checkouts, never through an argument, and are never printed.
 4. Runs five phases, `--phases` choosing a subset:
 
 | Phase | Checks |
 | --- | --- |
 | `infra` | B: images pinned, unprivileged, no secret inside. I: the init script, three databases and their isolation with real passwords, RabbitMQ on new volumes, its topology, loopback ports, each container's variables |
-| `flow` | S1–S15: the 15 steps below, read from the stored data by event ID and Broker Message ID. T1: one correlation ID through the edge, Ingestion and Delivery |
+| `flow` | S1–S15: the 15 steps below, read from the stored data by event ID and Broker Message ID. T1: one correlation ID through the edge, Ingestion and Delivery. T2: the dashboard's two query routes through the edge and the BFF to Delivery, one correlation ID in the edge's and the BFF's logs (M1-1) |
 | `edge` | E1–E8: the edge's routing, limits, framing, forwarding and logs, over raw sockets |
 | `outages` | D1–D7: durable acceptance and recovery (section 6) |
 | `persistence` | I12: `down` and `up` on the same volumes keep every row, compared by identifier: databases, roles, the endpoint, events with the SHA-256 of their stored bodies, outbox records, processed messages, runs and attempts, plus the broker's vhosts, users and queues. A message accepted while Delivery was stopped waits in the queue across `down` and `up`; afterwards it is consumed under the same Broker Message ID |
@@ -118,7 +118,7 @@ demo() {
 
 A Docker command that fails counts as a reason to stop, never as "nothing found".
 
-`demo_create` writes the env file with the shell's `noclobber` set, so it never overwrites one. The file is `.env.example` with every empty value generated, plus the demonstration's ports, subnet and image tags. It is git-ignored, never printed, and created with mode 0600 where the file system has POSIX modes (Windows shows 644). Then it builds the Shell and Operations from the frontend checkout, and starts everything: `demo up` builds the three services' images and returns when every container is healthy.
+`demo_create` writes the env file with the shell's `noclobber` set, so it never overwrites one. The file is `.env.example` with every empty value generated, plus the demonstration's ports, subnet and image tags. It is git-ignored, never printed, and created with mode 0600 where the file system has POSIX modes (Windows shows 644). Then it builds the Shell and Operations from the frontend checkout, and starts everything: `demo up` builds the images of the three services and the BFF, and returns when every container is healthy.
 
 ```bash
 demo_refusals() {
@@ -198,7 +198,8 @@ q() { demo exec -T postgres psql -X -U postgres -d "$1" -tAc "$2"; }
 Then the steps, each followed by its own identifiers:
 
 ```bash
-# 1, 2. PostgreSQL, RabbitMQ and the three services are healthy; ports are published on 127.0.0.1 only
+# 1, 2. PostgreSQL, RabbitMQ and the three services (and the BFF, since M1-1) are healthy; ports are published on
+# 127.0.0.1 only
 demo ps --format '{{.Service}}\t{{.Status}}\t{{.Ports}}'
 
 # 3. Management seeded one ACTIVE GENERIC endpoint
@@ -224,7 +225,7 @@ q hookferry_delivery "select a.attempt_number, a.outcome, a.status_code from del
   join delivery_run r using (run_id) where r.event_id = '$event'"
 # 11. The test destination received it, the event ID in a header
 curl -s "http://127.0.0.1:$((DEMO_PORT + 5))/__admin/requests" | grep -o '"X-HookFerry-Event-Id" *: *"[^"]*"'
-# 13. The query API, through the dashboard listener: the event, its run, its attempt and its correlation ID
+# 13. The query API, through the dashboard listener and the BFF: the event, its run, its attempt and its correlation ID
 curl -s "http://127.0.0.1:$DEMO_PORT/api/delivery/events/$event"
 ```
 
@@ -274,6 +275,8 @@ Recorded on 4 Dec 2026:
 
 Ingestion also logs its first RabbitMQ connection under the same ID: the relay opened it to publish this event. The edge's line holds only a route label, never the path with the token. The test destination never receives the ID: Delivery does not forward `X-Correlation-ID`.
 
+Since M1-1, a request to the query API through the dashboard is logged under its own correlation ID by the edge (route `api`) and the BFF (`Relayed to Delivery`, with the route's name, status and outcome). Delivery logs no line for a query it answers. Not recorded by hand; the automated run checks it (T2).
+
 ## 6. Outages by hand
 
 Each case sends one more webhook with the `send` function from section 4 and follows it by event ID. The automated `outages` phase runs the same cases (D1 to D7) and checks every observation below.
@@ -303,7 +306,7 @@ demo start rabbitmq                              # within seconds: the same mess
 demo stop delivery-service
 send demo-0004                                   # 200; its outbox row becomes DISPATCHED
 demo exec rabbitmq rabbitmqctl list_queues -p hookferry name messages   # delivery.events 1
-curl -s -o /dev/null -w '%{http_code}\n' "http://127.0.0.1:$DEMO_PORT/api/delivery/events"   # 502; the Shell loads
+curl -s -o /dev/null -w '%{http_code}\n' "http://127.0.0.1:$DEMO_PORT/api/delivery/events"   # 502 from the BFF; the Shell loads
 demo up -d --no-deps --force-recreate --wait rabbitmq                   # a new broker container, same volume
 demo exec rabbitmq rabbitmqctl list_queues -p hookferry name messages   # delivery.events 1: the message is kept
 demo start delivery-service                      # consumed, delivered, the queue back to 0
