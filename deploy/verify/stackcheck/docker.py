@@ -59,6 +59,14 @@ class Docker:
         local by preflight. A 'docker context use' elsewhere during the run cannot move it."""
         self._endpoint = dict(variables)
 
+    def _environment(self) -> dict:
+        environment = clean_environment()
+        if self._endpoint:
+            environment.pop("DOCKER_HOST", None)
+            environment.pop("DOCKER_CONTEXT", None)
+            environment.update(self._endpoint)
+        return environment
+
     def run(
         self,
         args: Sequence[str],
@@ -75,11 +83,7 @@ class Docker:
         for arg in args:
             if self._contains_secret(arg):
                 raise SecretInArgument(f"refused to run docker {args[0]}: an argument holds a generated value")
-        environment = clean_environment()
-        if self._endpoint:
-            environment.pop("DOCKER_HOST", None)
-            environment.pop("DOCKER_CONTEXT", None)
-            environment.update(self._endpoint)
+        environment = self._environment()
         environment.update(pass_values or {})
         try:
             completed = subprocess.run(
@@ -99,6 +103,21 @@ class Docker:
         if check and result.returncode != 0:
             raise DockerError(self.describe_failure(args, result))
         return result
+
+    def script(self, script: str, args: Sequence[str], timeout_seconds: float = DEFAULT_TIMEOUT_SECONDS) -> Completed:
+        """Runs a POSIX shell script of the repository that runs docker itself, with the same guard on its arguments
+        and the same environment as run(): the pinned endpoint and nothing that changes what Compose resolves. Its
+        output is returned unredacted, for the caller to read what it printed, and never put in an error message."""
+        for arg in args:
+            if self._contains_secret(arg):
+                raise SecretInArgument(f"refused to run {script}: an argument holds a generated value")
+        try:
+            completed = subprocess.run(["sh", script, *args], capture_output=True, env=self._environment(),
+                                       timeout=timeout_seconds)
+        except subprocess.TimeoutExpired as error:
+            raise DockerError(f"{script} did not finish within {timeout_seconds:g} s") from error
+        return Completed(completed.returncode, completed.stdout.decode("utf-8", "replace"),
+                         completed.stderr.decode("utf-8", "replace"))
 
     def text(self, *args: str, timeout_seconds: float = DEFAULT_TIMEOUT_SECONDS) -> str:
         return self.run(args, timeout_seconds=timeout_seconds).stdout.strip()

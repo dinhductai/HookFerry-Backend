@@ -1,5 +1,5 @@
-# HookFerry: PostgreSQL and RabbitMQ, and in the app profile the three services, the BFF, the Shell, Operations and
-# the Nginx edge in front of them, as an install runs them.
+# HookFerry: PostgreSQL and RabbitMQ, in the app profile the three services, the BFF, the Shell, Operations and the
+# Nginx edge in front of them, as an install runs them, and in the auth profile Keycloak (M1-2).
 # During development, combine it with docker-compose.dev.yml; README.md lists the exact commands.
 # Secrets come from deploy/.env (git-ignored, created from .env.example). A missing value stops Compose.
 # Compose resolves the variables of every service, in every profile, before it merges the files: a value this file
@@ -253,16 +253,28 @@ services:
     image: nginx:1.30.8-alpine@sha256:8eb04fe3b385090e9aa02961f77398ad09b6bf33ab07f6669a5bb7acce22c0d3
     command: ["nginx", "-c", "/etc/nginx/hookferry/edge.conf", "-g", "daemon off;"]
     mem_limit: ${HOOKFERRY_EDGE_MEMORY:-128m}
+    # The dashboard listens on the published port inside the container too (M1-2): the image's start step writes its
+    # listen lines from deploy/nginx/templates into /etc/nginx/generated, in memory. Only this variable is substituted.
+    environment:
+      HOOKFERRY_DASHBOARD_PORT: ${HOOKFERRY_DASHBOARD_PORT:-8080}
+      NGINX_ENVSUBST_TEMPLATE_DIR: /etc/nginx/hookferry/templates
+      NGINX_ENVSUBST_OUTPUT_DIR: /etc/nginx/generated
+      NGINX_ENVSUBST_FILTER: ^HOOKFERRY_DASHBOARD_PORT$$
+    tmpfs:
+      - /tmp:size=8m
+      - /etc/nginx/generated:size=64k,uid=101,gid=101,mode=0755
     volumes:
       - ./nginx:/etc/nginx/hookferry:ro
     ports:
-      - "127.0.0.1:${HOOKFERRY_DASHBOARD_PORT:-8080}:8080"
+      - "127.0.0.1:${HOOKFERRY_DASHBOARD_PORT:-8080}:${HOOKFERRY_DASHBOARD_PORT:-8080}"
       - "127.0.0.1:${HOOKFERRY_WEBHOOK_PORT:-8081}:8081"
     networks:
       edge:
         # A fixed address, the only one Ingestion trusts for X-Forwarded-For. It lies outside the network's ip_range,
         # so no other container can be given it.
         ipv4_address: ${HOOKFERRY_EDGE_ADDRESS:-172.31.250.2}
+        # Keycloak's issuer host (M1-2): containers on the edge network reach the edge by the name the browser uses.
+        aliases: [hookferry.localhost]
     depends_on:
       shell:
         condition: service_healthy
@@ -277,6 +289,94 @@ services:
       # not, and each of those has its own health check.
       test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8079/status"]
       <<: *web-healthcheck
+
+  # Keycloak (M1-2, the auth profile): the identity provider for the dashboard's login (M1-3) and the services' tokens
+  # (M1-4). Nothing uses it yet. keycloak-database creates its database and role before every start, on a new or an
+  # existing PostgreSQL volume, and exits; Keycloak starts only if it succeeded.
+  keycloak-database:
+    profiles: [auth]
+    image: postgres:18.7-alpine@sha256:0115267ab5a509022df9319c77be365cef335adb71556c75f60f5360ee247e71
+    restart: "no"
+    user: "70:70"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    logging: *logging
+    entrypoint: ["sh", "/hookferry/create-database.sh"]
+    environment:
+      PGPASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in deploy/.env}
+      KEYCLOAK_DB_PASSWORD: ${KEYCLOAK_DB_PASSWORD:-}
+    # The postgres image declares a volume for its data directory; this tmpfs takes its place, so no anonymous volume is
+    # left behind. The service only runs psql against the postgres service.
+    tmpfs:
+      - /var/lib/postgresql:size=1m,uid=70,gid=70,mode=0700
+    volumes:
+      - ./keycloak/create-database.sh:/hookferry/create-database.sh:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  # Keycloak's production mode from an optimized build (deploy/keycloak/Dockerfile), with the hookferry realm imported
+  # at its first start. The issuer is http://hookferry.localhost:<dashboard port>/auth/realms/hookferry for the browser
+  # and for containers alike: the edge carries that name on the edge network. The admin console answers only on
+  # 127.0.0.1:8180, never through the edge. Its first administrator is created by deploy/keycloak/install.sh: no
+  # account exists before, and none has a default password.
+  keycloak:
+    profiles: [auth]
+    image: ${HOOKFERRY_KEYCLOAK_IMAGE:-hookferry-keycloak:local}
+    build:
+      context: ./keycloak
+    pull_policy: build
+    restart: unless-stopped
+    read_only: true
+    # Keycloak's temporary files and its transaction log, in memory: every lasting state is in its database.
+    tmpfs:
+      - /tmp:size=64m
+      - /opt/keycloak/data/tmp:size=64m,uid=1000,gid=0,mode=0770
+      - /opt/keycloak/data/transaction-logs:size=16m,uid=1000,gid=0,mode=0770
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    stop_grace_period: 30s
+    logging: *logging
+    mem_limit: ${HOOKFERRY_KEYCLOAK_MEMORY:-768m}
+    command: ["start", "--optimized", "--import-realm"]
+    environment:
+      KC_DB_URL: jdbc:postgresql://postgres:5432/hookferry_keycloak
+      KC_DB_USERNAME: keycloak_svc
+      KC_DB_PASSWORD: ${KEYCLOAK_DB_PASSWORD:-}
+      KC_HOSTNAME: http://hookferry.localhost:${HOOKFERRY_DASHBOARD_PORT:-8080}/auth
+      KC_HOSTNAME_ADMIN: http://127.0.0.1:${HOOKFERRY_KEYCLOAK_ADMIN_PORT:-8180}/auth
+      KC_HTTP_ENABLED: "true"
+      # Forwarding headers count only from the edge's fixed address. The admin port's requests come straight from
+      # Docker's port forwarding, so their headers are ignored.
+      KC_PROXY_HEADERS: xforwarded
+      KC_PROXY_TRUSTED_ADDRESSES: ${HOOKFERRY_EDGE_ADDRESS:-172.31.250.2}/32
+      KC_LOG_CONSOLE_OUTPUT: json
+      KC_SPI_STICKY_SESSION_ENCODER__INFINISPAN__SHOULD_ATTACH_ROUTE: "false"
+      # Read by the realm import (deploy/keycloak/realm/hookferry.json): the BFF's redirect and logout addresses.
+      HOOKFERRY_DASHBOARD_URL: http://hookferry.localhost:${HOOKFERRY_DASHBOARD_PORT:-8080}
+    ports:
+      - "127.0.0.1:${HOOKFERRY_KEYCLOAK_ADMIN_PORT:-8180}:8080"
+    networks: [default, edge]
+    healthcheck:
+      # The image has neither curl nor wget: bash asks for the realm's discovery document itself. Ready is 200: the
+      # management port's readiness check reports UP a moment before Keycloak stops answering 503 to requests.
+      test:
+        - CMD
+        - bash
+        - -c
+        - >-
+          exec 3<>/dev/tcp/127.0.0.1/8080
+          && printf 'GET /auth/realms/hookferry/.well-known/openid-configuration HTTP/1.0\r\n\r\n' >&3
+          && read -r status <&3 && [[ $$status == 'HTTP/1.'?' 200 '* ]]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 180s
+      start_interval: 3s
+    depends_on:
+      keycloak-database:
+        condition: service_completed_successfully
 
 networks:
   # PostgreSQL, RabbitMQ, Management and Delivery are on the default network only; the Shell and Operations on the edge

@@ -23,10 +23,10 @@ broadcast 10.1.255.255 dev eth0 table local proto kernel scope link src 10.1.0.4
 
 
 class SettingsTest(unittest.TestCase):
-    def test_derives_six_ports_and_the_edge_address_outside_the_range(self):
+    def test_derives_seven_ports_and_the_edge_address_outside_the_range(self):
         settings = Settings.parse(32100, "172.31.252.0/28")
 
-        self.assertEqual(list(settings.ports.values()), [32100, 32101, 32102, 32103, 32104, 32105])
+        self.assertEqual(list(settings.ports.values()), [32100, 32101, 32102, 32103, 32104, 32105, 32106])
         self.assertEqual(str(settings.edge_address), "172.31.252.2")
         self.assertEqual(str(settings.edge_ip_range), "172.31.252.8/29")
         self.assertNotIn(settings.edge_address, settings.edge_ip_range)

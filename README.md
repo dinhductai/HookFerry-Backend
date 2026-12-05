@@ -516,9 +516,10 @@ sed -n 's#^HOOKFERRY_DEV_SEED_TOKEN=\(.*\)#url = "http://127.0.0.1:8081/hooks/\1
 - **The body limit is 1 MiB, fixed in the edge:** 1,048,576 bytes are accepted, one more gets 413, with `Content-Length` or chunked. Raising `HOOKFERRY_INGESTION_MAX_BODY_BYTES` has no effect through the edge. The whole body is read into memory before Ingestion is contacted, never into a file.
 - A webhook is sent to Ingestion once and never retried by the edge. A 504 does not mean it was not stored: Ingestion may still commit it (TD-23), and the provider's retry then stores it twice.
 
-**8080, the dashboard,** only for `Host` `localhost` or `127.0.0.1` (any port; another `Host` gets 404, against DNS rebinding), and only `GET` and `HEAD` (405 with `Allow: GET, HEAD` otherwise):
+**8080, the dashboard,** only for `Host` `localhost`, `127.0.0.1` or `hookferry.localhost` (any port; another `Host` gets 404, against DNS rebinding), and only `GET` and `HEAD` (405 with `Allow: GET, HEAD` otherwise):
 - every `/api/…` path goes to the BFF, streamed (M1-1). The BFF relays its two routes to Delivery and answers any other path with its own 404 ([BFF](#bff-pass-through-to-delivery));
 - `/apps/operations/…` goes to Operations, with the prefix removed;
+- with the `auth` profile (M1-2), `/auth/realms/hookferry/…` goes to Keycloak, with `POST` allowed as well (405 with `Allow: GET, HEAD, POST` otherwise), and `/auth/resources/…` too; every other `/auth` path gets 404, Keycloak's admin console, master realm, health and metrics included ([Keycloak](#keycloak-the-auth-profile));
 - `/api` itself, `/api/…` in any other letter case, and every `/internal`, `/actuator`, `/v3`, `/hooks`, `/error` and `/apps` path, in any letter case, get 404;
 - everything else goes to the Shell, deep links included.
 
@@ -533,7 +534,7 @@ sed -n 's#^HOOKFERRY_DEV_SEED_TOKEN=\(.*\)#url = "http://127.0.0.1:8081/hooks/\1
 - `Host`, every other header and the header names Nginx would otherwise drop (a dot, a plus sign, an underscore) as sent;
 - a header line without a colon as a header with an empty value, where Tomcat alone answers 400 (TD-47).
 
-**Logs.** One JSON line per request: listener, method, a fixed route label (`webhook`, `api`, `operations`, `shell` or `refused`; `api` was `delivery-api` before M1-1), status, sizes, durations, the client address and the correlation ID a service answered with. Never a path, query string, header or credential. Nginx's own messages are kept at `crit` only, because at `error` it quotes the request line, token and query string included; that reduces what is written, it does not redact it. The Shell and Operations log no requests, in images built from HookFerry-Frontend's S13 revision or later.
+**Logs.** One JSON line per request: listener, method, a fixed route label (`webhook`, `api`, `operations`, `shell`, `auth`, `auth-resources` or `refused`; `api` was `delivery-api` before M1-1), status, sizes, durations, the client address and the correlation ID a service answered with. Never a path, query string, header or credential. Nginx's own messages are kept at `crit` only, because at `error` it quotes the request line, token and query string included; that reduces what is written, it does not redact it. The Shell and Operations log no requests, in images built from HookFerry-Frontend's S13 revision or later.
 
 **Networks.** PostgreSQL, RabbitMQ, Management and Delivery are on Compose's `default` network only; the Shell and Operations on the `edge` network only; Ingestion and the BFF on both. Since M1-1 only the BFF, among the containers on the edge network, reaches Delivery. This separates by membership only, not by authorization: every container on a network can reach the others on it directly, whatever the edge routes, so the Shell can reach Ingestion's and the BFF's Actuator endpoints, and through the BFF Delivery's two query routes, and the BFF can reach PostgreSQL, RabbitMQ and Management without credentials for them (TD-58). The stack run checks that the edge and the Shell get no TCP connection to Delivery's address (E7). `HOOKFERRY_EDGE_SUBNET`, `HOOKFERRY_EDGE_IP_RANGE` and `HOOKFERRY_EDGE_ADDRESS` move the edge network if its subnet collides with one on this machine; the address must stay outside the range. `python deploy/verify/verify_stack.py preflight --edge-subnet <a /28>` checks a subnet first, creating nothing: it exits 2 if the subnet overlaps a Docker network or, on Linux, a host route (TD-49).
 
@@ -543,6 +544,23 @@ sed -n 's#^HOOKFERRY_DEV_SEED_TOKEN=\(.*\)#url = "http://127.0.0.1:8081/hooks/\1
 - `docker compose … stop delivery-service` stops Delivery alone: the edge and the BFF keep running, and the BFF answers 502 for its routes until Delivery is back, or 504 after its 2 s connect timeout while it still holds the stopped container's address. After Delivery is recreated at another address, the BFF keeps trying the old one until its JVM looks the name up again; it needs no restart. In two stack runs (D8) it relayed again about 25 s after the recreation began, 10 to 13 s after the new Delivery first answered.
 - The edge gets 15 s. That does not cover a request waiting on a slow service (up to 60 s): it is cut when the edge is killed, and Ingestion may still store it.
 - **One app alone,** for example a new Operations build: `HOOKFERRY_OPERATIONS_IMAGE=hookferry-operations:<tag> docker compose … --profile app up -d --no-deps --wait operations`. The Shell and the edge keep running; the edge finds the new container within 5 s, and the next page load uses the new remote. A tab opened before may fail to load a chunk the new build no longer has; reloading it fixes that. A service is replaced the same way (`up -d --no-deps --wait delivery-service`).
+
+### Keycloak: the `auth` profile
+
+M1-2 adds Keycloak 26.8.2 in the opt-in `auth` profile ([ADR 0008](docs/adr/0008-keycloak-in-the-auth-profile-behind-the-edge.md)). Nothing uses it yet: the BFF's login comes in M1-3, token checks in the services in M1-4.
+
+- **`deploy/.env`** needs `KEYCLOAK_DB_PASSWORD`, added to `.env.example` in M1-2: the command in [Create `deploy/.env` once](#1-create-deployenv-once) adds it to an existing file. It is set at every start, so it can be changed later.
+- **Install once,** from the repository root in Git Bash, with the Compose command of the stack after the script's name:
+
+  ```bash
+  deploy/keycloak/install.sh docker compose -f deploy/docker-compose.yml --profile app --profile auth
+  ```
+
+  It starts Keycloak, creates its database `hookferry_keycloak` (owned by `keycloak_svc`, which no other role can open) and the realm `hookferry`, then creates the administrator `hookferry-admin` in the master realm with a one-time password. **The password is printed once, to that terminal, and stored nowhere:** sign in with it on <http://127.0.0.1:8180/auth/admin/> and Keycloak asks for a new one of at least 12 characters. Run again, the script changes nothing. There are no default credentials: until the script runs, Keycloak has no account at all.
+- **Afterwards,** add `--profile auth` to the usual commands. The `keycloak-database` service runs and exits before each start of Keycloak; `ps` shows it as exited.
+- **Addresses.** The issuer is `http://hookferry.localhost:8080/auth/realms/hookferry` (the dashboard's port). Browsers resolve `*.localhost` to this machine; containers on the edge network reach the edge under that name. The admin console listens on `127.0.0.1:8180` only (`HOOKFERRY_KEYCLOAK_ADMIN_PORT`), never through the edge.
+- **Protection.** Both realms lock an account for a while after 5 failed sign-ins and require passwords of 12 to 128 characters; the realm `hookferry` has no self-registration and no password reset by email.
+- **Limits.** A change to `deploy/keycloak/realm/hookferry.json` reaches only new installs (TD-63). `HOOKFERRY_DASHBOARD_PORT` may not be 8079 or 8081 (TD-66). Every `up` recreates Keycloak, keeping its data (TD-64). A lost password is recovered as Keycloak documents it: with Keycloak stopped, `kc.sh bootstrap-admin user` creates a temporary administrator who can set a new one. No script does that yet; M1-12's release runbook is to add one.
 
 ### Verify the whole stack
 
@@ -560,6 +578,7 @@ The frontend checkout must be at the revision in `deploy/verify/frontend-revisio
 | --- | --- |
 | Management, Ingestion, Delivery, BFF | 512 MiB each (`HOOKFERRY_<SERVICE>_MEMORY`, `HOOKFERRY_BFF_MEMORY` for the BFF); the JVM heap is 60 % of it |
 | Edge | 128 MiB (`HOOKFERRY_EDGE_MEMORY`) |
+| Keycloak (`auth` profile) | 768 MiB (`HOOKFERRY_KEYCLOAK_MEMORY`); about 500 MiB idle on 5 Dec 2026 |
 | Shell, Operations | 64 MiB each |
 | PostgreSQL, RabbitMQ | No limit in S13 |
 

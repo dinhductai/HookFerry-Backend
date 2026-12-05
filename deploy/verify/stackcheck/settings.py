@@ -1,11 +1,11 @@
-"""Where one run listens: six loopback ports from a base, and the edge network's /28."""
+"""Where one run listens: seven loopback ports from a base, and the edge network's /28."""
 
 import ipaddress
 from dataclasses import dataclass
 
 DEFAULT_PORT_BASE = 32100  # below Linux's ephemeral range (32768-60999)
 DEFAULT_EDGE_SUBNET = "172.31.252.0/28"
-PORT_NAMES = ("dashboard", "webhook", "postgres", "amqp", "rabbitmq_ui", "destination")
+PORT_NAMES = ("dashboard", "webhook", "postgres", "amqp", "rabbitmq_ui", "destination", "keycloak_admin")
 
 
 class SettingsError(ValueError):
@@ -20,7 +20,7 @@ class Settings:
     @staticmethod
     def parse(port_base: int = DEFAULT_PORT_BASE, edge_subnet: str = DEFAULT_EDGE_SUBNET) -> "Settings":
         if not 1024 < port_base <= 65535 - len(PORT_NAMES):
-            raise SettingsError(f"--port-base must leave six ports between 1025 and 65535, not {port_base}")
+            raise SettingsError(f"--port-base must leave {len(PORT_NAMES)} ports between 1025 and 65535, not {port_base}")
         try:
             subnet = ipaddress.IPv4Network(edge_subnet, strict=True)
         except ValueError as error:
@@ -54,6 +54,7 @@ class Settings:
             "HOOKFERRY_RABBITMQ_PORT": str(self.port("amqp")),
             "HOOKFERRY_RABBITMQ_UI_PORT": str(self.port("rabbitmq_ui")),
             "HOOKFERRY_TEST_DESTINATION_PORT": str(self.port("destination")),
+            "HOOKFERRY_KEYCLOAK_ADMIN_PORT": str(self.port("keycloak_admin")),
             "HOOKFERRY_EDGE_SUBNET": str(self.edge_subnet),
             "HOOKFERRY_EDGE_IP_RANGE": str(self.edge_ip_range),
             "HOOKFERRY_EDGE_ADDRESS": str(self.edge_address),

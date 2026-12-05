@@ -35,20 +35,21 @@ python deploy/verify/verify_stack.py run --frontend ../HookFerry-Frontend --evid
 1. Refuses before creating anything when:
    - an image pin is broken;
    - the frontend checkout is at another revision or has changes;
-   - one of its six ports (32100 to 32105) or its edge subnet (`172.31.252.0/28`) is in use, or another run holds them.
+   - one of its seven ports (32100 to 32106) or its edge subnet (`172.31.252.0/28`) is in use, or another run holds them.
 
    `--port-base` and `--edge-subnet` choose others, so two runs can work side by side.
-2. Builds the six images: the services and the BFF from this checkout, the Shell and Operations from the frontend checkout. Each is tagged `hookferry-<app>:verify-<run ID>`.
-3. Starts them in its own Compose project, `hookferry-verify-<run ID>`, with generated secrets. They reach Compose through a temporary env file (mode 0600) outside both checkouts, never through an argument, and are never printed.
-4. Runs five phases, `--phases` choosing a subset:
+2. Builds the seven images: the services, the BFF and Keycloak (M1-2) from this checkout, the Shell and Operations from the frontend checkout. Each is tagged `hookferry-<app>:verify-<run ID>`.
+3. Starts them, with the `app` and `auth` profiles, in its own Compose project, `hookferry-verify-<run ID>`, with generated secrets. They reach Compose through a temporary env file (mode 0600) outside both checkouts, never through an argument, and are never printed.
+4. Runs six phases, `--phases` choosing a subset:
 
 | Phase | Checks |
 | --- | --- |
-| `infra` | B: images pinned, unprivileged, no secret inside. I: the init script, three databases and their isolation with real passwords, RabbitMQ on new volumes, its topology, loopback ports, each container's variables |
+| `infra` | B: images pinned, unprivileged, no secret inside. I: the init script, four databases (Keycloak's since M1-2) and their isolation with real passwords, RabbitMQ on new volumes, its topology, loopback ports, each container's variables |
+| `auth` | A1–A6 (M1-2): `deploy/keycloak/install.sh` creates `hookferry-admin` and prints its one-time password once, which is then redacted like the other secrets; the accounts, the required password change, brute-force detection and the password policy in both realms, read from Keycloak's database; no default credentials; the same issuer through the edge, from the BFF's container and on the admin port; every `/auth` path but the realm's and the resources' refused by the edge; the admin console on its loopback port. A second run of the script changes nothing |
 | `flow` | S1–S15: the 15 steps below, read from the stored data by event ID and Broker Message ID. T1: one correlation ID through the edge, Ingestion and Delivery. T2: the dashboard's two query routes through the edge and the BFF to Delivery, one correlation ID in the edge's and the BFF's logs (M1-1) |
 | `edge` | E1–E8: the edge's routing, limits, framing, forwarding and logs, over raw sockets |
 | `outages` | D1–D7: durable acceptance and recovery (section 6). D8: Delivery recreated at another address while the BFF keeps running; the BFF must reach it again without a restart, and the run records how long that took (M1-1) |
-| `persistence` | I12: `down` and `up` on the same volumes keep every row, compared by identifier: databases, roles, the endpoint, events with the SHA-256 of their stored bodies, outbox records, processed messages, runs and attempts, plus the broker's vhosts, users and queues. A message accepted while Delivery was stopped waits in the queue across `down` and `up`; afterwards it is consumed under the same Broker Message ID |
+| `persistence` | I12: `down` and `up` on the same volumes keep every row, compared by identifier: databases, roles, the endpoint, events with the SHA-256 of their stored bodies, outbox records, processed messages, runs and attempts, plus the broker's vhosts, users and queues. A message accepted while Delivery was stopped waits in the queue across `down` and `up`; afterwards it is consumed under the same Broker Message ID. Keycloak's realms, accounts and clients (a client secret by its SHA-256) are kept too, and the install script changes nothing (A7) |
 
 5. Scans every container's log and its own output for the secrets, the token and two markers (X2, X3).
    - It fails closed: a log `docker logs` cannot read, a service without any log read, or a scan that never completed before cleanup fails X2. An unread log is never counted as a clean one.

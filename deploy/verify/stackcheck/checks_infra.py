@@ -7,7 +7,8 @@ import sys
 from pathlib import Path
 
 from . import httpraw
-from .context import DELIVERY_DB, INGESTION_DB, MANAGEMENT_DB, Context
+from .checks_auth import ADMIN_PASSWORD_NAME
+from .context import DELIVERY_DB, INGESTION_DB, KEYCLOAK_DB, MANAGEMENT_DB, Context
 from .poll import wait_until
 from .run import LABEL
 from .secret_values import SECRET_NAMES
@@ -15,9 +16,10 @@ from .secret_values import SECRET_NAMES
 SERVICES = ("management-service", "ingestion-service", "delivery-service", "bff-service")
 WEB = ("shell", "operations", "edge")
 ROLES = {"management_svc": "MANAGEMENT_DB_PASSWORD", "ingestion_svc": "INGESTION_DB_PASSWORD",
-         "delivery_svc": "DELIVERY_DB_PASSWORD"}
-OWNED_DATABASE = {"management_svc": MANAGEMENT_DB, "ingestion_svc": INGESTION_DB, "delivery_svc": DELIVERY_DB}
-DATABASES = (MANAGEMENT_DB, INGESTION_DB, DELIVERY_DB, "postgres")
+         "delivery_svc": "DELIVERY_DB_PASSWORD", "keycloak_svc": "KEYCLOAK_DB_PASSWORD"}
+OWNED_DATABASE = {"management_svc": MANAGEMENT_DB, "ingestion_svc": INGESTION_DB, "delivery_svc": DELIVERY_DB,
+                  "keycloak_svc": KEYCLOAK_DB}
+DATABASES = (MANAGEMENT_DB, INGESTION_DB, DELIVERY_DB, KEYCLOAK_DB, "postgres")
 INIT_SCRIPT = "deploy/postgres/init/10-databases.sh"
 MIB = 1024 * 1024
 
@@ -33,14 +35,27 @@ EXPECTED_VARIABLES = {
     "delivery-service": _SERVICE_COMMON | _BROKER_CLIENT | {"DELIVERY_DB_PASSWORD", "HOOKFERRY_DELIVERY_ALLOWED_HOSTS"},
     # No secret, database or broker: only where Delivery is.
     "bff-service": {"SERVER_ADDRESS", "SERVER_PORT", "HOOKFERRY_DELIVERY_URL"},
-    "shell": set(), "operations": set(), "edge": set(),
+    # Keycloak (M1-2): its database, its two addresses, the edge as the only proxy, and the BFF's redirect address.
+    "keycloak": {"KC_DB_URL", "KC_DB_USERNAME", "KC_DB_PASSWORD", "KC_HOSTNAME", "KC_HOSTNAME_ADMIN", "KC_HTTP_ENABLED",
+                 "KC_PROXY_HEADERS", "KC_PROXY_TRUSTED_ADDRESSES", "KC_LOG_CONSOLE_OUTPUT",
+                 "KC_SPI_STICKY_SESSION_ENCODER__INFINISPAN__SHOULD_ATTACH_ROUTE", "HOOKFERRY_DASHBOARD_URL"},
+    "keycloak-database": {"PGPASSWORD", "KEYCLOAK_DB_PASSWORD"},
+    "shell": set(), "operations": set(),
+    # Only the dashboard's port, for its listen lines (M1-2), and the Nginx image's settings that write them.
+    "edge": {"HOOKFERRY_DASHBOARD_PORT", "NGINX_ENVSUBST_TEMPLATE_DIR", "NGINX_ENVSUBST_OUTPUT_DIR",
+             "NGINX_ENVSUBST_FILTER"},
 }
 HARDENING = {  # user, memory limit
     "management-service": ("10001:10001", 512 * MIB), "ingestion-service": ("10001:10001", 512 * MIB),
     "delivery-service": ("10001:10001", 512 * MIB), "bff-service": ("10001:10001", 512 * MIB),
     "shell": ("101:101", 64 * MIB),
     "operations": ("101:101", 64 * MIB), "edge": ("101:101", 128 * MIB),
+    "keycloak": ("1000", 768 * MIB),
 }
+# Containers that run once and exit: they must have exited with 0, not be running.
+ONE_SHOT = ("keycloak-database",)
+# Published ports besides the edge's: Keycloak's admin console (M1-2), on 127.0.0.1 only.
+ADMIN_PORTS = {"keycloak": "8080/tcp"}
 
 
 # --------------------------------------------------------------------------------------------------------------------
@@ -87,15 +102,25 @@ def check_containers(ctx: Context) -> None:
     for service, user in (("rabbitmq", "100:101"), ("test-destination", "65534:65534")):
         actual = ctx.stack.inspect(service)["Config"].get("User")
         ctx.report.check("B3", f"{service} runs as {user}", actual == user, actual)
+    info = ctx.stack.inspect("keycloak-database")
+    host = info["HostConfig"]
+    hardened = (info["Config"].get("User") == "70:70" and host.get("ReadonlyRootfs") and host.get("CapDrop") == ["ALL"]
+                and "no-new-privileges:true" in (host.get("SecurityOpt") or []))
+    ctx.report.check("B3", "keycloak-database: user 70:70, read-only root, no capabilities, no-new-privileges", hardened)
 
     published, wrong = [], []
     for service in ctx.stack.services():
         ports = ctx.stack.inspect(service)["NetworkSettings"].get("Ports") or {}
         bindings = [(port, b.get("HostIp"), b.get("HostPort")) for port, items in ports.items() for b in (items or [])]
-        if bindings and service in HARDENING and service != "edge":
+        if service in ADMIN_PORTS:
+            extra = [binding for binding in bindings if binding[0] != ADMIN_PORTS[service]]
+            if extra or len(bindings) != 1:
+                published.append(f"{service} publishes {bindings}")
+        elif bindings and service in HARDENING and service != "edge":
             published.append(f"{service} publishes {bindings}")
         wrong += [f"{service} {port} on {ip}:{host_port}" for port, ip, host_port in bindings if ip != "127.0.0.1"]
-    ctx.report.check("I7", "every published port is on 127.0.0.1; no service, Shell or Operations port is published",
+    ctx.report.check("I7", "every published port is on 127.0.0.1; no service, Shell or Operations port is published; "
+                           "Keycloak publishes its admin console's port only",
                      not published and not wrong, published + wrong)
 
     for service, expected in EXPECTED_VARIABLES.items():
@@ -131,7 +156,8 @@ def check_databases(ctx: Context) -> None:
     owners = ctx.stack.psql("postgres", "select datname || ' ' || pg_get_userbyid(datdba) from pg_database "
                                         "where datname like 'hookferry_%' order by 1").splitlines()
     expected = sorted(f"{database} {role}" for role, database in OWNED_DATABASE.items())
-    ctx.report.check("I2", "three databases, each owned by its service's role", owners == expected, owners)
+    ctx.report.check("I2", f"{len(expected)} databases, each owned by its service's role (Keycloak's included)",
+                     owners == expected, owners)
     roles = ctx.stack.psql("postgres", "select format('%s super=%s createdb=%s createrole=%s login=%s', rolname, "
                                        "rolsuper::text, rolcreatedb::text, rolcreaterole::text, rolcanlogin::text) "
                                        "from pg_roles where rolname like '%\\_svc' order by rolname").splitlines()
@@ -143,12 +169,13 @@ def check_databases(ctx: Context) -> None:
 _ISOLATION_SCRIPT = r"""
 try() { out=$(PGPASSWORD="$4" psql -X -h postgres -U "$2" -d "$3" -tAc 'select 1' 2>&1); rc=$?
         printf '%s %s %s %s %s\n' "$1" "$2" "$3" "$rc" "$(printf '%s' "$out" | tr '\n' ' ' | cut -c1-200)"; }
-for db in hookferry_management hookferry_ingestion hookferry_delivery postgres; do
+for db in hookferry_management hookferry_ingestion hookferry_delivery hookferry_keycloak postgres; do
   try own management_svc "$db" "$MANAGEMENT_DB_PASSWORD"
   try own ingestion_svc "$db" "$INGESTION_DB_PASSWORD"
   try own delivery_svc "$db" "$DELIVERY_DB_PASSWORD"
+  try own keycloak_svc "$db" "$KEYCLOAK_DB_PASSWORD"
 done
-for role in management_svc ingestion_svc delivery_svc; do try wrong "$role" postgres not-the-password; done
+for role in management_svc ingestion_svc delivery_svc keycloak_svc; do try wrong "$role" postgres not-the-password; done
 try superuser postgres postgres "$POSTGRES_PASSWORD"
 """
 
@@ -167,7 +194,7 @@ def classify(exit_code: str, output: str) -> str:
 def isolation_matrix(ctx: Context) -> list[tuple[str, str, str, str]]:
     """(attempt kind, role, database, result) for every role and database, from a helper container on the project
     network. The passwords reach it as variables of the docker CLI's environment, never as arguments."""
-    names = ("MANAGEMENT_DB_PASSWORD", "INGESTION_DB_PASSWORD", "DELIVERY_DB_PASSWORD", "POSTGRES_PASSWORD")
+    names = (*ROLES.values(), "POSTGRES_PASSWORD")
     args = ["run", "--rm", "--name", ctx.probe_name(), "--label", f"{LABEL}={ctx.run_id}",
             "--network", f"{ctx.stack.project}_default", "--entrypoint", "sh"]
     for name in names:
@@ -190,8 +217,10 @@ def check_isolation(ctx: Context) -> None:
     allowed = sorted(f"{role}->{db}" for (role, db), result in own.items() if result == "allowed")
     refused = [f"{role}->{db}" for (role, db), result in own.items() if result == "42501"]
     expected = sorted(f"{role}->{db}" for role, db in OWNED_DATABASE.items())
-    ctx.report.check("I3", "each role opens its own database only: 3 allowed, 9 refused with 42501 (passwords with "
-                           "special characters)", allowed == expected and len(refused) == 9 and len(own) == 12,
+    attempts = len(ROLES) * len(DATABASES)
+    ctx.report.check("I3", f"each role opens its own database only: {len(expected)} allowed, "
+                           f"{attempts - len(expected)} refused with 42501 (passwords with special characters)",
+                     allowed == expected and len(refused) == attempts - len(expected) and len(own) == attempts,
                      f"allowed {allowed}, refused {len(refused)} of {len(own) - len(allowed)}")
     wrong = {role: result for kind, role, _, result in rows if kind == "wrong"}
     ctx.report.check("I3", "each role with a wrong password is refused with 28P01",
@@ -291,9 +320,14 @@ def check_destination(ctx: Context) -> None:
 
 
 def check_ready(ctx: Context) -> None:
-    states = {service: ctx.stack.health(service) for service in ctx.stack.services()}
+    states = {service: ctx.stack.health(service) for service in ctx.stack.services() if service not in ONE_SHOT}
     not_ready = {service: state for service, state in states.items() if state != "running healthy"}
-    ctx.report.check("I9", f"all {len(states)} containers are running and healthy", not not_ready, not_ready)
+    ctx.report.check("I9", f"all {len(states)} long-running containers are running and healthy", not not_ready, not_ready)
+    for service in ONE_SHOT:
+        state = ctx.stack.state(service)
+        ctx.report.check("I9", f"{service} ran once and exited with 0",
+                         state.get("Status") == "exited" and state.get("ExitCode") == 0,
+                         f"{state.get('Status')} {state.get('ExitCode')}")
 
 
 def check_env_file(ctx: Context, env_file: Path) -> None:
@@ -328,7 +362,7 @@ def check_logs(ctx: Context) -> None:
                      not missing, missing)
     problems = []
     for container_id, (service, text) in sorted(ctx.collected_logs.items(), key=lambda item: item[1][0]):
-        found = ctx.redactor.find(text, SECRET_NAMES + ("QUERY_MARKER",))
+        found = ctx.redactor.find(text, SECRET_NAMES + (ADMIN_PASSWORD_NAME, "QUERY_MARKER"))
         if service != "test-destination":
             found.update(ctx.redactor.find(text, ("BODY_MARKER",)))
         if found:

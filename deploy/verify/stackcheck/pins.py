@@ -29,6 +29,8 @@ SERVICE_DOCKERFILES = (
     "delivery-service/Dockerfile",
     "bff-service/Dockerfile",
 )
+# Keycloak's image (M1-2): its build and run stages use the same base image.
+KEYCLOAK_DOCKERFILE = "deploy/keycloak/Dockerfile"
 FRONTEND_DOCKERFILES = ("apps/shell/Dockerfile", "apps/operations/Dockerfile")
 
 
@@ -96,6 +98,10 @@ def check_pins(root: Path, frontend: Optional[Path] = None) -> tuple[list[Pin], 
     dockerfile_pins: list[Pin] = []
     for file in SERVICE_DOCKERFILES:
         dockerfile_pins += parse_pins(file, dockerfile_references((root / file).read_text(encoding="utf-8")), problems)
+    keycloak_pins = parse_pins(KEYCLOAK_DOCKERFILE,
+                               dockerfile_references((root / KEYCLOAK_DOCKERFILE).read_text(encoding="utf-8")), problems)
+    if len({f"{pin.tag}@{pin.digest}" for pin in keycloak_pins}) > 1:
+        problems.append(Problem(KEYCLOAK_DOCKERFILE, "the build and run stages use different Keycloak images"))
     frontend_pins: list[Pin] = []
     if frontend is not None:
         for file in FRONTEND_DOCKERFILES:
@@ -122,7 +128,7 @@ def check_pins(root: Path, frontend: Optional[Path] = None) -> tuple[list[Pin], 
         elif pin.digest != expected:
             problems.append(Problem(pin.file, f"{pin.name}@{pin.digest[:19]}... differs from Compose's {expected[:19]}..."))
 
-    return compose + dockerfile_pins + frontend_pins + test_pins, problems
+    return compose + dockerfile_pins + keycloak_pins + frontend_pins + test_pins, problems
 
 
 def frontend_revision_problem(root: Path) -> Optional[str]:
