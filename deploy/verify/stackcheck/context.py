@@ -21,6 +21,7 @@ from .secret_values import Redactor
 from .settings import Settings
 
 INGESTION_DB, DELIVERY_DB, MANAGEMENT_DB = "hookferry_ingestion", "hookferry_delivery", "hookferry_management"
+KEYCLOAK_DB = "hookferry_keycloak"
 UUID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
 QUEUE = "delivery.events"
 

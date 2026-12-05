@@ -25,7 +25,7 @@ LABEL = "io.github.dinhductai.hookferry.verify"
 COMPOSE_PROJECT_LABEL = "com.docker.compose.project"
 PROJECT_PREFIX = "hookferry-verify-"
 RUN_ID_PATTERN = re.compile(r"^\d{8}t\d{6}-[0-9a-f]{6}$")  # Compose project names are lower case
-APP_IMAGES = ("management", "ingestion", "delivery", "bff", "shell", "operations")
+APP_IMAGES = ("management", "ingestion", "delivery", "bff", "shell", "operations", "keycloak")
 STOP_TIMEOUT_SECONDS = 70  # the services' 60 s grace period, plus a margin
 
 
@@ -326,7 +326,8 @@ def compare_snapshots(before: dict, after: dict, pinned_digests: set[str]) -> Sn
 
 
 class Stack:
-    """The run's Compose project: both Compose files, the run's env file and its labelling override."""
+    """The run's Compose project: both Compose files, the run's env file and its labelling override, with the app and
+    auth profiles: every run checks the stack with Keycloak (M1-2)."""
 
     def __init__(self, docker: Docker, repo_root: Path, run_id: str, env_file: Path, override_file: Path):
         self.docker = docker
@@ -344,7 +345,18 @@ class Stack:
         base = ["compose", "-p", self.project, "--env-file", str(self._env_file)]
         for file in self._files if with_override else self._files[:-1]:
             base += ["-f", str(file)]
-        return self.docker.run([*base, "--profile", "app", *args], check=check, timeout_seconds=timeout_seconds)
+        return self.docker.run([*base, *self.profiles(), *args], check=check, timeout_seconds=timeout_seconds)
+
+    def compose_command(self) -> list[str]:
+        """The whole Compose command of the project, for a script that runs Compose itself: no secret in it."""
+        command = ["docker", "compose", "-p", self.project, "--env-file", str(self._env_file)]
+        for file in self._files:
+            command += ["-f", str(file)]
+        return command + self.profiles()
+
+    @staticmethod
+    def profiles() -> list[str]:
+        return ["--profile", "app", "--profile", "auth"]
 
     def services(self, with_override: bool = True) -> list[str]:
         """Service names only; never the resolved configuration, which holds the secrets."""

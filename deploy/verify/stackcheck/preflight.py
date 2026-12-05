@@ -200,7 +200,7 @@ def run_preflight(report: Report, docker: Docker, settings: Settings, run_id: st
 
     busy = [problem for port in settings.ports.values() if (problem := port_problem(port))]
     outcome.refusals += busy
-    report.check("P2", f"ports {settings.port_base}-{settings.port_base + 5} are free on 127.0.0.1", not busy, busy)
+    report.check("P2", f"ports {settings.port_base}-{settings.port_base + len(settings.ports) - 1} are free on 127.0.0.1", not busy, busy)
 
     resources = list_resources(docker)
     collisions = network_collisions(settings.edge_subnet, resources["networks"])
