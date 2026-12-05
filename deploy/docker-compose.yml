@@ -253,16 +253,28 @@ services:
     image: nginx:1.30.8-alpine@sha256:8eb04fe3b385090e9aa02961f77398ad09b6bf33ab07f6669a5bb7acce22c0d3
     command: ["nginx", "-c", "/etc/nginx/hookferry/edge.conf", "-g", "daemon off;"]
     mem_limit: ${HOOKFERRY_EDGE_MEMORY:-128m}
+    # The dashboard listens on the published port inside the container too (M1-2): the image's start step writes its
+    # listen lines from deploy/nginx/templates into /etc/nginx/generated, in memory. Only this variable is substituted.
+    environment:
+      HOOKFERRY_DASHBOARD_PORT: ${HOOKFERRY_DASHBOARD_PORT:-8080}
+      NGINX_ENVSUBST_TEMPLATE_DIR: /etc/nginx/hookferry/templates
+      NGINX_ENVSUBST_OUTPUT_DIR: /etc/nginx/generated
+      NGINX_ENVSUBST_FILTER: ^HOOKFERRY_DASHBOARD_PORT$$
+    tmpfs:
+      - /tmp:size=8m
+      - /etc/nginx/generated:size=64k,uid=101,gid=101,mode=0755
     volumes:
       - ./nginx:/etc/nginx/hookferry:ro
     ports:
-      - "127.0.0.1:${HOOKFERRY_DASHBOARD_PORT:-8080}:8080"
+      - "127.0.0.1:${HOOKFERRY_DASHBOARD_PORT:-8080}:${HOOKFERRY_DASHBOARD_PORT:-8080}"
       - "127.0.0.1:${HOOKFERRY_WEBHOOK_PORT:-8081}:8081"
     networks:
       edge:
         # A fixed address, the only one Ingestion trusts for X-Forwarded-For. It lies outside the network's ip_range,
         # so no other container can be given it.
         ipv4_address: ${HOOKFERRY_EDGE_ADDRESS:-172.31.250.2}
+        # Keycloak's issuer host (M1-2): containers on the edge network reach the edge by the name the browser uses.
+        aliases: [hookferry.localhost]
     depends_on:
       shell:
         condition: service_healthy

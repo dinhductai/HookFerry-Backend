@@ -1,0 +1,4 @@
+# Generated at start from this template (the Nginx image's envsubst step): the dashboard listens on the same port inside
+# the container as on this machine, so http://hookferry.localhost:<port> means the same from the browser and from
+# containers, which reach the edge by that name (M1-2, the Keycloak issuer).
+listen ${HOOKFERRY_DASHBOARD_PORT} default_server;

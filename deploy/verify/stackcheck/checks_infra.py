@@ -33,7 +33,10 @@ EXPECTED_VARIABLES = {
     "delivery-service": _SERVICE_COMMON | _BROKER_CLIENT | {"DELIVERY_DB_PASSWORD", "HOOKFERRY_DELIVERY_ALLOWED_HOSTS"},
     # No secret, database or broker: only where Delivery is.
     "bff-service": {"SERVER_ADDRESS", "SERVER_PORT", "HOOKFERRY_DELIVERY_URL"},
-    "shell": set(), "operations": set(), "edge": set(),
+    "shell": set(), "operations": set(),
+    # Only the dashboard's port, for its listen lines (M1-2), and the Nginx image's settings that write them.
+    "edge": {"HOOKFERRY_DASHBOARD_PORT", "NGINX_ENVSUBST_TEMPLATE_DIR", "NGINX_ENVSUBST_OUTPUT_DIR",
+             "NGINX_ENVSUBST_FILTER"},
 }
 HARDENING = {  # user, memory limit
     "management-service": ("10001:10001", 512 * MIB), "ingestion-service": ("10001:10001", 512 * MIB),

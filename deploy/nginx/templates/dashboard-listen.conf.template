@@ -1,0 +1,2 @@
+# Generated at start from this template: see dashboard-default-listen.conf.template.
+listen ${HOOKFERRY_DASHBOARD_PORT};
