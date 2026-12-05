@@ -14,6 +14,7 @@ from urllib.error import URLError
 from urllib.parse import quote
 
 from . import httpraw
+from .browser import Browser
 from .docker import Docker, DockerError
 from .report import Report
 from .run import Stack
@@ -52,6 +53,7 @@ class Context:
     probe_count: int = 0
     collected_logs: dict = None  # container ID -> (service, log text)
     unreadable_logs: list = field(default_factory=list)  # containers whose log 'docker logs' could not read
+    browser: Optional[Browser] = None  # signed in as the dashboard user (M1-3): checks_login.ensure_signed_in
 
     # ---- logs
 
@@ -118,8 +120,12 @@ class Context:
         accepted = Accepted(event_id, correlation_id, hashlib.sha256(body).hexdigest()) if event_id else None
         return response, accepted
 
-    def dashboard_get(self, target: str) -> httpraw.Response:
-        return httpraw.request(self.dashboard, "GET", target)
+    def dashboard_get(self, target: str, correlation_id: Optional[str] = None) -> httpraw.Response:
+        """A GET through the edge, with the signed-in browser's cookies once a phase has signed in: the BFF answers
+        /api/ only with a session (M1-3)."""
+        if self.browser is not None:
+            return self.browser.send("GET", target, correlation_id=correlation_id)
+        return httpraw.request(self.dashboard, "GET", target, correlation_id=correlation_id)
 
     def event_detail(self, event_id: str) -> Optional[dict]:
         response = self.dashboard_get(f"/api/delivery/events/{event_id}")
