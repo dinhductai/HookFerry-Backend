@@ -33,8 +33,12 @@ EXPECTED_VARIABLES = {
     "ingestion-service": _SERVICE_COMMON | _BROKER_CLIENT | {"INGESTION_DB_PASSWORD",
                                                              "SERVER_TOMCAT_REMOTEIP_INTERNAL_PROXIES"},
     "delivery-service": _SERVICE_COMMON | _BROKER_CLIENT | {"DELIVERY_DB_PASSWORD", "HOOKFERRY_DELIVERY_ALLOWED_HOSTS"},
-    # No secret, database or broker: only where Delivery is.
-    "bff-service": {"SERVER_ADDRESS", "SERVER_PORT", "HOOKFERRY_DELIVERY_URL"},
+    # No database or broker: where Delivery is, and since M1-3 its sign-in through Keycloak and its sessions in Redis.
+    "bff-service": {"SERVER_ADDRESS", "SERVER_PORT", "HOOKFERRY_DELIVERY_URL", "HOOKFERRY_ISSUER_URI",
+                    "HOOKFERRY_DASHBOARD_URL", "HOOKFERRY_BFF_CLIENT_SECRET", "HOOKFERRY_REDIS_HOST", "REDIS_PASSWORD",
+                    "HOOKFERRY_SESSION_IDLE_TIMEOUT", "HOOKFERRY_SESSION_ABSOLUTE_TIMEOUT", "HOOKFERRY_COOKIE_SECURE"},
+    # Redis (M1-3): its password only, under the name redis-cli reads.
+    "redis": {"REDISCLI_AUTH"},
     # Keycloak (M1-2): its database, its two addresses, the edge as the only proxy, and the BFF's redirect address.
     "keycloak": {"KC_DB_URL", "KC_DB_USERNAME", "KC_DB_PASSWORD", "KC_HOSTNAME", "KC_HOSTNAME_ADMIN", "KC_HTTP_ENABLED",
                  "KC_PROXY_HEADERS", "KC_PROXY_TRUSTED_ADDRESSES", "KC_LOG_CONSOLE_OUTPUT",
@@ -51,11 +55,13 @@ HARDENING = {  # user, memory limit
     "shell": ("101:101", 64 * MIB),
     "operations": ("101:101", 64 * MIB), "edge": ("101:101", 128 * MIB),
     "keycloak": ("1000", 768 * MIB),
+    "redis": ("999:1000", 64 * MIB),
 }
 # Containers that run once and exit: they must have exited with 0, not be running.
 ONE_SHOT = ("keycloak-database",)
-# Published ports besides the edge's: Keycloak's admin console (M1-2), on 127.0.0.1 only.
-ADMIN_PORTS = {"keycloak": "8080/tcp"}
+# Published ports besides the edge's: Keycloak's admin console (M1-2), and Redis for a BFF run from the IDE (M1-3, the
+# development file only), on 127.0.0.1 only.
+ADMIN_PORTS = {"keycloak": "8080/tcp", "redis": "6379/tcp"}
 
 
 # --------------------------------------------------------------------------------------------------------------------
@@ -64,7 +70,7 @@ ADMIN_PORTS = {"keycloak": "8080/tcp"}
 
 def check_images(ctx: Context, built: dict[str, str]) -> None:
     pinned_services = {"postgres": "postgres", "rabbitmq": "rabbitmq", "edge": "nginx",
-                       "test-destination": "wiremock/wiremock"}
+                       "test-destination": "wiremock/wiremock", "redis": "redis"}
     for service, name in pinned_services.items():
         image_id = ctx.stack.inspect(service)["Image"]
         digests = ctx.docker.json("image", "inspect", "--format", "{{json .RepoDigests}}", image_id) or []
@@ -120,7 +126,7 @@ def check_containers(ctx: Context) -> None:
             published.append(f"{service} publishes {bindings}")
         wrong += [f"{service} {port} on {ip}:{host_port}" for port, ip, host_port in bindings if ip != "127.0.0.1"]
     ctx.report.check("I7", "every published port is on 127.0.0.1; no service, Shell or Operations port is published; "
-                           "Keycloak publishes its admin console's port only",
+                           "Keycloak publishes its admin console's port only, Redis its own",
                      not published and not wrong, published + wrong)
 
     for service, expected in EXPECTED_VARIABLES.items():

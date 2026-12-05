@@ -45,6 +45,12 @@ class GenerationTest(unittest.TestCase):
         self.assertEqual(sorted(values), sorted(SECRET_NAMES))
         self.assertEqual(len(set(values.values())), len(SECRET_NAMES))
 
+    def test_redis_and_the_client_secret_get_url_safe_values(self):
+        values = generate_secrets()
+
+        for name in ("REDIS_PASSWORD", "HOOKFERRY_BFF_CLIENT_SECRET"):
+            self.assertRegex(values[name], r"^[A-Za-z0-9_-]{43,64}$", name)
+
 
 class EnvFileTest(unittest.TestCase):
     def test_values_round_trip_through_single_quotes(self):

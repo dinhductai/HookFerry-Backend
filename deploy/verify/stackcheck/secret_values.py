@@ -29,7 +29,11 @@ SECRET_NAMES = (
     "HOOKFERRY_INTERNAL_TOKEN",
     "HOOKFERRY_DEV_SEED_TOKEN",
     "KEYCLOAK_DB_PASSWORD",
+    "REDIS_PASSWORD",
+    "HOOKFERRY_BFF_CLIENT_SECRET",
 )
+# Values that Redis's configuration and install.sh take as letters, digits, "-" and "_" only (M1-3): generated as tokens.
+URL_SAFE_NAMES = ("REDIS_PASSWORD", "HOOKFERRY_BFF_CLIENT_SECRET")
 
 
 def generate_password(rng: secrets.SystemRandom = secrets.SystemRandom()) -> str:
@@ -49,7 +53,8 @@ def generate_token() -> str:
 def generate_secrets() -> dict[str, str]:
     values = {}
     for name in SECRET_NAMES:
-        values[name] = generate_token() if name.endswith("_TOKEN") else generate_password()
+        url_safe = name.endswith("_TOKEN") or name in URL_SAFE_NAMES
+        values[name] = generate_token() if url_safe else generate_password()
     return values
 
 
