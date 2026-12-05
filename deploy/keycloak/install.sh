@@ -11,8 +11,9 @@
 #      creates the administrator hookferry-admin with the admin role, a random one-time password and the required
 #      action to change it. It never changes an existing account;
 #   4. at every run (M1-3): sets the hookferry-bff client's secret from HOOKFERRY_BFF_CLIENT_SECRET, its redirect URI to
-#      <dashboard>/api/auth/callback, its scope to the role hookferry-admin and the realm roles in its ID tokens, and
-#      the realm's SSO timeouts to the BFF's defaults (30 minutes idle, 8 hours at most);
+#      <dashboard>/api/auth/callback, its scope to the role hookferry-admin and the realm roles in its ID tokens, the
+#      realm's SSO timeouts to the BFF's defaults (30 minutes idle, 8 hours at most), and turns off the realm's request
+#      for an email address and a name at sign-in;
 #   5. once (M1-3): creates the dashboard user, HOOKFERRY_DASHBOARD_USERNAME or operator, in the hookferry realm, with
 #      the role hookferry-admin, a random one-time password and the required action to change it;
 #   6. deletes the temporary account, also when a step failed;
@@ -131,6 +132,9 @@ fi
 
 # The realm's SSO session never ends before the BFF's: 30 minutes idle and 8 hours at most, the BFF's defaults.
 kcadm update realms/hookferry -s ssoSessionIdleTimeout=1800 -s ssoSessionMaxLifespan=28800
+# Keycloak 26 asks every user for an email address and a name at sign-in (the required action VERIFY_PROFILE). The
+# dashboard's operator account holds no personal data, so the realm does not ask.
+kcadm update authentication/required-actions/VERIFY_PROFILE -r hookferry -s enabled=false
 
 # The BFF's client: its secret, the BFF's callback, the one realm role its tokens may carry, and the realm roles in its
 # ID tokens, from which the BFF answers /api/session. The secret's JSON goes in on standard input.
