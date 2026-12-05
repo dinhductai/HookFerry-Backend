@@ -7,7 +7,7 @@ import sys
 from pathlib import Path
 
 from . import httpraw
-from .checks_auth import ADMIN_PASSWORD_NAME
+from .checks_auth import ADMIN_PASSWORD_NAME, DASHBOARD_ONE_TIME_PASSWORD_NAME, DASHBOARD_PASSWORD_NAME
 from .context import DELIVERY_DB, INGESTION_DB, KEYCLOAK_DB, MANAGEMENT_DB, Context
 from .poll import wait_until
 from .run import LABEL
@@ -368,7 +368,8 @@ def check_logs(ctx: Context) -> None:
                      not missing, missing)
     problems = []
     for container_id, (service, text) in sorted(ctx.collected_logs.items(), key=lambda item: item[1][0]):
-        found = ctx.redactor.find(text, SECRET_NAMES + (ADMIN_PASSWORD_NAME, "QUERY_MARKER"))
+        found = ctx.redactor.find(text, SECRET_NAMES + (ADMIN_PASSWORD_NAME, DASHBOARD_ONE_TIME_PASSWORD_NAME,
+                                                        DASHBOARD_PASSWORD_NAME, "QUERY_MARKER"))
         if service != "test-destination":
             found.update(ctx.redactor.find(text, ("BODY_MARKER",)))
         if found:

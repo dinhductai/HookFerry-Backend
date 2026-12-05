@@ -5,26 +5,31 @@ from stackcheck.httpraw import Response
 
 INSTALL_OUTPUT = """Starting Keycloak (the first start creates its database and imports the realm; this can take a few minutes)
 Creating a temporary bootstrap account (Keycloak is stopped meanwhile)
-Creating hookferry-admin and removing the temporary account
+Updating Keycloak, then removing the temporary account
 
 Keycloak's administrator: hookferry-admin
-One-time password (shown only now; Keycloak asks for a new one at the first sign-in): 0a1b2c3d4e5f
+One-time password of hookferry-admin (shown only now; Keycloak asks for a new one at the first sign-in): 0a1b2c3d4e5f
 Sign in on http://127.0.0.1:8180/auth/admin/
+The dashboard's user: operator
+One-time password of operator (shown only now; asked to change at the first sign-in): 9f8e7d6c5b4a
+Updated: the BFF client's secret, redirect URI, role scope and ID-token roles; the realm's SSO timeouts.
 """
 
 
 class OneTimePasswordTest(unittest.TestCase):
-    def test_reads_the_password_install_printed(self):
+    def test_reads_the_password_install_printed_for_each_account(self):
         self.assertEqual(one_time_password(INSTALL_OUTPUT), "0a1b2c3d4e5f")
+        self.assertEqual(one_time_password(INSTALL_OUTPUT, "operator"), "9f8e7d6c5b4a")
 
     def test_finds_none_when_the_account_already_existed(self):
-        self.assertIsNone(one_time_password("Keycloak's administrator hookferry-admin already exists: nothing changed.\n"))
+        self.assertIsNone(one_time_password("Keycloak's administrator hookferry-admin already exists: kept.\n"))
+        self.assertIsNone(one_time_password(INSTALL_OUTPUT.replace("of operator", "of other"), "operator"))
 
     def test_finds_none_when_two_were_printed(self):
         self.assertIsNone(one_time_password(INSTALL_OUTPUT + INSTALL_OUTPUT))
 
     def test_ignores_the_phrase_inside_another_line(self):
-        self.assertIsNone(one_time_password("echo One-time password: x\n"))
+        self.assertIsNone(one_time_password("echo One-time password of hookferry-admin (x): y\n"))
 
 
 class IssuerAndTokenErrorTest(unittest.TestCase):
