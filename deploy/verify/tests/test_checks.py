@@ -2,6 +2,8 @@ import unittest
 
 from stackcheck.checks_edge import ENTRYPOINT_LINE, resolved_addresses
 from stackcheck.checks_infra import classify
+from stackcheck.checks_outages import _delivery_down
+from stackcheck.httpraw import Response
 
 
 class EdgeLogTest(unittest.TestCase):
@@ -52,6 +54,29 @@ class IsolationResultTest(unittest.TestCase):
         self.assertEqual(classify("2", 'FATAL:  password authentication failed for user "ingestion_svc"'), "28P01")
         self.assertEqual(classify("2", "could not translate host name"), "other (exit 2)")
         self.assertEqual(classify("0", ""), "other (exit 0)")
+
+
+class DeliveryDownTest(unittest.TestCase):
+    """With Delivery stopped, the BFF answers, not the edge: the same Problem Details type, with a correlation ID."""
+
+    PROBLEM = [("content-type", "application/problem+json")]
+
+    def test_the_bffs_502_or_504_with_the_echoed_correlation_id(self):
+        for status, kind in ((502, "upstream-unavailable"), (504, "upstream-timeout")):
+            body = ('{"type":"urn:hookferry:problem:%s","status":%d,"correlationId":"c-1"}' % (kind, status)).encode()
+            response = Response(status, self.PROBLEM + [("x-correlation-id", "c-1")], body)
+
+            self.assertTrue(_delivery_down(response), status)
+
+    def test_not_the_edges_own_502_which_has_no_correlation_id(self):
+        body = b'{"type":"urn:hookferry:problem:upstream-unavailable","title":"Bad Gateway","status":502}'
+
+        self.assertFalse(_delivery_down(Response(502, self.PROBLEM, body)))
+
+    def test_not_a_correlation_id_other_than_the_echoed_one(self):
+        body = b'{"type":"urn:hookferry:problem:upstream-unavailable","status":502,"correlationId":"c-2"}'
+
+        self.assertFalse(_delivery_down(Response(502, self.PROBLEM + [("x-correlation-id", "c-1")], body)))
 
 
 if __name__ == "__main__":

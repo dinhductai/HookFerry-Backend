@@ -195,7 +195,7 @@ services:
       # The hosts deliveries may go to. localhost, the service's own default, reaches nothing from a container, so
       # an install that does not set it refuses every delivery instead of sending anywhere.
       HOOKFERRY_DELIVERY_ALLOWED_HOSTS: ${HOOKFERRY_DELIVERY_ALLOWED_HOSTS:-localhost}
-    networks: [default, edge]
+    # The default network only: the edge reaches Delivery's query API through the BFF (M1-1).
     depends_on:
       postgres:
         condition: service_healthy
@@ -204,9 +204,9 @@ services:
       management-service:
         condition: service_healthy
 
-  # The BFF (M1-1): Delivery's query API for the dashboard, not routed by the edge yet. It holds no secret and no
-  # database connection. It does not wait for Delivery: while Delivery is down, it answers 502 and finds it again once
-  # it is back.
+  # The BFF (M1-1): the dashboard's /api/ paths, relayed to Delivery's query API. It holds no secret and no database
+  # connection. It does not wait for Delivery: while Delivery is down, it answers 502 and finds it again once it is
+  # back.
   bff-service:
     <<: *service
     image: ${HOOKFERRY_BFF_IMAGE:-hookferry-bff:local}
@@ -270,7 +270,7 @@ services:
         condition: service_started
       ingestion-service:
         condition: service_started
-      delivery-service:
+      bff-service:
         condition: service_started
     healthcheck:
       # Its own status listener, on loopback inside the container: the edge is up even when a container behind it is
@@ -279,8 +279,8 @@ services:
       <<: *web-healthcheck
 
 networks:
-  # PostgreSQL, RabbitMQ and Management are on the default network only; the Shell and Operations on the edge network
-  # only; Ingestion, Delivery and the BFF on both. Docker networks separate by membership only: containers on the same
+  # PostgreSQL, RabbitMQ, Management and Delivery are on the default network only; the Shell and Operations on the edge
+  # network only; Ingestion and the BFF on both. Docker networks separate by membership only: containers on the same
   # network can reach each other directly, whatever the edge routes (ADR 0005). Change the subnet if it collides with a
   # network on this machine; the edge's address must lie in it and outside the ip_range.
   edge:

@@ -53,6 +53,15 @@ def _service_down(response) -> bool:
     return is_edge_problem(response, 502, "upstream-unavailable") or is_edge_problem(response, 504, "upstream-timeout")
 
 
+def _delivery_down(response) -> bool:
+    """The BFF's answer while Delivery is stopped (M1-1), passed on by the edge: 502 upstream-unavailable, or 504
+    upstream-timeout while the JVM still holds the gone container's address (it keeps a name's address for 30 s) and
+    the 2 s connect timeout expires. Unlike the edge's own, it carries the request's correlation ID."""
+    correlation_id = response.first("x-correlation-id")
+    return (_service_down(response) and correlation_id is not None
+            and response.json().get("correlationId") == correlation_id)
+
+
 def ingestion_crash(ctx: Context) -> None:
     """D1, D2: Ingestion is killed while an accepted event has not been published yet."""
     ctx.docker.run(["stop", ctx.stack.container("rabbitmq")])
@@ -113,8 +122,8 @@ def queued_while_delivery_down(ctx: Context) -> None:
                            "correlation ID", waiting is not None, f"{ctx.queue_counts()} ready/unacked")
     api = ctx.dashboard_get("/api/delivery/events")
     shell = ctx.dashboard_get("/")
-    ctx.report.check("D3", "the dashboard API answers 502 upstream-unavailable or 504 upstream-timeout (as in D1); "
-                           "the Shell is still served", _service_down(api) and shell.status == 200,
+    ctx.report.check("D3", "the BFF answers the dashboard API with 502 upstream-unavailable or 504 upstream-timeout, "
+                           "with its correlation ID; the Shell is still served", _delivery_down(api) and shell.status == 200,
                      f"{api.status}, {shell.status}")
 
     before = _started(ctx, "rabbitmq")
