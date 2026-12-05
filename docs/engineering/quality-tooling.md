@@ -74,15 +74,15 @@ The second job, `stack`, builds every image and runs the whole stack on the runn
 
 ## Image pins and Dependabot
 
-Every image is pinned as `name:tag@sha256:<digest>`, the multi-platform index digest. That holds for the Compose files, the three Dockerfiles and, by digest only, the Testcontainers images in `TestDatabase` and `TestBroker`. `python deploy/verify/verify_stack.py pins` (also in CI) fails when:
+Every image is pinned as `name:tag@sha256:<digest>`, the multi-platform index digest. That holds for the Compose files, the four Dockerfiles and, by digest only, the Testcontainers images in `TestDatabase` and `TestBroker`. `python deploy/verify/verify_stack.py pins` (also in CI) fails when:
 - an image reference is not pinned that way;
-- the three services' Dockerfiles use different JDK or JRE pins;
+- the services' Dockerfiles use different JDK or JRE pins;
 - a Testcontainers digest differs from Compose's for the same image;
 - an image in any Java test source has no digest, or is named by a plain string (`new GenericContainer<>("…")`, `.withImage("…")`) instead of a `DockerImageName.parse` constant pinned by digest;
 - `deploy/verify/frontend-revision` is not a full commit SHA.
 
 `.github/dependabot.yml` adds two weekly entries, each opening one grouped pull request with `build:` commits:
-- `docker`, for the three Dockerfiles. It ignores new Temurin majors.
+- `docker`, for the four Dockerfiles. It ignores new Temurin majors.
 - `docker-compose`, for `deploy/`. It ignores new PostgreSQL and RabbitMQ majors, WireMock majors, and Nginx minors and majors: an odd Nginx minor is a mainline release, and a new stable branch is taken by hand.
 
 Dependabot does not read the Java tests. Its Compose pull request therefore fails `pins` until the same pull request updates `TestDatabase` or `TestBroker`, by hand. Nothing is merged automatically.

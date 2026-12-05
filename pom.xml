@@ -25,6 +25,7 @@
         <module>management-service</module>
         <module>ingestion-service</module>
         <module>delivery-service</module>
+        <module>bff-service</module>
     </modules>
 
     <properties>

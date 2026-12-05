@@ -9,6 +9,7 @@
 !management-service/
 !ingestion-service/
 !delivery-service/
+!bff-service/
 
 # Build output, tests and local files inside the modules.
 **/target/

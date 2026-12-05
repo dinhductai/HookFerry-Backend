@@ -1,0 +1,271 @@
+package io.github.dinhductai.hookferry.bff.delivery;
+
+import io.github.dinhductai.hookferry.bff.correlation.CorrelationIdFilter;
+import io.github.dinhductai.hookferry.bff.delivery.UpstreamFailedException.Failure;
+import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpServletResponse;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.URI;
+import java.net.http.HttpClient;
+import java.net.http.HttpTimeoutException;
+import java.time.Duration;
+import java.util.Enumeration;
+import java.util.Locale;
+import org.jspecify.annotations.Nullable;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.slf4j.MDC;
+import org.slf4j.event.Level;
+import org.slf4j.spi.LoggingEventBuilder;
+import org.springframework.beans.factory.DisposableBean;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpMethod;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.client.ClientHttpResponse;
+import org.springframework.http.client.JdkClientHttpRequestFactory;
+import org.springframework.stereotype.Component;
+import org.springframework.web.client.ResourceAccessException;
+import org.springframework.web.client.RestClient;
+
+/**
+ * Relays a request on one of the BFF's Delivery routes to Delivery's query API, and streams the answer back.
+ *
+ * <p>Delivery gets a new request, never a copy of the client's: the same method, GET or HEAD; the URL the controller
+ * built from the route; the client's {@code Accept}; and the request's correlation ID. Cookies, {@code Authorization},
+ * {@code Forwarded}, {@code X-Forwarded-*}, hop-by-hop and all other headers stay behind. The client gets Delivery's
+ * status, {@code Content-Type}, {@code Content-Length} and body, and none of Delivery's other headers; the BFF's
+ * filters add {@code X-Correlation-ID} and {@code Cache-Control: no-store}. Delivery's errors pass through unchanged.
+ *
+ * <p>The body is copied as it arrives, never held whole. Delivery's status and headers are sent on as soon as they
+ * arrive, as the edge does, so a failure is answered only if it comes before them:
+ *
+ * <ul>
+ *   <li>Before Delivery's status line: 502 if Delivery could not be reached or the connection failed, 504 if the
+ *       connection or the answer took longer than its timeout ({@link UpstreamFailedException}).
+ *   <li>After it, nothing can be answered any more. If Delivery's body breaks off, the client's connection is closed
+ *       ({@link RelayAbortedException}). If the client goes away, the relay stops.
+ * </ul>
+ *
+ * <p>Every relayed request logs one line: the route's name, the method, the status, the duration and the outcome, with
+ * the correlation ID, and an error's class without its message. Never the path, the query string, a header or the
+ * body.
+ */
+@Component
+public class DeliveryRelay implements DisposableBean {
+
+    private static final Logger log = LoggerFactory.getLogger(DeliveryRelay.class);
+
+    private static final int BUFFER_SIZE = 8192;
+
+    /** Deep enough for any real cause chain, and an end to one that loops. */
+    private static final int MAX_CAUSES = 16;
+
+    private final String origin;
+    private final HttpClient httpClient;
+    private final RestClient restClient;
+
+    public DeliveryRelay(DeliveryApiProperties properties) {
+        this.origin = properties.origin();
+        this.httpClient = HttpClient.newBuilder()
+                // HTTP/1.1 only: the JDK would otherwise offer Delivery an h2c upgrade on every plain-HTTP call.
+                .version(HttpClient.Version.HTTP_1_1)
+                .connectTimeout(properties.connectTimeout())
+                .followRedirects(HttpClient.Redirect.NEVER)
+                .build();
+        JdkClientHttpRequestFactory requestFactory = new JdkClientHttpRequestFactory(httpClient);
+        // On by default since Spring 7.1: it would ask Delivery for gzip and unpack the body, dropping its
+        // Content-Length. The relay passes the body on as Delivery sends it, and asks for no encoding.
+        requestFactory.enableCompression(false);
+        // Spring applies it to the whole exchange: the status line, and then the body, which it closes on expiry.
+        requestFactory.setReadTimeout(properties.responseTimeout());
+        this.restClient = RestClient.builder().requestFactory(requestFactory).build();
+    }
+
+    /**
+     * Relays the request and writes Delivery's answer to the response.
+     *
+     * @param route the route's name, for the log
+     * @param pathAndQuery Delivery's path for the route, then the query string to pass on, if any; never the path the
+     *     client sent
+     * @throws UpstreamFailedException if Delivery sent no status line
+     * @throws RelayAbortedException if Delivery's body broke off after its status line was sent on
+     */
+    void relay(String route, String pathAndQuery, HttpServletRequest request, HttpServletResponse response) {
+        long started = System.nanoTime();
+        HttpMethod method = HttpMethod.valueOf(request.getMethod());
+        Relayed relayed;
+        try {
+            relayed = restClient
+                    .method(method)
+                    .uri(URI.create(origin + pathAndQuery))
+                    .headers(headers -> passOn(request, headers))
+                    .exchange((ignored, upstream) -> stream(upstream, method, response));
+        } catch (ResourceAccessException failure) {
+            // Raised before the exchange function runs, or by it while reading the status line: either way, no
+            // status line arrived. The function itself catches every later failure.
+            relayed = isTimeout(failure)
+                    ? new Relayed(Outcome.TIMEOUT, HttpStatus.GATEWAY_TIMEOUT.value(), ioFailure(failure))
+                    : new Relayed(Outcome.UNAVAILABLE, HttpStatus.BAD_GATEWAY.value(), ioFailure(failure));
+        }
+        logRelayed(route, method, relayed, Duration.ofNanos(System.nanoTime() - started));
+        switch (relayed.outcome()) {
+            case UNAVAILABLE -> throw new UpstreamFailedException(Failure.UNAVAILABLE);
+            case TIMEOUT -> throw new UpstreamFailedException(Failure.TIMEOUT);
+            case BROKEN_OFF -> throw new RelayAbortedException();
+            case COMPLETED, CLIENT_GONE -> {
+                // Answered, or no one left to answer.
+            }
+        }
+    }
+
+    /** The client's {@code Accept} and the request's correlation ID: nothing else of the client's request. */
+    private static void passOn(HttpServletRequest request, HttpHeaders headers) {
+        for (Enumeration<String> accept = request.getHeaders(HttpHeaders.ACCEPT); accept.hasMoreElements(); ) {
+            headers.add(HttpHeaders.ACCEPT, accept.nextElement());
+        }
+        String correlationId = MDC.get(CorrelationIdFilter.MDC_KEY);
+        if (correlationId != null) {
+            headers.set(CorrelationIdFilter.HEADER, correlationId);
+        }
+    }
+
+    /**
+     * Sends Delivery's status and headers on at once, then copies the body as it arrives.
+     *
+     * @throws IOException only while reading Delivery's status line, before anything is sent on
+     */
+    private static Relayed stream(ClientHttpResponse upstream, HttpMethod method, HttpServletResponse response)
+            throws IOException {
+        int status = upstream.getStatusCode().value();
+        response.setStatus(status);
+        HttpHeaders headers = upstream.getHeaders();
+        String contentType = headers.getFirst(HttpHeaders.CONTENT_TYPE);
+        if (contentType != null) {
+            response.setContentType(contentType);
+        }
+        long contentLength = headers.getContentLength();
+        if (contentLength >= 0) {
+            response.setContentLengthLong(contentLength);
+        }
+        OutputStream client;
+        try {
+            // From here on, a failure can only cut the answer off: it is never a 502 after a 200 was sent.
+            response.flushBuffer();
+            client = response.getOutputStream();
+        } catch (IOException gone) {
+            abandon(upstream);
+            return new Relayed(Outcome.CLIENT_GONE, status, gone.getClass().getName());
+        }
+        if (HttpMethod.HEAD.equals(method)) {
+            return new Relayed(Outcome.COMPLETED, status, null);
+        }
+        return copyBody(upstream, client, status);
+    }
+
+    /** Tells a body that broke off on Delivery's side from a client that went away. */
+    private static Relayed copyBody(ClientHttpResponse upstream, OutputStream client, int status) {
+        byte[] buffer = new byte[BUFFER_SIZE];
+        InputStream body;
+        try {
+            body = upstream.getBody();
+        } catch (IOException failure) {
+            return new Relayed(Outcome.BROKEN_OFF, status, failure.getClass().getName());
+        }
+        while (true) {
+            int read;
+            try {
+                read = body.read(buffer);
+            } catch (IOException failure) {
+                return new Relayed(
+                        Outcome.BROKEN_OFF, status, failure.getClass().getName());
+            }
+            if (read < 0) {
+                return new Relayed(Outcome.COMPLETED, status, null);
+            }
+            try {
+                client.write(buffer, 0, read);
+                // At once: nothing waits in Tomcat's buffer while Delivery pauses between parts of its body.
+                client.flush();
+            } catch (IOException gone) {
+                abandon(upstream);
+                return new Relayed(Outcome.CLIENT_GONE, status, gone.getClass().getName());
+            }
+        }
+    }
+
+    /**
+     * Stops Delivery's answer without reading the rest of it, which closes the connection. Spring would otherwise read
+     * the rest when the exchange ends, to reuse the connection, for no one.
+     */
+    private static void abandon(ClientHttpResponse upstream) {
+        try {
+            upstream.getBody().close();
+        } catch (IOException alreadyBroken) {
+            // Nothing left to stop.
+        }
+    }
+
+    private static void logRelayed(String route, HttpMethod method, Relayed relayed, Duration duration) {
+        Level level = relayed.outcome().failed ? Level.WARN : Level.INFO;
+        LoggingEventBuilder line = log.atLevel(level)
+                .addKeyValue("route", route)
+                .addKeyValue("httpMethod", method.name())
+                .addKeyValue("status", relayed.status())
+                .addKeyValue("durationMs", duration.toMillis())
+                .addKeyValue(
+                        "outcome",
+                        relayed.outcome().name().toLowerCase(Locale.ROOT).replace('_', '-'));
+        if (relayed.errorType() != null) {
+            line = line.addKeyValue("errorType", relayed.errorType());
+        }
+        line.log("Relayed to Delivery");
+    }
+
+    private static boolean isTimeout(Throwable failure) {
+        Throwable cause = failure;
+        for (int depth = 0; cause != null && depth < MAX_CAUSES; depth++, cause = cause.getCause()) {
+            if (cause instanceof HttpTimeoutException) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * The class of the I/O failure Spring wrapped, such as {@code java.net.ConnectException}: never a message. Its own
+     * causes are the JDK's internals, such as a {@code ClosedChannelException} under a refused connection.
+     */
+    private static String ioFailure(ResourceAccessException failure) {
+        Throwable cause = failure.getCause();
+        return (cause == null ? failure : cause).getClass().getName();
+    }
+
+    /** Aborts a request still in flight, so shutdown does not wait for Delivery. */
+    @Override
+    public void destroy() {
+        httpClient.shutdownNow();
+    }
+
+    private enum Outcome {
+        COMPLETED(false),
+        CLIENT_GONE(false),
+        BROKEN_OFF(true),
+        UNAVAILABLE(true),
+        TIMEOUT(true);
+
+        private final boolean failed;
+
+        Outcome(boolean failed) {
+            this.failed = failed;
+        }
+    }
+
+    /**
+     * @param status Delivery's status once its status line arrived, otherwise the BFF's 502 or 504
+     * @param errorType the failure's class, or {@code null}
+     */
+    private record Relayed(
+            Outcome outcome, int status, @Nullable String errorType) {}
+}
