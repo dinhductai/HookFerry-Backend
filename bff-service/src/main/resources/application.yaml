@@ -47,6 +47,13 @@ management:
     web:
       exposure:
         include: health
+  endpoint:
+    health:
+      group:
+        # Readiness reports Redis down (M1-3); liveness, the container's health check, never does, so the BFF stays up
+        # and recovers by itself when Redis returns.
+        readiness:
+          include: readinessState,redis
 
 logging:
   structured:

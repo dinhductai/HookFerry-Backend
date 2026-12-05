@@ -100,6 +100,9 @@ class SessionStoreIntegrationTest {
                 assertThat(send(port(bff), "/actuator/health/liveness", null).statusCode())
                         .as("Redis is not part of the BFF's liveness")
                         .isEqualTo(200);
+                assertThat(send(port(bff), "/actuator/health/readiness", null).statusCode())
+                        .as("but of its readiness")
+                        .isEqualTo(503);
             } finally {
                 REDIS.getDockerClient()
                         .unpauseContainerCmd(REDIS.getContainerId())
