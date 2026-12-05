@@ -47,7 +47,7 @@ python deploy/verify/verify_stack.py run --frontend ../HookFerry-Frontend --evid
 | `infra` | B: images pinned, unprivileged, no secret inside. I: the init script, three databases and their isolation with real passwords, RabbitMQ on new volumes, its topology, loopback ports, each container's variables |
 | `flow` | S1–S15: the 15 steps below, read from the stored data by event ID and Broker Message ID. T1: one correlation ID through the edge, Ingestion and Delivery. T2: the dashboard's two query routes through the edge and the BFF to Delivery, one correlation ID in the edge's and the BFF's logs (M1-1) |
 | `edge` | E1–E8: the edge's routing, limits, framing, forwarding and logs, over raw sockets |
-| `outages` | D1–D7: durable acceptance and recovery (section 6) |
+| `outages` | D1–D7: durable acceptance and recovery (section 6). D8: Delivery recreated at another address while the BFF keeps running; the BFF must reach it again without a restart, and the run records how long that took (M1-1) |
 | `persistence` | I12: `down` and `up` on the same volumes keep every row, compared by identifier: databases, roles, the endpoint, events with the SHA-256 of their stored bodies, outbox records, processed messages, runs and attempts, plus the broker's vhosts, users and queues. A message accepted while Delivery was stopped waits in the queue across `down` and `up`; afterwards it is consumed under the same Broker Message ID |
 
 5. Scans every container's log and its own output for the secrets, the token and two markers (X2, X3).
@@ -280,7 +280,7 @@ Since M1-1, a request to the query API through the dashboard is logged under its
 
 ## 6. Outages by hand
 
-Each case sends one more webhook with the `send` function from section 4 and follows it by event ID. The automated `outages` phase runs the same cases (D1 to D7) and checks every observation below.
+Each case sends one more webhook with the `send` function from section 4 and follows it by event ID. The automated `outages` phase runs the same cases (D1 to D7) and checks every observation below. It also recreates Delivery at another address (D8, M1-1), a case with no step by hand.
 
 **When a service is down, the edge answers** `502 upstream-unavailable`. In the first seconds after a container stops, it can also answer `504 upstream-timeout`. The edge looks each service up again every 5 s; until then it may still try the old address and give up after its 2 s connect timeout. Either way, nothing reached the service, so nothing was stored.
 
@@ -370,6 +370,15 @@ Recorded on 4 Dec 2026, on Windows 11 with Docker Desktop (Engine 28.3.0, Compos
 - Section 4's webhook was `DISPATCHED`, then `SUCCEEDED` after one attempt.
 - Section 6's first case: with RabbitMQ stopped and Ingestion killed, `demo_docker start` brought Ingestion back alone, and RabbitMQ stayed exited. The record stayed `PENDING` until RabbitMQ started, then became `DISPATCHED` and `SUCCEEDED`.
 - Section 9 left no container, volume, network, image tag or env file of the demonstration. A snapshot of every container, volume, network and image on the machine (6, 81, 5 and 34) was identical before and after.
+
+**M1-1, recorded on 5 Dec 2026** on the same machine (Engine 28.3.0, Python 3.14.0), with HookFerry-Backend at `e011ea7` and HookFerry-Frontend at `7fa2b83`:
+- **Automated, one complete run without `--keep`** (`20261205t003643-8f3905`, about 7 min): 211 checks, 206 passed, 0 failed, 3 skipped and 2 manual, as above. Cleanup removed everything of the run (O2), and every container, volume, network and image it did not create was unchanged (O1).
+- **E7 over TCP:** from the BFF's container, Delivery's address on the default network answered `HTTP/1.1 200`; from the edge's and the Shell's, `nc` got no connection and exited 1 after its 3 s timeout.
+- **D8:** Delivery was recreated at another address while the BFF kept running; one placeholder took the old address. Every answer before the BFF's first 200 was its own 504, and its container, start time and restart count were unchanged. An earlier run of the edge and outages phases alone (`20261205t002736-a03c4b`, the same code before it was committed: 126 checks, 124 passed, 0 failed) gave the first figures:
+  - `20261205t002736-a03c4b`: Delivery answered at its new address 16.1 s after the recreation began, and the BFF relayed again 9.5 s later, 25.6 s after the recreation began, after seven 504s.
+  - `20261205t003643-8f3905`: 12.1 s, then 12.8 s later, 24.9 s after the recreation began, after eight 504s.
+  - Both fit the JDK's default cache of a lookup, 30 s from the BFF's last lookup before Delivery stopped; the runs do not measure that bound itself.
+- **Sections 3 and 9, in fresh clones,** from the document's own bash blocks, with a `hookferry-bff:local` present (a second tag of the pinned Nginx image, made for the check). Before `ab57bce` the env file named no BFF image, so Compose's default `hookferry-bff:local` applied. Now every container ran its `demo-<ID>` image, the BFF's included, and the dashboard API answered 200 through the demonstration's edge. `hookferry-bff:local` kept its image ID. Section 9 removed exactly the six `demo-<ID>` tags, and a snapshot of every image, container, volume and network was identical before and after.
 
 **Linux:** the `stack` job runs the same script on GitHub's ubuntu-24.04 runner, from the S14 pull request on. Its first result is that pull request's job log.
 

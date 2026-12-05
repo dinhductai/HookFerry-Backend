@@ -59,7 +59,7 @@ A new `bff-service` module, Spring MVC on Tomcat with Spring's `RestClient` over
   - The 30 s response timeout bounds the whole answer, body included, so a client too slow to read a large detail within it is cut off (TD-61). A timeout between reads would not cut it, but would let a Delivery that trickles its body hold a BFF thread without limit.
   - The frontend's development servers still send `/api/delivery` straight to Delivery, not through the BFF (TD-57).
 - **Risks and follow-ups:**
-  - The JVM keeps a resolved address for 30 s: for that long after Delivery is recreated, the BFF may try its old address and answer 504 after the 2 s connect timeout. A shorter DNS cache for the BFF would match the edge's 5 s.
+  - After Delivery is recreated at another address, the BFF keeps trying the old one, answering 504 after its 2 s connect timeout, until the JVM looks the name up again. The BFF leaves the JDK's default cache of a lookup, 30 s, unchanged. Measured in two stack runs (D8): the BFF relayed again 25.6 s and 24.9 s after the recreation began, 9.5 s and 12.8 s after the new Delivery first answered at its new address. A shorter cache for the BFF (`networkaddress.cache.ttl`) would bring it closer to the edge's 5 s.
   - Delivery logs no line for a query it answers, so a query's correlation ID shows in the edge's and the BFF's logs only (TD-60).
   - A connection cut after the status line is the only sign of a broken body; the client must treat it as a failure.
 
