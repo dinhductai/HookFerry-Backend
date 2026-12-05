@@ -2,7 +2,7 @@ import unittest
 
 from stackcheck.checks_edge import ENTRYPOINT_LINE, resolved_addresses
 from stackcheck.checks_infra import classify
-from stackcheck.checks_outages import _delivery_down
+from stackcheck.checks_outages import _delivery_down, run_lengths
 from stackcheck.context import status_line
 from stackcheck.httpraw import Response
 
@@ -91,6 +91,13 @@ class TcpAnswerTest(unittest.TestCase):
         for output in ("", "\n", "nc: can't connect to remote host (172.18.0.5): Connection refused", "HTTP/2 200",
                        "HTTP/1.1 2000", "xHTTP/1.1 200"):
             self.assertEqual(status_line(output), "", output)
+
+
+class RunLengthsTest(unittest.TestCase):
+    def test_counts_repeats_in_the_order_seen(self):
+        self.assertEqual(run_lengths([502, 502, 502, 504, 502, 200]), "502 x3, 504, 502, 200")
+        self.assertEqual(run_lengths([200]), "200")
+        self.assertEqual(run_lengths([]), "")
 
 
 if __name__ == "__main__":
