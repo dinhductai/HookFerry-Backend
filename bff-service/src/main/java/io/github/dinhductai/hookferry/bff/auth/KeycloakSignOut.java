@@ -22,9 +22,9 @@ import org.springframework.web.client.RestClient;
 import org.springframework.web.client.RestClientException;
 
 /**
- * Sign-out ends the Keycloak session too, from the BFF: it posts the session's refresh token to Keycloak's logout
- * endpoint with the client's credentials in the form (OIDC's back-channel form for a confidential client). The browser never gets
- * an ID token to send as {@code id_token_hint}, so no token ever appears in a URL.
+ * Sign-out ends the Keycloak session too, server to server: the BFF posts the session's refresh token to Keycloak's
+ * logout endpoint, with the client's credentials in the form. The browser never gets an ID token to send as
+ * {@code id_token_hint}, so no token ever appears in a URL.
  *
  * <p>When Keycloak cannot be reached, the BFF's own session still ends; the answer says the Keycloak session may
  * remain, and the failure is logged without its message.
@@ -72,13 +72,15 @@ final class KeycloakSignOut implements LogoutHandler, LogoutSuccessHandler {
         form.add("client_id", properties.clientId());
         form.add("client_secret", properties.clientSecret());
         try {
-            keycloak.post()
+            // Keycloak answers 204; a redirect, never followed, would mean the session was not ended.
+            return keycloak.post()
                     .uri(properties.endpoint("logout"))
                     .contentType(MediaType.APPLICATION_FORM_URLENCODED)
                     .body(form)
                     .retrieve()
-                    .toBodilessEntity();
-            return true;
+                    .toBodilessEntity()
+                    .getStatusCode()
+                    .is2xxSuccessful();
         } catch (RestClientException failure) {
             log.atWarn().addKeyValue("errorType", failure.getClass().getName()).log("Keycloak sign-out failed");
             return false;
