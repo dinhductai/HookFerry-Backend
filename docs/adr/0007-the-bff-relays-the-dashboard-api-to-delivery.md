@@ -1,9 +1,9 @@
 # 0007. Route the dashboard's API through a Spring MVC BFF that relays Delivery's two query routes
 
-- **Status:** Proposed
+- **Status:** Accepted on 2026-12-05, after the owner's review of M1-1 (PR #19, merged as `7ba5f09`).
 - **Date:** 2026-12-05
 - **Deciders:** project owner
-- **Related:** M1-1; [ADR 0005](0005-containers-and-the-nginx-edge.md), whose dashboard routing and networks this changes once accepted; TD-45, TD-46; M1-3 (login and sessions) and M1-4 (authorization) build on it
+- **Related:** M1-1; [ADR 0005](0005-containers-and-the-nginx-edge.md), whose dashboard routing and networks this changes; TD-45, TD-46; M1-3 (login and sessions) and M1-4 (authorization) build on it
 
 ## Context
 
