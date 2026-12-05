@@ -251,9 +251,9 @@ class DeliveryRelayIntegrationTest {
         assertThat(DELIVERY.findAll(anyRequestedFor(anyUrl()))).isEmpty();
     }
 
-    /** OPTIONS is answered by Spring MVC itself with the allowed methods, and TRACE refused by Tomcat. */
+    /** OPTIONS is refused with 405 as the edge refuses it (TD-59, M1-3), and TRACE by Tomcat. */
     @Test
-    void answersOptionsAndTraceWithoutDelivery() throws Exception {
+    void refusesOptionsAndTraceWithoutDelivery() throws Exception {
         DELIVERY.stubFor(any(anyUrl()).willReturn(aResponse().withStatus(200)));
 
         HttpResponse<String> options =
@@ -261,9 +261,10 @@ class DeliveryRelayIntegrationTest {
         HttpResponse<String> trace =
                 send(HttpRequest.newBuilder(bff(EVENTS)).method("TRACE", HttpRequest.BodyPublishers.noBody()));
 
-        assertThat(options.statusCode()).isEqualTo(200);
-        assertThat(options.headers().firstValue("Allow")).hasValue("GET,HEAD,OPTIONS");
-        assertThat(options.body()).isEmpty();
+        assertThat(options.statusCode()).isEqualTo(405);
+        assertThat(options.headers().firstValue("Allow")).hasValue("GET, HEAD, POST");
+        assertThat(JsonPath.<String>read(options.body(), "$.type"))
+                .isEqualTo("urn:hookferry:problem:method-not-allowed");
         assertThat(trace.statusCode()).isEqualTo(405);
         assertThat(DELIVERY.findAll(anyRequestedFor(anyUrl()))).isEmpty();
     }
