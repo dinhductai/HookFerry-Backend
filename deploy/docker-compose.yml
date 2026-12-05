@@ -306,6 +306,10 @@ services:
     environment:
       PGPASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in deploy/.env}
       KEYCLOAK_DB_PASSWORD: ${KEYCLOAK_DB_PASSWORD:-}
+    # The postgres image declares a volume for its data directory; this tmpfs takes its place, so no anonymous volume is
+    # left behind. The service only runs psql against the postgres service.
+    tmpfs:
+      - /var/lib/postgresql:size=1m,uid=70,gid=70,mode=0700
     volumes:
       - ./keycloak/create-database.sh:/hookferry/create-database.sh:ro
     depends_on:
