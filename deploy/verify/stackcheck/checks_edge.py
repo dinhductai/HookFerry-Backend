@@ -55,6 +55,15 @@ def resolved_addresses(output: str) -> list[str]:
             if line.startswith("Address:") and not (index and lines[index - 1].startswith("Server:"))]
 
 
+def absolute_name(name: str) -> str:
+    """The name nslookup is given: absolute, with a trailing dot. BusyBox nslookup sends a name without a dot only with
+    each search domain of /etc/resolv.conf appended, never as it is. Docker copies the host's search domains into the
+    container, so on a host that has one, as GitHub's runners have, 'nslookup bff-service' asks only for
+    bff-service.<domain> and gets NXDOMAIN, and a name the container can resolve looks unresolvable. 'bff-service.'
+    asks for exactly the name, on every host."""
+    return name if name.endswith(".") else name + "."
+
+
 def is_edge_problem(response: Response, status: int, kind: str) -> bool:
     """True for the edge's own Problem Details of this status and type."""
     return (response.status == status and response.first("content-type") == "application/problem+json"
@@ -352,7 +361,7 @@ class EdgeChecks:
                               bool(address) and not line and exit_code == 1, f"{line or 'no answer'}, exit {exit_code}")
 
     def expect_resolved(self, who: str, container: str, name: str, resolvable: bool) -> bool:
-        lookup = self.ctx.docker.run(["exec", container, "nslookup", name], check=False)
+        lookup = self.ctx.docker.run(["exec", container, "nslookup", absolute_name(name)], check=False)
         output = lookup.stdout + lookup.stderr
         addresses = resolved_addresses(output)
         return self.report.check("E7", f"{who} {'resolves' if resolvable else 'cannot resolve'} {name}"

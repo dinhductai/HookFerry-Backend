@@ -1,10 +1,14 @@
+import io
 import unittest
+from types import SimpleNamespace
 
-from stackcheck.checks_edge import ENTRYPOINT_LINE, resolved_addresses
+from stackcheck.checks_edge import ENTRYPOINT_LINE, EdgeChecks, absolute_name, resolved_addresses
 from stackcheck.checks_infra import classify
 from stackcheck.checks_outages import _delivery_down, run_lengths
 from stackcheck.context import status_line
+from stackcheck.docker import Completed
 from stackcheck.httpraw import Response
+from stackcheck.report import Report
 
 
 class EdgeLogTest(unittest.TestCase):
@@ -46,6 +50,44 @@ class NameLookupTest(unittest.TestCase):
 
     def test_an_output_without_an_answer_section_still_shows_the_address(self):
         self.assertEqual(resolved_addresses(self.SERVER + "Name:\tpostgres\nAddress: fd00::53\n"), ["fd00::53"])
+
+    def test_a_name_is_looked_up_as_an_absolute_name(self):
+        self.assertEqual(absolute_name("bff-service"), "bff-service.")
+        self.assertEqual(absolute_name("bff-service."), "bff-service.")
+
+    def test_a_search_domain_on_the_host_cannot_hide_a_name_the_container_resolves(self):
+        docker = SearchDomainDocker()
+        report = Report(out=io.StringIO())
+        checks = EdgeChecks(SimpleNamespace(report=report, docker=docker, token="t", query_marker="m", webhook_port=1,
+                                            dashboard=2))
+
+        self.assertTrue(checks.expect_resolved("the edge", "edge-1", "bff-service", True))
+        self.assertTrue(checks.expect_resolved("the edge", "edge-1", "delivery-service", False))
+        self.assertEqual(docker.names, ["bff-service.", "delivery-service."])
+
+
+class SearchDomainDocker:
+    """BusyBox nslookup in the pinned Nginx image on a network whose containers have a search domain, as on GitHub's
+    runners (recorded on 5 Dec 2026 with --dns-search runner.invalid): a name without a dot is sent only with the
+    domain appended and gets NXDOMAIN; the absolute name gets its address, or no answer for a name not on the network."""
+
+    SERVER = NameLookupTest.SERVER
+    ON_THE_NETWORK = {"bff-service": "172.31.252.9"}
+
+    def __init__(self):
+        self.names: list[str] = []
+
+    def run(self, args, check=True, **_):
+        name = args[-1]
+        self.names.append(name)
+        if not name.endswith("."):
+            return Completed(1, self.SERVER + f"Non-authoritative answer:\n\n** server can't find {name}.runner.invalid: "
+                                              "NXDOMAIN\n\n", "")
+        address = self.ON_THE_NETWORK.get(name[:-1])
+        if address is None:
+            return Completed(0, self.SERVER + f"Non-authoritative answer:\n\n*** Can't find {name}: No answer\n\n", "")
+        return Completed(0, self.SERVER + f"Non-authoritative answer:\n\nNon-authoritative answer:\nName:\t{name[:-1]}\n"
+                                          f"Address: {address}\n\n", "")
 
 
 class IsolationResultTest(unittest.TestCase):
