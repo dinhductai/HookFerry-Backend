@@ -96,6 +96,7 @@ DEMO_ID=$(date -u +%Y%m%dt%H%M%S)-$(openssl rand -hex 3); echo "demonstration $D
 ```bash
 DEMO_PROJECT=hookferry-demo-$DEMO_ID DEMO_TAG=demo-$DEMO_ID DEMO_ENV=deploy/.env.demo-$DEMO_ID
 DEMO_PORT=32300 DEMO_NET=172.31.251    # ports 32300-32305, edge subnet 172.31.251.0/28: change them if refused
+DEMO_APPS="shell operations management ingestion delivery bff"    # every image Compose runs: each gets the demo's tag
 DEMO_CONTEXT=$(docker context show)
 demo_docker() (
   unset DOCKER_HOST $(compgen -e | grep '^COMPOSE_') \
@@ -118,7 +119,7 @@ demo() {
 
 A Docker command that fails counts as a reason to stop, never as "nothing found".
 
-`demo_create` writes the env file with the shell's `noclobber` set, so it never overwrites one. The file is `.env.example` with every empty value generated, plus the demonstration's ports, subnet and image tags. It is git-ignored, never printed, and created with mode 0600 where the file system has POSIX modes (Windows shows 644). Then it builds the Shell and Operations from the frontend checkout, and starts everything: `demo up` builds the images of the three services and the BFF, and returns when every container is healthy.
+`demo_create` writes the env file with the shell's `noclobber` set, so it never overwrites one. The file is `.env.example` with every empty value generated, plus the demonstration's ports, subnet and image tags: one `HOOKFERRY_<APP>_IMAGE` for each image in `DEMO_APPS`. An image Compose runs that the list misses would get its default tag, such as `hookferry-bff:local`, and the demonstration would build over an image of that name. It is git-ignored, never printed, and created with mode 0600 where the file system has POSIX modes (Windows shows 644). Then it builds the Shell and Operations from the frontend checkout, and starts everything: `demo up` builds the images of the three services and the BFF, and returns when every container is healthy.
 
 ```bash
 demo_refusals() {
@@ -163,7 +164,7 @@ demo_create() {
         "HOOKFERRY_RABBITMQ_UI_PORT=$((DEMO_PORT + 4))" "HOOKFERRY_TEST_DESTINATION_PORT=$((DEMO_PORT + 5))" \
         "HOOKFERRY_EDGE_SUBNET=$DEMO_NET.0/28" "HOOKFERRY_EDGE_IP_RANGE=$DEMO_NET.8/29" \
         "HOOKFERRY_EDGE_ADDRESS=$DEMO_NET.2"
-      for app in shell operations management ingestion delivery; do
+      for app in $DEMO_APPS; do
         printf 'HOOKFERRY_%s_IMAGE=hookferry-%s:%s\n' "$(echo "$app" | tr a-z A-Z)" "$app" "$DEMO_TAG"
       done
     } > "$DEMO_ENV"
@@ -391,7 +392,7 @@ Everything here is named with the demonstration's ID; nothing else is touched. F
 
 ```bash
 demo down -v --remove-orphans      # project hookferry-demo-<ID> only: its containers, networks and volumes
-for app in shell operations management ingestion delivery; do
+for app in $DEMO_APPS; do
   demo_docker image rm "hookferry-$app:$DEMO_TAG"    # only this tag; an image another tag still names stays
 done
 rm -f "$DEMO_ENV"
