@@ -3,6 +3,7 @@ import unittest
 from stackcheck.checks_edge import ENTRYPOINT_LINE, resolved_addresses
 from stackcheck.checks_infra import classify
 from stackcheck.checks_outages import _delivery_down
+from stackcheck.context import status_line
 from stackcheck.httpraw import Response
 
 
@@ -77,6 +78,19 @@ class DeliveryDownTest(unittest.TestCase):
         body = b'{"type":"urn:hookferry:problem:upstream-unavailable","status":502,"correlationId":"c-2"}'
 
         self.assertFalse(_delivery_down(Response(502, self.PROBLEM + [("x-correlation-id", "c-1")], body)))
+
+
+class TcpAnswerTest(unittest.TestCase):
+    """E7 and D8 send a GET with nc: only an HTTP status line proves a TCP connection."""
+
+    def test_any_status_line_is_an_answer(self):
+        self.assertEqual(status_line("HTTP/1.1 200 \r\nContent-Type: application/json\r\n\r\n{}"), "HTTP/1.1 200")
+        self.assertEqual(status_line("HTTP/1.1 404 Not Found\r\n\r\n"), "HTTP/1.1 404 Not Found")
+
+    def test_no_output_or_an_error_message_is_no_answer(self):
+        for output in ("", "\n", "nc: can't connect to remote host (172.18.0.5): Connection refused", "HTTP/2 200",
+                       "HTTP/1.1 2000", "xHTTP/1.1 200"):
+            self.assertEqual(status_line(output), "", output)
 
 
 if __name__ == "__main__":

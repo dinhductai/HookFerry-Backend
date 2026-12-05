@@ -168,6 +168,23 @@ class Context:
     def stored_body_sha256(self, database: str, table: str, event_id: str) -> str:
         return self.stack.psql(database, f"select encode(sha256(body), 'hex') from {table} where event_id = '{event_id}'")
 
+    # ---- networks
+
+    def address(self, container: str, network: str = "default") -> str:
+        """A container's address on one of the project's networks, or "" when it is not on that network."""
+        name = f"{self.stack.project}_{network}"
+        return self.docker.text("inspect", "--format",
+                                '{{with index .NetworkSettings.Networks "%s"}}{{.IPAddress}}{{end}}' % name, container)
+
+    def tcp_get(self, container: str, address: str, target: str, port: int = 8080) -> tuple[str, int]:
+        """A GET to address:port, sent with BusyBox nc from inside a container: (the answer's status line or "", nc's
+        exit status). Only an answer proves a TCP connection, whatever its status. Without one, nc exits 1 when the
+        connection is refused or its 3 s timeout passes; 126 or 127 would mean nc did not run at all."""
+        message = f"GET {target} HTTP/1.1\r\nHost: {address}:{port}\r\nConnection: close\r\n\r\n".encode()
+        result = self.docker.run(["exec", "-i", container, "nc", "-w", "3", address, str(port)],
+                                 input_bytes=message, check=False, timeout_seconds=30)
+        return status_line(result.stdout), result.returncode
+
     # ---- RabbitMQ
 
     def queue_counts(self, queue: str = QUEUE) -> Optional[tuple[int, int]]:
@@ -208,6 +225,12 @@ class Context:
     @staticmethod
     def request_header_names(logged: dict) -> list[str]:
         return [name.lower() for name in (logged.get("headers") or {})]
+
+
+def status_line(answer: str) -> str:
+    """The status line an HTTP answer starts with, or "" when the text is not one."""
+    first = answer.split("\n", 1)[0].strip()
+    return first if re.match(r"HTTP/1\.[01] \d{3}\b", first) else ""
 
 
 def is_uuid(value: object) -> bool:

@@ -24,6 +24,7 @@ ROUTES = {"webhook", "api", "operations", "shell", "refused"}
 # /docker-entrypoint.d/30-tune-worker-processes.sh": fixed text, not requests.
 ENTRYPOINT_LINE = re.compile(r"^(?:/docker-entrypoint\.sh|\d{2}-[a-z0-9-]+\.(?:sh|envsh)): ")
 ANY_EVENT_ID = "0f8fad5b-d9cb-469f-a165-70867728950e"
+READINESS = "/actuator/health/readiness"
 
 
 def security_problems(response: Response, listener: str) -> list[str]:
@@ -339,6 +340,16 @@ class EdgeChecks:
         edge = self.ctx.stack.container("edge")
         self.expect_resolved("the edge", edge, "bff-service", True)
         self.expect_resolved("the edge", edge, "delivery-service", False)
+        # Not the name alone: Delivery's address on the default network, tried directly over TCP from the edge
+        # network, gets no connection, while the BFF, on both networks, gets an answer from the same address.
+        address = self.ctx.address(self.ctx.stack.container("delivery-service"))
+        line, exit_code = self.ctx.tcp_get(self.ctx.stack.container("bff-service"), address, READINESS)
+        self.report.check("E7", "the BFF reaches Delivery's address over TCP (the control for the next two checks)",
+                          line.startswith("HTTP/1.1 200"), f"{line or 'no answer'}, exit {exit_code}")
+        for who, container in (("the edge", edge), ("the Shell's container", shell)):
+            line, exit_code = self.ctx.tcp_get(container, address, READINESS)
+            self.report.check("E7", f"{who} gets no TCP connection to Delivery's address (separate network)",
+                              bool(address) and not line and exit_code == 1, f"{line or 'no answer'}, exit {exit_code}")
 
     def expect_resolved(self, who: str, container: str, name: str, resolvable: bool) -> bool:
         lookup = self.ctx.docker.run(["exec", container, "nslookup", name], check=False)
