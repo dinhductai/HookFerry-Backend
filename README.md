@@ -392,6 +392,8 @@ curl -s 'http://127.0.0.1:8094/api/delivery/events?limit=5'
 
 The tests stand a WireMock, or a scripted socket server, in for Delivery.
 
+In containers, the edge sends every `/api/` path on the dashboard listener to the BFF, and Delivery is no longer on the edge network: the BFF is the only way from the dashboard to Delivery ([What the edge does](#what-the-edge-does)).
+
 ## Local infrastructure
 
 PostgreSQL, RabbitMQ and a test destination for deliveries (WireMock) run in Docker Compose. Every port listens on `127.0.0.1` only. Management uses PostgreSQL since S3, Ingestion and Delivery since S4.
@@ -477,7 +479,7 @@ In PowerShell, run the same `docker compose` commands and use `curl.exe`. The `.
 
 ## Run everything in containers
 
-The `app` profile runs the three services, the Shell, Operations and an Nginx edge in front of them (S13). The decision, its trade-offs and the evidence are in [ADR 0005](docs/adr/0005-containers-and-the-nginx-edge.md).
+The `app` profile runs the three services, the BFF (M1-1), the Shell, Operations and an Nginx edge in front of them (S13). The decision, its trade-offs and the evidence are in [ADR 0005](docs/adr/0005-containers-and-the-nginx-edge.md); the BFF's place in front of Delivery is proposed in [ADR 0007](docs/adr/0007-the-bff-relays-the-dashboard-api-to-delivery.md).
 
 **Requirements:**
 - Docker Engine 25 or later with Docker Compose 2.20.2 or later: the health checks use `start_interval`, which Compose reads from 2.20.2 on. On Linux, use Engine 28 or later: Docker's 28.0 release notes say earlier versions let other hosts on the local network reach ports published on `127.0.0.1`. Checked with Docker Desktop on Windows (Engine 28.3.0, Compose 2.38.1), and on Linux by CI's `stack` job (S14).
@@ -485,7 +487,7 @@ The `app` profile runs the three services, the Shell, Operations and an Nginx ed
 - Port 8080 free. The S11 spike stack uses it: stop it with `docker compose -p hookferry-spike down`, which needs no Compose file (HookFerry-Frontend removed `spike/` in S13).
 
 ```bash
-# Build the three service images from this checkout and start everything, with the development seed
+# Build the service and BFF images from this checkout and start everything, with the development seed
 docker compose -f deploy/docker-compose.yml -f deploy/docker-compose.dev.yml --profile app up -d --wait
 
 # Open the dashboard: http://127.0.0.1:8080/operations
@@ -497,12 +499,12 @@ sed -n 's#^HOOKFERRY_DEV_SEED_TOKEN=\(.*\)#url = "http://127.0.0.1:8081/hooks/\1
 
 | Published on this machine | What |
 | --- | --- |
-| `127.0.0.1:8080` (`HOOKFERRY_DASHBOARD_PORT`) | The dashboard: Shell, Operations, Delivery's two query routes |
+| `127.0.0.1:8080` (`HOOKFERRY_DASHBOARD_PORT`) | The dashboard: Shell, Operations, and the API through the BFF |
 | `127.0.0.1:8081` (`HOOKFERRY_WEBHOOK_PORT`) | Webhooks: `POST /hooks/<token>` |
 | The four infrastructure ports above | Only with `docker-compose.dev.yml` |
 
 - No service publishes a port. To reach one for debugging: `docker compose -f deploy/docker-compose.yml -f deploy/docker-compose.dev.yml exec delivery-service wget -qO- http://127.0.0.1:8080/actuator/health`.
-- `pull_policy: build`: every `up` rebuilds the service images from the checkout; BuildKit's cache makes an unchanged rebuild quick. Images are tagged `hookferry-<service>:local`; `HOOKFERRY_<SERVICE>_IMAGE` changes the name.
+- `pull_policy: build`: every `up` rebuilds the service and BFF images from the checkout; BuildKit's cache makes an unchanged rebuild quick. Images are tagged `hookferry-<service>:local` (`hookferry-bff:local` for the BFF); `HOOKFERRY_<SERVICE>_IMAGE` changes the name.
 - **Three ways to run:** infrastructure only, for runs from the IDE (without `--profile app`, as in [Local infrastructure](#local-infrastructure)); everything with the development file (above); or everything without it, as an install would: `docker compose -f deploy/docker-compose.yml --profile app up -d --wait`. That runs no seed and no test destination, publishes only the edge's ports, and refuses every delivery until `HOOKFERRY_DELIVERY_ALLOWED_HOSTS` is set. Until M1-5 it has no way to create an endpoint.
 - Nothing is public. On a VPS, reach the dashboard through an SSH tunnel (`ssh -L 8080:127.0.0.1:8080 <vps>`). The dashboard has no authentication until M1-4 and must not be published before then; the webhook listener is not published before TLS and the release hardening (M1-8).
 
@@ -514,12 +516,12 @@ sed -n 's#^HOOKFERRY_DEV_SEED_TOKEN=\(.*\)#url = "http://127.0.0.1:8081/hooks/\1
 - A webhook is sent to Ingestion once and never retried by the edge. A 504 does not mean it was not stored: Ingestion may still commit it (TD-23), and the provider's retry then stores it twice.
 
 **8080, the dashboard,** only for `Host` `localhost` or `127.0.0.1` (any port; another `Host` gets 404, against DNS rebinding), and only `GET` and `HEAD` (405 with `Allow: GET, HEAD` otherwise):
-- `/api/delivery/events` and `/api/delivery/events/<one segment>` go to Delivery, streamed;
+- every `/api/…` path goes to the BFF, streamed (M1-1). The BFF relays its two routes to Delivery and answers any other path with its own 404 ([BFF](#bff-pass-through-to-delivery));
 - `/apps/operations/…` goes to Operations, with the prefix removed;
-- every other `/api`, `/internal`, `/actuator`, `/v3`, `/hooks`, `/error` and `/apps` path, in any letter case, gets 404;
+- `/api` itself, `/api/…` in any other letter case, and every `/internal`, `/actuator`, `/v3`, `/hooks`, `/error` and `/apps` path, in any letter case, get 404;
 - everything else goes to the Shell, deep links included.
 
-**Errors.** Everything the edge refuses or cannot forward gets Problem Details (`application/problem+json`, `type` `urn:hookferry:problem:<name>`, no path, query or address): `bad-request` (400), `not-found` (404), `method-not-allowed` (405), `payload-too-large` (413), `uri-too-long` (414), `request-header-too-large` (431), `edge-error` (500), `not-implemented` (501, an unknown `Transfer-Encoding`), `upstream-unavailable` (502, 503: the service is down), `upstream-timeout` (504), `http-version-not-supported` (505). The services' own answers, Problem Details or not, pass through unchanged. Three cases get no Problem Details: a client that stops sending for 10 s gets no answer (the connection is closed); a header name Tomcat refuses (a UTF-8 name, for example) gets Tomcat's HTML 400, as without the edge; and a failure after the response headers were sent cuts the response.
+**Errors.** Everything the edge refuses or cannot forward gets Problem Details (`application/problem+json`, `type` `urn:hookferry:problem:<name>`, no path, query or address): `bad-request` (400), `not-found` (404), `method-not-allowed` (405), `payload-too-large` (413), `uri-too-long` (414), `request-header-too-large` (431), `edge-error` (500), `not-implemented` (501, an unknown `Transfer-Encoding`), `upstream-unavailable` (502, 503: the service is down), `upstream-timeout` (504), `http-version-not-supported` (505). The services' and the BFF's own answers, Problem Details or not, pass through unchanged. The BFF's 502 and 504, when Delivery fails, use the same two types with a `correlationId`; the edge's own never have one. Three cases get no Problem Details: a client that stops sending for 10 s gets no answer (the connection is closed); a header name Tomcat refuses (a UTF-8 name, for example) gets Tomcat's HTML 400, as without the edge; and a failure after the response headers were sent cuts the response.
 
 **Timeouts** are inactivity timeouts, not limits on a whole request: 10 s between two reads from a client, 2 s to connect to a service, 60 s between two reads from it. The edge does no rate limiting and is no protection against denial of service (M1-8).
 
@@ -530,14 +532,14 @@ sed -n 's#^HOOKFERRY_DEV_SEED_TOKEN=\(.*\)#url = "http://127.0.0.1:8081/hooks/\1
 - `Host`, every other header and the header names Nginx would otherwise drop (a dot, a plus sign, an underscore) as sent;
 - a header line without a colon as a header with an empty value, where Tomcat alone answers 400 (TD-47).
 
-**Logs.** One JSON line per request: listener, method, a fixed route label (`webhook`, `delivery-api`, `operations`, `shell` or `refused`), status, sizes, durations, the client address and the correlation ID a service answered with. Never a path, query string, header or credential. Nginx's own messages are kept at `crit` only, because at `error` it quotes the request line, token and query string included; that reduces what is written, it does not redact it. The Shell and Operations log no requests, in images built from HookFerry-Frontend's S13 revision or later.
+**Logs.** One JSON line per request: listener, method, a fixed route label (`webhook`, `api`, `operations`, `shell` or `refused`; `api` was `delivery-api` before M1-1), status, sizes, durations, the client address and the correlation ID a service answered with. Never a path, query string, header or credential. Nginx's own messages are kept at `crit` only, because at `error` it quotes the request line, token and query string included; that reduces what is written, it does not redact it. The Shell and Operations log no requests, in images built from HookFerry-Frontend's S13 revision or later.
 
-**Networks.** PostgreSQL, RabbitMQ and Management are on Compose's `default` network only; the Shell and Operations on the `edge` network only; Ingestion and Delivery on both. This separates by membership only, not by authorization: every container on a network can reach the others on it directly, whatever the edge routes, so the Shell can reach Ingestion's and Delivery's Actuator endpoints. `HOOKFERRY_EDGE_SUBNET`, `HOOKFERRY_EDGE_IP_RANGE` and `HOOKFERRY_EDGE_ADDRESS` move the edge network if its subnet collides with one on this machine; the address must stay outside the range. `python deploy/verify/verify_stack.py preflight --edge-subnet <a /28>` checks a subnet first, creating nothing: it exits 2 if the subnet overlaps a Docker network or, on Linux, a host route (TD-49).
+**Networks.** PostgreSQL, RabbitMQ, Management and Delivery are on Compose's `default` network only; the Shell and Operations on the `edge` network only; Ingestion and the BFF on both. Since M1-1 only the BFF, among the containers on the edge network, reaches Delivery. This separates by membership only, not by authorization: every container on a network can reach the others on it directly, whatever the edge routes, so the Shell can reach Ingestion's and the BFF's Actuator endpoints, and through the BFF Delivery's two query routes. `HOOKFERRY_EDGE_SUBNET`, `HOOKFERRY_EDGE_IP_RANGE` and `HOOKFERRY_EDGE_ADDRESS` move the edge network if its subnet collides with one on this machine; the address must stay outside the range. `python deploy/verify/verify_stack.py preflight --edge-subnet <a /28>` checks a subnet first, creating nothing: it exits 2 if the subnet overlaps a Docker network or, on Linux, a host route (TD-49).
 
 ### Stop, and replace one container
 
-- `docker compose … stop` (or `down`) stops the edge first, so no new request reaches a stopping service; then the Shell, Operations and the services, which get 60 s each (Delivery waits up to 15 s for deliveries in flight); then Management, RabbitMQ and PostgreSQL.
-- `docker compose … stop delivery-service` stops Delivery alone: the edge keeps running and answers 502 for its routes until it is back.
+- `docker compose … stop` (or `down`) stops the edge first, so no new request reaches a stopping service; then the Shell, Operations, the BFF and the services, which get 60 s each (Delivery waits up to 15 s for deliveries in flight); then Management, RabbitMQ and PostgreSQL.
+- `docker compose … stop delivery-service` stops Delivery alone: the edge and the BFF keep running, and the BFF answers 502 for its routes until Delivery is back. For up to 30 s after Delivery stops or is recreated, the BFF's JVM may still hold its old address and answer 504 after its 2 s connect timeout instead.
 - The edge gets 15 s. That does not cover a request waiting on a slow service (up to 60 s): it is cut when the edge is killed, and Ingestion may still store it.
 - **One app alone,** for example a new Operations build: `HOOKFERRY_OPERATIONS_IMAGE=hookferry-operations:<tag> docker compose … --profile app up -d --no-deps --wait operations`. The Shell and the edge keep running; the edge finds the new container within 5 s, and the next page load uses the new remote. A tab opened before may fail to load a chunk the new build no longer has; reloading it fixes that. A service is replaced the same way (`up -d --no-deps --wait delivery-service`).
 
@@ -555,7 +557,7 @@ The frontend checkout must be at the revision in `deploy/verify/frontend-revisio
 
 | Container | Limit (variable) |
 | --- | --- |
-| Management, Ingestion, Delivery | 512 MiB each (`HOOKFERRY_<SERVICE>_MEMORY`); the JVM heap is 60 % of it |
+| Management, Ingestion, Delivery, BFF | 512 MiB each (`HOOKFERRY_<SERVICE>_MEMORY`, `HOOKFERRY_BFF_MEMORY` for the BFF); the JVM heap is 60 % of it |
 | Edge | 128 MiB (`HOOKFERRY_EDGE_MEMORY`) |
 | Shell, Operations | 64 MiB each |
 | PostgreSQL, RabbitMQ | No limit in S13 |
