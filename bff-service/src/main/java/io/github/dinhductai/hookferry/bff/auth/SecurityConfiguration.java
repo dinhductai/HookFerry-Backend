@@ -1,6 +1,11 @@
 package io.github.dinhductai.hookferry.bff.auth;
 
 import io.github.dinhductai.hookferry.bff.error.ProblemWriter;
+import io.github.dinhductai.hookferry.bff.session.AbsoluteTimeoutFilter;
+import io.github.dinhductai.hookferry.bff.session.SessionStoreFailureFilter;
+import java.time.Clock;
+import org.springframework.boot.security.autoconfigure.web.servlet.SecurityFilterProperties;
+import org.springframework.boot.web.servlet.FilterRegistrationBean;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.http.HttpMethod;
@@ -16,6 +21,7 @@ import org.springframework.security.oauth2.core.ClientAuthenticationMethod;
 import org.springframework.security.web.SecurityFilterChain;
 import org.springframework.security.web.csrf.CsrfException;
 import org.springframework.security.web.savedrequest.NullRequestCache;
+import org.springframework.session.web.http.SessionRepositoryFilter;
 
 /**
  * The BFF's security (M1-3, ADR 0009): sign-in through Keycloak with the authorization code flow and PKCE, a
@@ -114,5 +120,28 @@ class SecurityConfiguration {
     @Bean
     OAuth2AuthorizedClientRepository authorizedClientRepository() {
         return new HttpSessionOAuth2AuthorizedClientRepository();
+    }
+
+    @Bean
+    Clock clock() {
+        return Clock.systemUTC();
+    }
+
+    /** Before Spring Session's filter, so it also sees a failure to read or write the session. */
+    @Bean
+    FilterRegistrationBean<SessionStoreFailureFilter> sessionStoreFailureFilter(AuthProperties properties) {
+        FilterRegistrationBean<SessionStoreFailureFilter> registration =
+                new FilterRegistrationBean<>(new SessionStoreFailureFilter(properties::dashboard));
+        registration.setOrder(SessionRepositoryFilter.DEFAULT_ORDER - 1);
+        return registration;
+    }
+
+    /** After Spring Session's filter, before Spring Security's. */
+    @Bean
+    FilterRegistrationBean<AbsoluteTimeoutFilter> absoluteTimeoutFilter(AuthProperties properties, Clock clock) {
+        FilterRegistrationBean<AbsoluteTimeoutFilter> registration =
+                new FilterRegistrationBean<>(new AbsoluteTimeoutFilter(properties.absoluteTimeout(), clock));
+        registration.setOrder(SecurityFilterProperties.DEFAULT_FILTER_ORDER - 1);
+        return registration;
     }
 }

@@ -7,6 +7,7 @@ import jakarta.servlet.http.HttpServletRequest;
 import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.dao.DataAccessException;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.HttpStatusCode;
@@ -69,6 +70,20 @@ class ProblemDetailsAdvice extends ResponseEntityExceptionHandler {
     @ExceptionHandler(RelayAbortedException.class)
     void relayAborted(RelayAbortedException aborted) {
         throw aborted;
+    }
+
+    /**
+     * Redis, the BFF's only data store, failed while a handler read the session (M1-3): the same answer as
+     * {@code SessionStoreFailureFilter} gives when it fails before or after the handler.
+     */
+    @ExceptionHandler(DataAccessException.class)
+    ResponseEntity<ProblemDetail> sessionStoreUnavailable(DataAccessException failure, HttpServletRequest request) {
+        log.atWarn().addKeyValue("errorType", failure.getClass().getName()).log("Session store unavailable");
+        return Problems.response(
+                HttpStatus.SERVICE_UNAVAILABLE,
+                "session-store-unavailable",
+                "Sessions cannot be read or saved at the moment. Try again later.",
+                request);
     }
 
     /**
