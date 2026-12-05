@@ -42,8 +42,8 @@ class ConsistencyTest(unittest.TestCase):
     def setUp(self):
         self.directory = tempfile.TemporaryDirectory()
         self.copy = Path(self.directory.name)
-        for pattern in ("deploy/docker-compose*.yml", "*-service/Dockerfile", "*/src/test/java/**/Test*.java",
-                        "deploy/verify/frontend-revision"):
+        for pattern in ("deploy/docker-compose*.yml", "*-service/Dockerfile", "deploy/keycloak/Dockerfile",
+                        "*/src/test/java/**/Test*.java", "deploy/verify/frontend-revision"):
             for source in REPO.glob(pattern):
                 target = self.copy / source.relative_to(REPO)
                 target.parent.mkdir(parents=True, exist_ok=True)
@@ -81,6 +81,16 @@ class ConsistencyTest(unittest.TestCase):
 
         self.assertIn("wiremock/wiremock:latest is not pinned", messages)
         self.assertIn("eclipse-temurin (jre-alpine) differs between the services", messages)
+
+    def test_keycloaks_two_stages_must_use_the_same_pinned_image(self):
+        dockerfile = (self.copy / "deploy/keycloak/Dockerfile").read_text(encoding="utf-8")
+        first = dockerfile.split("FROM ", 1)[1].split(" AS ", 1)[0]
+        self.replace("deploy/keycloak/Dockerfile", first + " AS", first.split("@")[0] + f"@{DIGEST_A} AS")
+
+        _, problems = check_pins(self.copy)
+
+        self.assertEqual([(p.file, p.message) for p in problems], [
+            ("deploy/keycloak/Dockerfile", "the build and run stages use different Keycloak images")])
 
     def test_a_testcontainers_image_without_a_digest_is_a_problem(self):
         broker = "delivery-service/src/test/java/io/github/dinhductai/hookferry/delivery/TestBroker.java"

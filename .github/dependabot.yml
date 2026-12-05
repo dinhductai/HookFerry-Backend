@@ -14,10 +14,11 @@ updates:
       github-actions:
         patterns: ["*"]
 
-  # The base images of the four service Dockerfiles (TD-48). An update changes the tag and its digest together. A tag
-  # rebuilt upstream is expected, not yet seen, to get a digest-only update.
+  # The base images of the four service Dockerfiles (TD-48) and of Keycloak's (M1-2). An update changes the tag and its
+  # digest together. A tag rebuilt upstream is expected, not yet seen, to get a digest-only update. Keycloak supports
+  # only its latest minor release, so its minor updates are taken; its two stages update together.
   - package-ecosystem: docker
-    directories: ["/management-service", "/ingestion-service", "/delivery-service", "/bff-service"]
+    directories: ["/management-service", "/ingestion-service", "/delivery-service", "/bff-service", "/deploy/keycloak"]
     schedule:
       interval: weekly
     commit-message:
