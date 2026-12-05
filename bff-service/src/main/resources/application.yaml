@@ -10,12 +10,37 @@ spring:
     resources:
       # No static files: an unknown path is a plain 404, without the path in the error.
       add-mappings: false
+  session:
+    # Idle timeout: a session not used for this long ends (M1-3). Spring Session gives each Redis key the same TTL.
+    timeout: ${HOOKFERRY_SESSION_IDLE_TIMEOUT:30m}
+    data:
+      redis:
+        # Sessions only: no index by user and no keyspace events, so no CONFIG command is sent to Redis.
+        repository-type: default
+        configure-action: none
+  data:
+    redis:
+      host: ${HOOKFERRY_REDIS_HOST:127.0.0.1}
+      port: 6379
+      password: ${REDIS_PASSWORD:}
+      # A Redis that does not answer fails a request within seconds, as 503 session-store-unavailable.
+      connect-timeout: 2s
+      timeout: 2s
 
 server:
-  # No login until M1-3, so listen on loopback only.
-  # Containers override this with SERVER_ADDRESS=0.0.0.0.
+  # Loopback for runs on this machine; containers override this with SERVER_ADDRESS=0.0.0.0.
   address: 127.0.0.1
   port: 8094
+  servlet:
+    session:
+      cookie:
+        # The only cookie the session needs: opaque, never readable by scripts (M1-3). Secure once the dashboard is
+        # served over TLS (M1-8); SameSite=Lax lets the top-level redirect back from Keycloak carry it.
+        name: HOOKFERRY_SESSION
+        http-only: true
+        path: /
+        same-site: lax
+        secure: ${HOOKFERRY_COOKIE_SECURE:false}
 
 management:
   endpoints:
@@ -35,6 +60,15 @@ logging:
     org.apache.coyote.http11.Http11Processor: warn
 
 hookferry:
+  auth:
+    # The realm's issuer and the dashboard's address, as the browser sees them (ADR 0008). Containers set both from
+    # HOOKFERRY_DASHBOARD_PORT.
+    issuer: ${HOOKFERRY_ISSUER_URI:http://hookferry.localhost:8080/auth/realms/hookferry}
+    client-id: hookferry-bff
+    client-secret: ${HOOKFERRY_BFF_CLIENT_SECRET:}
+    dashboard-url: ${HOOKFERRY_DASHBOARD_URL:http://hookferry.localhost:8080}
+    absolute-timeout: ${HOOKFERRY_SESSION_ABSOLUTE_TIMEOUT:8h}
+    logout-timeout: 5s
   delivery:
     # Delivery's query API, for runs on this machine; containers set HOOKFERRY_DELIVERY_URL (M1-1).
     url: ${HOOKFERRY_DELIVERY_URL:http://127.0.0.1:8093}

@@ -15,12 +15,15 @@ final class RawHttp {
 
     private RawHttp() {}
 
-    static Answer get(int port, String target, String correlationId) throws IOException {
+    /**
+     * @param extraHeaderLines further header lines, each ending with CRLF, such as a signed-in browser's cookies
+     */
+    static Answer get(int port, String target, String correlationId, String extraHeaderLines) throws IOException {
         try (Socket socket = new Socket(InetAddress.getLoopbackAddress(), port)) {
             socket.setSoTimeout(10_000);
             OutputStream out = socket.getOutputStream();
-            out.write(("GET " + target + " HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Correlation-ID: " + correlationId
-                            + "\r\nConnection: close\r\n\r\n")
+            out.write(("GET " + target + " HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Correlation-ID: " + correlationId + "\r\n"
+                            + extraHeaderLines + "Connection: close\r\n\r\n")
                     .getBytes(US_ASCII));
             out.flush();
             String answer = new String(socket.getInputStream().readAllBytes(), UTF_8);

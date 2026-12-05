@@ -12,7 +12,8 @@
 
     <artifactId>bff-service</artifactId>
     <name>HookFerry BFF Service</name>
-    <description>The dashboard's backend for frontend: routes the dashboard API to the services (M1-1).</description>
+    <description>The dashboard's backend for frontend: signs the operator in through Keycloak, keeps the session in Redis
+        (M1-3), and routes the dashboard API to the services (M1-1).</description>
 
     <dependencies>
         <dependency>
@@ -23,10 +24,31 @@
             <groupId>org.springframework.boot</groupId>
             <artifactId>spring-boot-starter-actuator</artifactId>
         </dependency>
+        <!-- Login through Keycloak with the authorization code flow and PKCE, as a confidential client (M1-3). -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-security-oauth2-client</artifactId>
+        </dependency>
+        <!-- Server-side sessions in Redis: the browser holds only an opaque cookie (M1-3). -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-session-data-redis</artifactId>
+        </dependency>
 
         <dependency>
             <groupId>org.springframework.boot</groupId>
             <artifactId>spring-boot-starter-test</artifactId>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-security-test</artifactId>
+            <scope>test</scope>
+        </dependency>
+        <!-- Redis for the session tests: a session that outlives the application, and Redis going away. -->
+        <dependency>
+            <groupId>org.testcontainers</groupId>
+            <artifactId>testcontainers-junit-jupiter</artifactId>
             <scope>test</scope>
         </dependency>
         <!-- Stands in for Delivery in the tests, as it stands in for Management in Ingestion's and Delivery's. -->

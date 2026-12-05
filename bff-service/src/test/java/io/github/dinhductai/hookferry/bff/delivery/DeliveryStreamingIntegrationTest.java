@@ -8,6 +8,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatExceptionOfType;
 import static org.awaitility.Awaitility.await;
 
+import io.github.dinhductai.hookferry.bff.TestKeycloak;
 import io.github.dinhductai.hookferry.bff.correlation.CorrelationIdFilter;
 import java.io.IOException;
 import java.io.InputStream;
@@ -53,6 +54,7 @@ class DeliveryStreamingIntegrationTest {
 
     @DynamicPropertySource
     static void delivery(DynamicPropertyRegistry registry) {
+        TestKeycloak.register(registry);
         registry.add("hookferry.delivery.url", DELIVERY::baseUrl);
     }
 
@@ -63,6 +65,16 @@ class DeliveryStreamingIntegrationTest {
 
     @LocalServerPort
     private int port;
+
+    /** Signed in once for the class: every relayed request needs a session from M1-3. */
+    private static TestKeycloak.Browser browser;
+
+    @org.junit.jupiter.api.BeforeEach
+    void signIn() throws Exception {
+        if (browser == null) {
+            browser = TestKeycloak.browser(port);
+        }
+    }
 
     /**
      * Delivery sends the first part of the body, then holds the second back until the client has every byte of the
@@ -85,7 +97,7 @@ class DeliveryStreamingIntegrationTest {
         byte[] received;
         try (HttpClient client = HttpClient.newHttpClient()) {
             HttpResponse<InputStream> response = client.send(
-                    HttpRequest.newBuilder(bff(EVENTS))
+                    browser.apply(HttpRequest.newBuilder(bff(EVENTS)))
                             .header(CorrelationIdFilter.HEADER, "stream-1")
                             .build(),
                     HttpResponse.BodyHandlers.ofInputStream());
@@ -129,7 +141,7 @@ class DeliveryStreamingIntegrationTest {
         assertThatExceptionOfType(IOException.class).isThrownBy(() -> {
             try (HttpClient client = HttpClient.newHttpClient()) {
                 client.send(
-                        HttpRequest.newBuilder(bff(EVENTS))
+                        browser.apply(HttpRequest.newBuilder(bff(EVENTS)))
                                 .header(CorrelationIdFilter.HEADER, "cut-" + framing)
                                 .build(),
                         HttpResponse.BodyHandlers.ofByteArray());
@@ -170,7 +182,8 @@ class DeliveryStreamingIntegrationTest {
 
         try (Socket socket = new Socket(InetAddress.getLoopbackAddress(), port)) {
             OutputStream out = socket.getOutputStream();
-            out.write(("GET " + EVENTS + " HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Correlation-ID: gone-1\r\n\r\n")
+            out.write(("GET " + EVENTS + " HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Correlation-ID: gone-1\r\n"
+                            + browser.headerLines() + "\r\n")
                     .getBytes(US_ASCII));
             out.flush();
             assertThat(socket.getInputStream().readNBytes(1024)).hasSize(1024);

@@ -8,6 +8,7 @@ import static org.assertj.core.api.Assertions.assertThatExceptionOfType;
 import static org.awaitility.Awaitility.await;
 import static org.junit.jupiter.api.Assertions.assertTimeoutPreemptively;
 
+import io.github.dinhductai.hookferry.bff.TestKeycloak;
 import io.github.dinhductai.hookferry.bff.correlation.CorrelationIdFilter;
 import java.io.IOException;
 import java.io.InputStream;
@@ -57,6 +58,7 @@ class DeliveryStallIntegrationTest {
 
     @DynamicPropertySource
     static void delivery(DynamicPropertyRegistry registry) {
+        TestKeycloak.register(registry);
         registry.add("hookferry.delivery.url", DELIVERY::baseUrl);
         registry.add("hookferry.delivery.response-timeout", () -> RESPONSE_TIMEOUT.toMillis() + "ms");
     }
@@ -68,6 +70,16 @@ class DeliveryStallIntegrationTest {
 
     @LocalServerPort
     private int port;
+
+    /** Signed in once for the class: every relayed request needs a session from M1-3. */
+    private static TestKeycloak.Browser browser;
+
+    @org.junit.jupiter.api.BeforeEach
+    void signIn() throws Exception {
+        if (browser == null) {
+            browser = TestKeycloak.browser(port);
+        }
+    }
 
     /**
      * The client gets the 200 and the part Delivery sent, then a failure once the deadline has passed. With
@@ -104,7 +116,7 @@ class DeliveryStallIntegrationTest {
             assertTimeoutPreemptively(CLIENT_PATIENCE, () -> {
                 try (HttpClient client = HttpClient.newHttpClient()) {
                     HttpResponse<InputStream> response = client.send(
-                            HttpRequest.newBuilder(bff(EVENTS))
+                            browser.apply(HttpRequest.newBuilder(bff(EVENTS)))
                                     .header(CorrelationIdFilter.HEADER, "stall-" + framing)
                                     .build(),
                             HttpResponse.BodyHandlers.ofInputStream());
