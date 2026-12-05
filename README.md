@@ -382,7 +382,7 @@ The BFF relays the dashboard's two Delivery routes, `GET` and `HEAD` on `/api/de
 - **Delivery failing:**
   - `502 upstream-unavailable` when Delivery cannot be reached;
   - `504 upstream-timeout` when it sends no status line within 30 s, a deadline that also bounds the body;
-  - a body that breaks off after its status was sent on closes the client's connection.
+  - a body that breaks off after its status was sent on, or is still unfinished at that deadline, closes the client's connection: the client sees the answer fail, never a shorter body that looks whole. Both are logged as `broken-off`.
 - **Logs:** one line per relayed request: route name, method, status, duration, outcome and correlation ID. Never the path, query string, headers or body.
 
 ```bash
