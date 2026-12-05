@@ -1,5 +1,5 @@
-# HookFerry: PostgreSQL and RabbitMQ, and in the app profile the three services, the Shell, Operations and the
-# Nginx edge in front of them, as an install runs them.
+# HookFerry: PostgreSQL and RabbitMQ, and in the app profile the three services, the BFF, the Shell, Operations and
+# the Nginx edge in front of them, as an install runs them.
 # During development, combine it with docker-compose.dev.yml; README.md lists the exact commands.
 # Secrets come from deploy/.env (git-ignored, created from .env.example). A missing value stops Compose.
 # Compose resolves the variables of every service, in every profile, before it merges the files: a value this file
@@ -16,7 +16,7 @@ x-logging: &logging
     max-size: "10m"
     max-file: "3"
 
-# The three services: unprivileged (the images run as user 10001), no capabilities, a read-only root with a small
+# The services and the BFF: unprivileged (the images run as user 10001), no capabilities, a read-only root with a small
 # /tmp in memory for Tomcat and the JVM, and 60 s to stop: Delivery's dispatcher waits up to 15 s for deliveries in
 # flight plus two 5 s margins, then the web server's graceful phase may take up to 30 s.
 x-service: &service
@@ -204,6 +204,22 @@ services:
       management-service:
         condition: service_healthy
 
+  # The BFF (M1-1): Delivery's query API for the dashboard, not routed by the edge yet. It holds no secret and no
+  # database connection. It does not wait for Delivery: while Delivery is down, it answers 502 and finds it again once
+  # it is back.
+  bff-service:
+    <<: *service
+    image: ${HOOKFERRY_BFF_IMAGE:-hookferry-bff:local}
+    build:
+      context: ..
+      dockerfile: bff-service/Dockerfile
+    mem_limit: ${HOOKFERRY_BFF_MEMORY:-512m}
+    environment:
+      SERVER_ADDRESS: 0.0.0.0
+      SERVER_PORT: "8080"
+      HOOKFERRY_DELIVERY_URL: http://delivery-service:8080
+    networks: [default, edge]
+
   # The Shell and Operations, from HookFerry-Frontend's images: built and tagged there (its README), each replaced on
   # its own, never pulled or built here.
   shell:
@@ -264,9 +280,9 @@ services:
 
 networks:
   # PostgreSQL, RabbitMQ and Management are on the default network only; the Shell and Operations on the edge network
-  # only; Ingestion and Delivery on both. Docker networks separate by membership only: containers on the same network
-  # can reach each other directly, whatever the edge routes (ADR 0005). Change the subnet if it collides with a network
-  # on this machine; the edge's address must lie in it and outside the ip_range.
+  # only; Ingestion, Delivery and the BFF on both. Docker networks separate by membership only: containers on the same
+  # network can reach each other directly, whatever the edge routes (ADR 0005). Change the subnet if it collides with a
+  # network on this machine; the edge's address must lie in it and outside the ip_range.
   edge:
     ipam:
       config:

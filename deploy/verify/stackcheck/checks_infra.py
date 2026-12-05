@@ -12,7 +12,7 @@ from .poll import wait_until
 from .run import LABEL
 from .secret_values import SECRET_NAMES
 
-SERVICES = ("management-service", "ingestion-service", "delivery-service")
+SERVICES = ("management-service", "ingestion-service", "delivery-service", "bff-service")
 WEB = ("shell", "operations", "edge")
 ROLES = {"management_svc": "MANAGEMENT_DB_PASSWORD", "ingestion_svc": "INGESTION_DB_PASSWORD",
          "delivery_svc": "DELIVERY_DB_PASSWORD"}
@@ -31,11 +31,14 @@ EXPECTED_VARIABLES = {
     "ingestion-service": _SERVICE_COMMON | _BROKER_CLIENT | {"INGESTION_DB_PASSWORD",
                                                              "SERVER_TOMCAT_REMOTEIP_INTERNAL_PROXIES"},
     "delivery-service": _SERVICE_COMMON | _BROKER_CLIENT | {"DELIVERY_DB_PASSWORD", "HOOKFERRY_DELIVERY_ALLOWED_HOSTS"},
+    # No secret, database or broker: only where Delivery is.
+    "bff-service": {"SERVER_ADDRESS", "SERVER_PORT", "HOOKFERRY_DELIVERY_URL"},
     "shell": set(), "operations": set(), "edge": set(),
 }
 HARDENING = {  # user, memory limit
     "management-service": ("10001:10001", 512 * MIB), "ingestion-service": ("10001:10001", 512 * MIB),
-    "delivery-service": ("10001:10001", 512 * MIB), "shell": ("101:101", 64 * MIB),
+    "delivery-service": ("10001:10001", 512 * MIB), "bff-service": ("10001:10001", 512 * MIB),
+    "shell": ("101:101", 64 * MIB),
     "operations": ("101:101", 64 * MIB), "edge": ("101:101", 128 * MIB),
 }
 

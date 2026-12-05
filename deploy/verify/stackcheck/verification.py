@@ -27,7 +27,7 @@ from .secret_values import Redactor, generate_marker, generate_secrets, write_en
 from .settings import Settings
 
 EXIT_PASSED, EXIT_FAILED, EXIT_REFUSED, EXIT_ENVIRONMENT = 0, 1, 2, 3
-BACKEND_SERVICES = ("management-service", "ingestion-service", "delivery-service")
+BACKEND_SERVICES = ("management-service", "ingestion-service", "delivery-service", "bff-service")
 START_TIMEOUT_SECONDS = 300
 FAILURES = (WaitTimeout, ConditionBroken, Abort, DockerError, SecretInArgument)
 
