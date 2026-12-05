@@ -10,6 +10,7 @@ import json
 import os
 import re
 
+from . import checks_login
 from .context import INGESTION_DB, Context
 from .httpraw import Response, exchange, request
 
@@ -19,7 +20,8 @@ CSP_DASHBOARD = ("default-src 'none'; script-src 'self'; style-src 'self'; img-s
 CSP_WEBHOOK = "default-src 'none'; frame-ancestors 'none'"
 IMMUTABLE = "public, max-age=31536000, immutable"
 MIB = 1048576
-ROUTES = {"webhook", "api", "operations", "shell", "auth", "auth-resources", "refused"}
+ROUTES = {"webhook", "api", "auth-login", "session", "operations", "shell", "auth", "auth-resources", "refused"}
+PAGE_HOST = "hookferry.localhost"  # pages answer only for this name; localhost and 127.0.0.1 are sent to it (M1-3)
 # What the Nginx image's own entrypoint prints on stdout before Nginx starts, such as "/docker-entrypoint.sh: Launching
 # /docker-entrypoint.d/30-tune-worker-processes.sh": fixed text, not requests.
 ENTRYPOINT_LINE = re.compile(r"^(?:/docker-entrypoint\.sh|\d{2}-[a-z0-9-]+\.(?:sh|envsh)): ")
@@ -370,8 +372,11 @@ class EdgeChecks:
                                  f"exit {lookup.returncode}, {'addresses ' + str(addresses) if addresses else 'no address'}"
                                  + ("" if "Server:" in output else ", nslookup did not run"))
 
+    def page(self, target: str):
+        return request(self.dash, "GET", target, host=f"{PAGE_HOST}:{self.dash}")
+
     def dashboard(self) -> None:
-        response = request(self.dash, "GET", "/")
+        response = self.page("/")
         html = response.body.decode("utf-8", "replace")
         self.report.check("E6", "GET /: the Shell's page, dashboard security headers, Cache-Control no-cache",
                           response.status == 200 and (response.first("content-type") or "").startswith("text/html")
@@ -381,31 +386,37 @@ class EdgeChecks:
                           not re.search(r"<script(?![^>]*\bsrc=)[^>]*>", html) and "<style" not in html and " style=" not in html)
         assets = re.findall(r'(?:src|href)="(/assets/[^"]+)"', html)
         bad = [f"{asset} {r.status} {r.all('cache-control')}" for asset in assets[:3]
-               if (r := request(self.dash, "GET", asset)).status != 200 or r.all("cache-control") != [IMMUTABLE]]
+               if (r := self.page(asset)).status != 200 or r.all("cache-control") != [IMMUTABLE]]
         self.report.check("E6", "the Shell's hashed assets: 200, immutable", assets and not bad, bad or len(assets))
         for path in ("/operations/events", f"/operations/events/{ANY_EVENT_ID}"):
-            response = request(self.dash, "GET", path)
+            response = self.page(path)
             self.report.check("E6", f"deep link {path.split('/')[2] if path.count('/') > 2 else path}: the Shell's page",
                               response.status == 200 and response.body.decode("utf-8", "replace") == html)
-        chunks_response = request(self.dash, "GET", "/apps/operations/remoteEntry.js")
+        chunks_response = self.page("/apps/operations/remoteEntry.js")
         chunks = sorted(set(re.findall(r"assets/[A-Za-z0-9_.-]+\.(?:js|css)", chunks_response.body.decode("utf-8", "replace"))))
         bad = [f"{chunk} {r.status}" for chunk in chunks[:3]
-               if (r := request(self.dash, "GET", "/apps/operations/" + chunk)).status != 200
+               if (r := self.page("/apps/operations/" + chunk)).status != 200
                or r.all("cache-control") != [IMMUTABLE]]
         self.report.check("E6", "Operations' lazy chunks: 200, immutable", chunks and not bad, bad or len(chunks))
-        response = request(self.dash, "GET", "/apps/operations/assets/missing-0000.js")
+        response = self.page("/apps/operations/assets/missing-0000.js")
         self.report.check("E6", "a missing Operations chunk: 404, not cached",
                           response.status == 404 and response.all("cache-control") == ["no-store"], response.status)
 
         bad = []
+        api_targets = ("/api/delivery/events", f"/api/delivery/events/{ANY_EVENT_ID}")
         for method in ("POST", "PUT", "DELETE", "PATCH", "OPTIONS"):
-            for target in ("/api/delivery/events", f"/api/delivery/events/{ANY_EVENT_ID}", "/",
-                           "/apps/operations/remoteEntry.js", "/operations/events"):
+            for target in (*api_targets, "/", "/apps/operations/remoteEntry.js", "/operations/events"):
                 response = request(self.dash, method, target, body=b"{}" if method != "OPTIONS" else None)
-                problems = self.problem(response, 405, "method-not-allowed", "dashboard", allow="GET, HEAD")
+                if target in api_targets and method == "POST":
+                    # POST reaches the BFF (sign-out, M1-3), whose CSRF protection refuses it without the token.
+                    problems = self.bff_problem(response, 403, "csrf-token-invalid")
+                else:
+                    allow = "GET, HEAD, POST" if target in api_targets else "GET, HEAD"
+                    problems = self.problem(response, 405, "method-not-allowed", "dashboard", allow=allow)
                 if problems:
                     bad.append(f"{method} {target}: {'; '.join(problems)}")
-        self.report.check("E5", "other methods on every dashboard route: 405, Allow: GET, HEAD", not bad, bad)
+        self.report.check("E5", "other methods on every dashboard route: 405, Allow: GET, HEAD (and POST for /api/); "
+                                "POST on /api/ refused by the BFF's CSRF protection", not bad, bad)
 
         reserved = ["/api", "/internal", "/internal/config/endpoints", "/actuator",
                     "/actuator/health", "/v3/api-docs", f"/hooks/{self.token}", "/error", "/apps", "/apps/x",
@@ -420,22 +431,25 @@ class EdgeChecks:
                     bad.append(f"{method} {target}: {'; '.join(problems)}")
         self.report.check("E5", f"{len(reserved)} reserved roots, any letter case, GET and POST: 404 Problem Details",
                           not bad, bad)
-        # Every /api/ path goes to the BFF (M1-1), which knows its two routes and answers the rest with its own 404.
-        # The edge still refuses every method but GET and HEAD first.
+        # Every /api/ path goes to the BFF (M1-1), which knows its routes and answers the rest with its own 404 once
+        # signed in, and with 401 before (M1-3). POST reaches it too, and its CSRF protection refuses it.
         unknown_api = ["/api/", "/api/x", "/api/delivery", "/api/delivery/events/", "/api/delivery/events/a/b",
                        "/api/management/endpoints", "/api/internal/config/endpoints", "/api/actuator/health"]
+        browser = checks_login.ensure_signed_in(self.ctx)
         bad = []
         for target in unknown_api:
-            response = request(self.dash, "GET", f"{target}?{self.marker}=1", correlation_id=self.cid("E5"))
+            response = browser.send("GET", f"{target}?{self.marker}=1", correlation_id=self.cid("E5"))
             problems = self.bff_problem(response, 404, "not-found")
             if target.encode() in response.body:
                 problems.append("path in body")
-            response = request(self.dash, "POST", f"{target}?{self.marker}=1", body=b"{}")
-            problems += self.problem(response, 405, "method-not-allowed", "dashboard", allow="GET, HEAD")
+            response = request(self.dash, "GET", f"{target}?{self.marker}=1", correlation_id=self.cid("E5"))
+            problems += self.bff_problem(response, 401, "unauthenticated")
+            response = request(self.dash, "POST", f"{target}?{self.marker}=1", body=b"{}", correlation_id=self.cid("E5"))
+            problems += self.bff_problem(response, 403, "csrf-token-invalid")
             if problems:
                 bad.append(f"{target}: {'; '.join(problems)}")
-        self.report.check("E5", f"{len(unknown_api)} other /api/ paths: the BFF's 404 for GET, the edge's 405 for POST",
-                          not bad, bad)
+        self.report.check("E5", f"{len(unknown_api)} other /api/ paths: the BFF's 404 for GET with a session, 401 "
+                                "without, 403 for POST without the CSRF token", not bad, bad)
         noncanonical = ["//", "/operations//events", "/./", "/operations/../operations/events",
                         "/apps/operations/%72emoteEntry.js", "/apps/operations/..%2f..%2fapi/delivery/events",
                         "/api/delivery/events/%2e%2e", "/api/delivery/events;x=1", "/a\\b"]
@@ -443,8 +457,14 @@ class EdgeChecks:
                if (p := self.problem(request(self.dash, "GET", f"{target}?{self.marker}=1"), 404, "not-found", "dashboard"))]
         self.report.check("E5", f"{len(noncanonical)} non-canonical dashboard targets: 404", not bad, bad)
 
+        self.report.check("E5", f"Host {PAGE_HOST}:{self.dash}: 200", self.page("/").status == 200)
         for host in (f"localhost:{self.dash}", f"127.0.0.1:{self.dash}", "localhost", "127.0.0.1"):
-            self.report.check("E5", f"Host {host}: 200", request(self.dash, "GET", "/", host=host).status == 200)
+            response = request(self.dash, "GET", "/operations/events", host=host)
+            location = response.first("location")
+            self.report.check("E5", f"Host {host}: a page is sent to {PAGE_HOST} (302), the API still answers",
+                              response.status == 302 and location == f"http://{PAGE_HOST}:{self.dash}/operations/events"
+                              and request(self.dash, "GET", "/api/session", host=host).status == 401,
+                              f"{response.status} {location}")
         bad = []
         for host in ("evil.example", f"localhost.evil.example:{self.dash}", f"LOCALHOST:{self.dash}",
                      f"[::1]:{self.dash}", f"127.0.0.2:{self.dash}", f"{self.marker}.example"):
