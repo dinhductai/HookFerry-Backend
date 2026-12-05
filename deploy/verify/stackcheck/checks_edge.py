@@ -19,7 +19,7 @@ CSP_DASHBOARD = ("default-src 'none'; script-src 'self'; style-src 'self'; img-s
 CSP_WEBHOOK = "default-src 'none'; frame-ancestors 'none'"
 IMMUTABLE = "public, max-age=31536000, immutable"
 MIB = 1048576
-ROUTES = {"webhook", "api", "operations", "shell", "refused"}
+ROUTES = {"webhook", "api", "operations", "shell", "auth", "auth-resources", "refused"}
 # What the Nginx image's own entrypoint prints on stdout before Nginx starts, such as "/docker-entrypoint.sh: Launching
 # /docker-entrypoint.d/30-tune-worker-processes.sh": fixed text, not requests.
 ENTRYPOINT_LINE = re.compile(r"^(?:/docker-entrypoint\.sh|\d{2}-[a-z0-9-]+\.(?:sh|envsh)): ")

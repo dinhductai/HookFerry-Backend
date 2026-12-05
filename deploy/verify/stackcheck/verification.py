@@ -11,7 +11,7 @@ import tempfile
 from pathlib import Path
 from typing import Optional
 
-from . import checks_edge, checks_flow, checks_infra, checks_outages, checks_persistence
+from . import checks_auth, checks_edge, checks_flow, checks_infra, checks_outages, checks_persistence
 from .context import Abort, Context
 from .docker import Docker, DockerError, SecretInArgument
 from .pins import check_pins, read_frontend_revision
@@ -27,7 +27,7 @@ from .secret_values import Redactor, generate_marker, generate_secrets, write_en
 from .settings import Settings
 
 EXIT_PASSED, EXIT_FAILED, EXIT_REFUSED, EXIT_ENVIRONMENT = 0, 1, 2, 3
-BACKEND_SERVICES = ("management-service", "ingestion-service", "delivery-service", "bff-service")
+BACKEND_SERVICES = ("management-service", "ingestion-service", "delivery-service", "bff-service", "keycloak")
 START_TIMEOUT_SECONDS = 300
 FAILURES = (WaitTimeout, ConditionBroken, Abort, DockerError, SecretInArgument)
 
@@ -67,7 +67,7 @@ class Verification:
             for command in self.redactor.github_mask_commands():
                 print(command, flush=True)  # GitHub's runner hides these lines and every later occurrence
         self.report.section(f"run {self.run_id}: project hookferry-verify-{self.run_id}, ports "
-                            f"{self.settings.port_base}-{self.settings.port_base + 5}, edge subnet {self.settings.edge_subnet}")
+                            f"{self.settings.port_base}-{self.settings.port_base + len(self.settings.ports) - 1}, edge subnet {self.settings.edge_subnet}")
         self.report.info(f"after a crash: python deploy/verify/verify_stack.py cleanup --run-id {self.run_id}")
         refused = self._check_sources()
         if refused is not None:
@@ -168,6 +168,7 @@ class Verification:
 
         phases = {
             "infra": lambda: self._infra(built),
+            "auth": lambda: checks_auth.run_auth_checks(self.ctx),
             "flow": lambda: checks_flow.run_flow_checks(self.ctx),
             "edge": lambda: checks_edge.run_edge_checks(self.ctx),
             "outages": lambda: checks_outages.run_outage_checks(self.ctx),

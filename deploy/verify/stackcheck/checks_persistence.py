@@ -8,7 +8,8 @@ this one is DISPATCHED, unchanged; so the message can only have come from the br
 
 from .checks_infra import OWNED_DATABASE, isolation_matrix
 from .checks_outages import accept, delivered, wait_stopped, waiting_message
-from .context import DELIVERY_DB, INGESTION_DB, MANAGEMENT_DB, QUEUE, Context
+from .checks_auth import check_install_after_recreation
+from .context import DELIVERY_DB, INGESTION_DB, KEYCLOAK_DB, MANAGEMENT_DB, QUEUE, Context
 from .poll import wait_until
 from .run import LABEL
 
@@ -40,6 +41,13 @@ PERSISTED_ROWS = (
                                   "from delivery_run"),
     (DELIVERY_DB, "delivery_attempt", "select attempt_id, run_id, attempt_number, outcome, status_code, started_at, "
                                       "finished_at from delivery_attempt"),
+    # Keycloak's own tables (M1-2): its realms, accounts and clients, a client secret only by its SHA-256.
+    (KEYCLOAK_DB, "realm", "select name, id, enabled, ssl_required from realm"),
+    (KEYCLOAK_DB, "user_entity", "select r.name || '/' || u.username, u.id, u.enabled, u.created_timestamp "
+                                 "from user_entity u join realm r on r.id = u.realm_id"),
+    (KEYCLOAK_DB, "client", "select r.name || '/' || c.client_id, c.id, c.enabled, "
+                            + _SHA256_OF_TEXT.format("coalesce(c.secret, '')") + " from client c "
+                            "join realm r on r.id = c.realm_id"),
 )
 
 
@@ -137,4 +145,5 @@ def check_persistence(ctx: Context) -> None:
     rows = isolation_matrix(ctx)
     own = sorted(f"{role}->{db}" for kind, role, db, result in rows
                  if kind == "own" and OWNED_DATABASE.get(role) == db and result == "allowed")
-    ctx.report.check("I12", "each role's password still opens its own database", len(own) == 3, own)
+    ctx.report.check("I12", "each role's password still opens its own database", len(own) == len(OWNED_DATABASE), own)
+    check_install_after_recreation(ctx)
