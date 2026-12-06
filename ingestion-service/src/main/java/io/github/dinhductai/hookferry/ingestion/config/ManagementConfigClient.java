@@ -3,7 +3,6 @@ package io.github.dinhductai.hookferry.ingestion.config;
 import io.github.dinhductai.hookferry.ingestion.correlation.CorrelationIdFilter;
 import java.net.http.HttpClient;
 import java.util.List;
-import java.util.regex.Pattern;
 import org.jspecify.annotations.Nullable;
 import org.springframework.beans.factory.DisposableBean;
 import org.springframework.http.HttpStatus;
@@ -11,6 +10,7 @@ import org.springframework.http.HttpStatusCode;
 import org.springframework.http.MediaType;
 import org.springframework.http.client.JdkClientHttpRequestFactory;
 import org.springframework.http.converter.json.JacksonJsonHttpMessageConverter;
+import org.springframework.security.oauth2.core.OAuth2AuthorizationException;
 import org.springframework.stereotype.Component;
 import org.springframework.web.client.RestClient;
 import org.springframework.web.client.RestClientException;
@@ -26,16 +26,14 @@ import tools.jackson.databind.type.LogicalType;
  * Reads Ingestion's view of every endpoint from Management's internal configuration API. Only
  * {@link ConfigReconciler} calls it, never a request path, so a webhook never waits on Management.
  *
- * <p>Every call has a connect and a read timeout, never follows a redirect, and sends the internal token only in the
- * {@code Authorization} header. Only a 200 answer is read, and only as strictly typed JSON.
+ * <p>Every call has a connect and a read timeout, never follows a redirect, and sends the service account's token
+ * ({@link ServiceAccountTokens}) only in the {@code Authorization} header. Only a 200 answer is read, and only as
+ * strictly typed JSON.
  */
 @Component
 public class ManagementConfigClient implements DisposableBean {
 
     static final String INGESTION_ENDPOINTS_PATH = "/internal/v1/ingestion/endpoints";
-
-    /** The same rule Management applies: at least 43 characters, the shortest encoding of 32 random bytes. */
-    private static final Pattern VALID_TOKEN = Pattern.compile("[A-Za-z0-9._~+/-]{43,}=*");
 
     /**
      * Reads the answer exactly as the contract types it: no number from a string or a fraction ({@code "8"} or
@@ -59,11 +57,10 @@ public class ManagementConfigClient implements DisposableBean {
     private final RestClient restClient;
 
     /**
-     * @throws IllegalStateException if the internal token is malformed; the message names the variable, never the
-     *     value
+     * @throws IllegalStateException if the service account's secret is malformed; the message names the variable,
+     *     never the value
      */
-    public ManagementConfigClient(ManagementClientProperties properties, InternalApiProperties internalApi) {
-        String token = requireValidToken(internalApi.token());
+    public ManagementConfigClient(ManagementClientProperties properties, ServiceAccountProperties serviceAccount) {
         this.httpClient = HttpClient.newBuilder()
                 // HTTP/1.1 only: the JDK would otherwise offer Management an h2c upgrade on every plain-HTTP call.
                 .version(HttpClient.Version.HTTP_1_1)
@@ -77,10 +74,8 @@ public class ManagementConfigClient implements DisposableBean {
                 .baseUrl(properties.url())
                 .configureMessageConverters(
                         converters -> converters.withJsonConverter(new JacksonJsonHttpMessageConverter(STRICT_JSON)))
-                .defaultHeaders(headers -> {
-                    headers.setBearerAuth(token);
-                    headers.setAccept(List.of(MediaType.APPLICATION_JSON));
-                })
+                .requestInterceptor(ServiceAccountTokens.interceptor(serviceAccount, requestFactory))
+                .defaultHeaders(headers -> headers.setAccept(List.of(MediaType.APPLICATION_JSON)))
                 .build();
     }
 
@@ -92,6 +87,8 @@ public class ManagementConfigClient implements DisposableBean {
      * @throws UnexpectedStatusException if Management answers with a status other than 200 that is not an error
      * @throws RestClientException if Management cannot be reached, answers with an error status or sends something
      *     that is not strictly typed JSON. Its message can quote the URL and the response body, so never log it.
+     * @throws OAuth2AuthorizationException if Keycloak gives no token: unreachable, or it refused the credentials.
+     *     Management is then not called.
      */
     public @Nullable IngestionEndpointList fetchIngestionEndpoints(String correlationId) {
         return restClient
@@ -114,13 +111,5 @@ public class ManagementConfigClient implements DisposableBean {
     @Override
     public void destroy() {
         httpClient.shutdownNow();
-    }
-
-    private static String requireValidToken(@Nullable String token) {
-        if (token == null || !VALID_TOKEN.matcher(token).matches()) {
-            throw new IllegalStateException("HOOKFERRY_INTERNAL_TOKEN must be at least 43 characters from A-Z, a-z,"
-                    + " 0-9 and -._~+/, from at least 32 random bytes (for example openssl rand -hex 32)");
-        }
-        return token;
     }
 }

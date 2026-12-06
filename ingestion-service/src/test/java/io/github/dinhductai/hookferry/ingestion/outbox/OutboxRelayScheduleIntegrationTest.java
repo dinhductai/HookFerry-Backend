@@ -3,6 +3,7 @@ package io.github.dinhductai.hookferry.ingestion.outbox;
 import static com.github.tomakehurst.wiremock.client.WireMock.get;
 import static com.github.tomakehurst.wiremock.client.WireMock.getRequestedFor;
 import static com.github.tomakehurst.wiremock.client.WireMock.okJson;
+import static com.github.tomakehurst.wiremock.client.WireMock.post;
 import static com.github.tomakehurst.wiremock.client.WireMock.urlEqualTo;
 import static com.github.tomakehurst.wiremock.core.WireMockConfiguration.wireMockConfig;
 import static io.github.dinhductai.hookferry.ingestion.outbox.OutboxFixtures.messageIdOf;
@@ -68,9 +69,11 @@ class OutboxRelayScheduleIntegrationTest {
         TestDatabase.registerDataSource(POSTGRES, registry);
         TestBroker.registerConnection(BROKER, registry);
         registry.add("hookferry.management.url", MANAGEMENT::baseUrl);
+        registry.add("hookferry.service-account.token-uri", () -> MANAGEMENT.baseUrl() + TOKEN_PATH);
     }
 
     private static final String ENDPOINTS = "/internal/v1/ingestion/endpoints";
+    private static final String TOKEN_PATH = "/token";
     private static final UUID REPLICATED = UUID.fromString("3a000000-0000-4000-8000-000000000001");
     private static final String QUEUE = "delivery.events";
 
@@ -105,6 +108,10 @@ class OutboxRelayScheduleIntegrationTest {
     @BeforeEach
     void managementAnswersAtOnce() {
         MANAGEMENT.resetAll();
+        // Keycloak's token endpoint, on the same WireMock.
+        MANAGEMENT.stubFor(post(urlEqualTo(TOKEN_PATH))
+                .willReturn(okJson("{\"access_token\":\"test-only-access-token\",\"token_type\":\"Bearer\","
+                        + "\"expires_in\":300}")));
         MANAGEMENT.stubFor(get(urlEqualTo(ENDPOINTS)).willReturn(okJson(endpoints(1))));
     }
 

@@ -21,7 +21,7 @@ class RequiredSecrets {
     /** Each required property, and the environment variable that sets it. */
     private static final List<Map.Entry<String, String>> REQUIRED = List.of(
             Map.entry("spring.datasource.password", "INGESTION_DB_PASSWORD"),
-            Map.entry("hookferry.internal-api.token", "HOOKFERRY_INTERNAL_TOKEN"),
+            Map.entry("hookferry.service-account.client-secret", "HOOKFERRY_INGESTION_CLIENT_SECRET"),
             // The relay's broker login. The user and virtual host are no secrets, but Spring's defaults (guest, "/")
             // would let the service start and then fail every publish while webhooks keep being accepted.
             Map.entry("spring.rabbitmq.username", "RABBITMQ_DEFAULT_USER"),
