@@ -7,8 +7,14 @@ final class DeliveryAnswers {
 
     static final String PATH = "/internal/v1/delivery/endpoints";
 
-    /** The test token from src/test/resources/config/application.yaml. */
-    static final String INTERNAL_TOKEN = "test-only-internal-token-not-a-secret-0123456789";
+    /** Keycloak's token endpoint, which the tests' WireMock also serves. */
+    static final String TOKEN_PATH = "/auth/realms/hookferry/protocol/openid-connect/token";
+
+    /** The secret from src/test/resources/config/application.yaml. */
+    static final String CLIENT_SECRET = "test-only-client-secret-not-a-secret-0123";
+
+    /** The access token the tests' Keycloak issues. */
+    static final String ACCESS_TOKEN = "test-only-access-token-0123456789";
 
     static final UUID PROJECT = UUID.fromString("3f1b8c52-7d0e-4a6f-9b1c-2e8d4f6a0b13");
 
@@ -16,6 +22,13 @@ final class DeliveryAnswers {
     static final String DESTINATION_MARKER = "test-only-destination";
 
     private DeliveryAnswers() {}
+
+    /** Keycloak's answer to the client-credentials grant. */
+    static String tokenAnswer(int expiresInSeconds) {
+        return """
+                {"access_token":"%s","token_type":"Bearer","expires_in":%d,"scope":"config.read"}\
+                """.formatted(ACCESS_TOKEN, expiresInSeconds);
+    }
 
     static String list(String... endpoints) {
         return "{\"endpoints\":[" + String.join(",", endpoints) + "]}";

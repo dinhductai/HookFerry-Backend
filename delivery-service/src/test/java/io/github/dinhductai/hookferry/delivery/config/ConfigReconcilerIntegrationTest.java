@@ -6,17 +6,23 @@ import static com.github.tomakehurst.wiremock.client.WireMock.anyUrl;
 import static com.github.tomakehurst.wiremock.client.WireMock.equalTo;
 import static com.github.tomakehurst.wiremock.client.WireMock.get;
 import static com.github.tomakehurst.wiremock.client.WireMock.getRequestedFor;
+import static com.github.tomakehurst.wiremock.client.WireMock.lessThanOrExactly;
 import static com.github.tomakehurst.wiremock.client.WireMock.matching;
 import static com.github.tomakehurst.wiremock.client.WireMock.okJson;
+import static com.github.tomakehurst.wiremock.client.WireMock.post;
+import static com.github.tomakehurst.wiremock.client.WireMock.postRequestedFor;
 import static com.github.tomakehurst.wiremock.client.WireMock.urlEqualTo;
 import static com.github.tomakehurst.wiremock.core.WireMockConfiguration.wireMockConfig;
+import static io.github.dinhductai.hookferry.delivery.config.DeliveryAnswers.ACCESS_TOKEN;
+import static io.github.dinhductai.hookferry.delivery.config.DeliveryAnswers.CLIENT_SECRET;
 import static io.github.dinhductai.hookferry.delivery.config.DeliveryAnswers.DESTINATION_MARKER;
-import static io.github.dinhductai.hookferry.delivery.config.DeliveryAnswers.INTERNAL_TOKEN;
 import static io.github.dinhductai.hookferry.delivery.config.DeliveryAnswers.PATH;
 import static io.github.dinhductai.hookferry.delivery.config.DeliveryAnswers.PROJECT;
+import static io.github.dinhductai.hookferry.delivery.config.DeliveryAnswers.TOKEN_PATH;
 import static io.github.dinhductai.hookferry.delivery.config.DeliveryAnswers.destination;
 import static io.github.dinhductai.hookferry.delivery.config.DeliveryAnswers.endpoint;
 import static io.github.dinhductai.hookferry.delivery.config.DeliveryAnswers.list;
+import static io.github.dinhductai.hookferry.delivery.config.DeliveryAnswers.tokenAnswer;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import com.github.tomakehurst.wiremock.http.Fault;
@@ -29,8 +35,10 @@ import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.time.OffsetDateTime;
+import java.util.Base64;
 import java.util.List;
 import java.util.UUID;
 import org.junit.jupiter.api.BeforeEach;
@@ -79,6 +87,7 @@ class ConfigReconcilerIntegrationTest {
     static void dataSourceAndManagement(DynamicPropertyRegistry registry) {
         TestDatabase.registerDataSource(POSTGRES, registry);
         registry.add("hookferry.management.url", MANAGEMENT::baseUrl);
+        registry.add("hookferry.service-account.token-uri", () -> MANAGEMENT.baseUrl() + TOKEN_PATH);
         registry.add("hookferry.management.read-timeout", () -> READ_TIMEOUT_MILLIS + "ms");
     }
 
@@ -124,6 +133,9 @@ class ConfigReconcilerIntegrationTest {
         jdbc.sql("drop function if exists reject_test_endpoint()").update();
         jdbc.sql("truncate endpoint_replica").update();
         MANAGEMENT.resetAll();
+        // Expired on arrival, as Spring's 60 s of skew counts it: every call asks for a token, so no test reuses one
+        // cached by another. The token tests stub a longer one.
+        issueTokens(1);
         clock.set(T1);
     }
 
@@ -144,7 +156,7 @@ class ConfigReconcilerIntegrationTest {
                         new Row(C, PROJECT, "Endpoint 7", "DELETED", DEST_C, 7, T1));
         assertThat(output)
                 .contains("Configuration replica reconciled")
-                .doesNotContain(FAILED, DESTINATION_MARKER, "test-only-password", INTERNAL_TOKEN);
+                .doesNotContain(FAILED, DESTINATION_MARKER, "test-only-password", ACCESS_TOKEN, CLIENT_SECRET);
     }
 
     @Test
@@ -230,7 +242,7 @@ class ConfigReconcilerIntegrationTest {
         assertThat(warnings(output)).isOne();
         assertThat(output)
                 .contains("\"reason\":\"INVALID_RESPONSE\"", "\"detail\":\"endpoints[1].")
-                .doesNotContain(DESTINATION_MARKER, INTERNAL_TOKEN);
+                .doesNotContain(DESTINATION_MARKER, ACCESS_TOKEN);
     }
 
     @ParameterizedTest
@@ -267,7 +279,8 @@ class ConfigReconcilerIntegrationTest {
         assertThat(warnings(output)).isOne();
         assertThat(output)
                 .contains("\"reason\":\"UNAUTHORIZED\"", "\"httpStatus\":401", "keeping the last applied configuration")
-                .doesNotContain("response-body-marker", INTERNAL_TOKEN, MANAGEMENT.baseUrl(), DESTINATION_MARKER);
+                .doesNotContain(
+                        "response-body-marker", ACCESS_TOKEN, CLIENT_SECRET, MANAGEMENT.baseUrl(), DESTINATION_MARKER);
     }
 
     @Test
@@ -308,7 +321,7 @@ class ConfigReconcilerIntegrationTest {
         assertThat(warnings(output)).isOne();
         assertThat(output)
                 .contains("\"reason\":\"UNEXPECTED_STATUS\"", "\"httpStatus\":302")
-                .doesNotContain(REDIRECT_TARGET, DESTINATION_MARKER, INTERNAL_TOKEN);
+                .doesNotContain(REDIRECT_TARGET, DESTINATION_MARKER, ACCESS_TOKEN);
     }
 
     @ParameterizedTest
@@ -378,9 +391,7 @@ class ConfigReconcilerIntegrationTest {
         assertThat(outcome).isEqualTo(Outcome.FAILED);
         assertThat(replica()).containsExactly(new Row(A, PROJECT, "Endpoint 1", "ACTIVE", DEST_A, 1, T1));
         assertThat(warnings(output)).isOne();
-        assertThat(output)
-                .contains("\"reason\":\"INVALID_RESPONSE\"")
-                .doesNotContain(DESTINATION_MARKER, INTERNAL_TOKEN);
+        assertThat(output).contains("\"reason\":\"INVALID_RESPONSE\"").doesNotContain(DESTINATION_MARKER, ACCESS_TOKEN);
     }
 
     @Test
@@ -495,7 +506,7 @@ class ConfigReconcilerIntegrationTest {
         MANAGEMENT.verify(
                 2,
                 getRequestedFor(urlEqualTo(PATH))
-                        .withHeader("Authorization", equalTo("Bearer " + INTERNAL_TOKEN))
+                        .withHeader("Authorization", equalTo("Bearer " + ACCESS_TOKEN))
                         .withHeader("Accept", equalTo("application/json"))
                         .withHeader(
                                 "X-Correlation-ID",
@@ -504,7 +515,97 @@ class ConfigReconcilerIntegrationTest {
         String second = requests.get(1).getHeader("X-Correlation-ID");
         assertThat(first).isNotEqualTo(second);
         assertThat(requests.getFirst().getUrl()).isEqualTo(PATH);
-        assertThat(output).contains("\"correlationId\":\"" + first + "\"").doesNotContain(INTERNAL_TOKEN);
+        assertThat(output).contains("\"correlationId\":\"" + first + "\"").doesNotContain(ACCESS_TOKEN, CLIENT_SECRET);
+    }
+
+    @Test
+    void asksKeycloakForTheTokenWithTheClientCredentialsGrant() {
+        answer(list(endpoint(A, 1, "ACTIVE", DEST_A)));
+
+        reconciler.reconcile();
+
+        String basic = Base64.getEncoder()
+                .encodeToString(("hookferry-delivery:" + CLIENT_SECRET).getBytes(StandardCharsets.UTF_8));
+        MANAGEMENT.verify(
+                1,
+                postRequestedFor(urlEqualTo(TOKEN_PATH))
+                        .withHeader("Authorization", equalTo("Basic " + basic))
+                        .withHeader("Content-Type", matching("application/x-www-form-urlencoded.*"))
+                        .withRequestBody(equalTo("grant_type=client_credentials")));
+    }
+
+    @Test
+    void reusesTheTokenUntilShortlyBeforeItExpires() {
+        issueTokens(300);
+        answer(list(endpoint(A, 1, "ACTIVE", DEST_A)));
+
+        reconciler.reconcile();
+        reconciler.reconcile();
+        reconciler.reconcile();
+
+        MANAGEMENT.verify(3, getRequestedFor(urlEqualTo(PATH)));
+        // One, or none when an earlier test of this class left a valid token in the cache.
+        MANAGEMENT.verify(lessThanOrExactly(1), postRequestedFor(urlEqualTo(TOKEN_PATH)));
+    }
+
+    @Test
+    void asksForANewTokenAfterManagementRefusesOne() {
+        issueTokens(300);
+        MANAGEMENT.stubFor(get(urlEqualTo(PATH)).willReturn(aResponse().withStatus(401)));
+        reconciler.reconcile();
+        MANAGEMENT.resetRequests();
+        answer(list(endpoint(A, 1, "ACTIVE", DEST_A)));
+
+        Outcome outcome = reconciler.reconcile();
+
+        assertThat(outcome).isEqualTo(Outcome.SUCCEEDED);
+        MANAGEMENT.verify(1, postRequestedFor(urlEqualTo(TOKEN_PATH)));
+    }
+
+    @ParameterizedTest
+    @CsvSource({
+        "503, '', invalid_token_response",
+        // Keycloak's answer to a wrong secret: Spring reads an OAuth2 error only from a 400.
+        "401, '{\"error\":\"invalid_client\",\"error_description\":\"response-body-marker\"}', invalid_token_response",
+        "400, '{\"error\":\"unauthorized_client\",\"error_description\":\"response-body-marker\"}', unauthorized_client"
+    })
+    void neverCallsManagementWithoutAToken(int status, String body, String errorCode, CapturedOutput output) {
+        answer(list(endpoint(A, 1, "ACTIVE", DEST_A)));
+        reconciler.reconcile();
+        MANAGEMENT.resetRequests();
+        MANAGEMENT.stubFor(post(urlEqualTo(TOKEN_PATH))
+                .willReturn(aResponse()
+                        .withStatus(status)
+                        .withHeader("Content-Type", "application/json")
+                        .withBody(body)));
+
+        Outcome outcome = reconciler.reconcile();
+
+        assertThat(outcome).isEqualTo(Outcome.FAILED);
+        assertThat(replica()).containsExactly(new Row(A, PROJECT, "Endpoint 1", "ACTIVE", DEST_A, 1, T1));
+        MANAGEMENT.verify(0, getRequestedFor(urlEqualTo(PATH)));
+        assertThat(output)
+                .contains(
+                        "\"reason\":\"TOKEN_UNAVAILABLE\"",
+                        "\"httpStatus\":" + status,
+                        "\"detail\":\"" + errorCode + "\"",
+                        "keeping the last applied configuration")
+                .doesNotContain("response-body-marker", CLIENT_SECRET, MANAGEMENT.baseUrl());
+    }
+
+    @Test
+    void neverCallsManagementWhenKeycloakIsUnreachable(CapturedOutput output) {
+        answer(list(endpoint(A, 1, "ACTIVE", DEST_A)));
+        MANAGEMENT.stubFor(
+                post(urlEqualTo(TOKEN_PATH)).willReturn(aResponse().withFault(Fault.CONNECTION_RESET_BY_PEER)));
+
+        Outcome outcome = reconciler.reconcile();
+
+        assertThat(outcome).isEqualTo(Outcome.FAILED);
+        MANAGEMENT.verify(0, getRequestedFor(urlEqualTo(PATH)));
+        assertThat(output)
+                .contains("\"reason\":\"TOKEN_UNAVAILABLE\"", "\"detail\":\"invalid_token_response\"")
+                .doesNotContain(CLIENT_SECRET, MANAGEMENT.baseUrl());
     }
 
     @Test
@@ -526,6 +627,10 @@ class ConfigReconcilerIntegrationTest {
 
     private void answer(String json) {
         MANAGEMENT.stubFor(get(urlEqualTo(PATH)).willReturn(okJson(json)));
+    }
+
+    private static void issueTokens(int expiresInSeconds) {
+        MANAGEMENT.stubFor(post(urlEqualTo(TOKEN_PATH)).willReturn(okJson(tokenAnswer(expiresInSeconds))));
     }
 
     /** A test-only trigger: any write of this endpoint fails, as a persistence failure partway through would. */

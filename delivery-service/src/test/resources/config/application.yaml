@@ -13,9 +13,11 @@ spring:
     virtual-host: test-only-vhost
 
 hookferry:
-  internal-api:
-    # A fixed dummy for tests, not a secret.
-    token: test-only-internal-token-not-a-secret-0123456789
+  service-account:
+    # A fixed dummy for tests, not a secret. Nothing listens on the discard port: tests that reach Management also
+    # serve Keycloak's token endpoint, from the same WireMock.
+    client-secret: test-only-client-secret-not-a-secret-0123
+    token-uri: http://127.0.0.1:9/auth/realms/hookferry/protocol/openid-connect/token
   management:
     # Nothing listens on the discard port, so no test reaches a Management running on this machine. Tests that talk
     # to Management point this at their own WireMock.

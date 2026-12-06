@@ -75,10 +75,13 @@ logging:
     org.apache.coyote.http11.Http11Processor: warn
 
 hookferry:
-  internal-api:
-    # Required: sent to Management as a Bearer token, and the service does not start without it.
-    # At least 43 characters, from at least 32 random bytes; the same value Management checks.
-    token: ${HOOKFERRY_INTERNAL_TOKEN:}
+  service-account:
+    # Delivery's Keycloak service account (M1-4): its token is sent to Management's internal API.
+    client-id: hookferry-delivery
+    # Required: at least 32 letters, digits, - or _; install.sh sets the same value on the client.
+    client-secret: ${HOOKFERRY_DELIVERY_CLIENT_SECRET:}
+    # Keycloak's token endpoint, at its address on the Compose network.
+    token-uri: ${HOOKFERRY_TOKEN_URI:http://keycloak:8080/auth/realms/hookferry/protocol/openid-connect/token}
   management:
     # Management's internal configuration API; http://management-service:8080 in Compose (S13).
     url: ${HOOKFERRY_MANAGEMENT_URL:http://localhost:8091}
