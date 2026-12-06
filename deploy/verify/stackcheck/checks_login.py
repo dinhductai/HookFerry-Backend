@@ -1,18 +1,20 @@
-"""The dashboard's sign-in through the BFF (L1-L9, M1-3): Keycloak's real form, the session in Redis, CSRF, sign-out,
-the timeouts, a restart of the BFF and a Redis outage.
+"""The dashboard's sign-in through the BFF (L1-L10, M1-3): Keycloak's real form, the session in Redis, CSRF, sign-out,
+the timeouts, a restart of the BFF, a Redis outage, and the Shell that starts the sign-in.
 
 The dashboard user's one-time password comes from install.sh's output; the run chooses its new password at the first
 sign-in. Both are registered with the redactor before use, so neither can reach an argument, a log or the report.
 """
 
+import re
 import time
 from base64 import b64decode
 from pathlib import Path
 
 from . import checks_auth
-from .browser import Browser, SignInError, sign_in
+from .browser import ISSUER_HOST, Browser, SignInError, sign_in
 from .checks_auth import DASHBOARD_ONE_TIME_PASSWORD_NAME, DASHBOARD_PASSWORD_NAME, DASHBOARD_USER
 from .context import Abort, Context
+from .httpraw import request
 from .poll import holds_for, wait_until
 from .secret_values import generate_password
 
@@ -228,7 +230,39 @@ def check_timeouts(ctx: Context, state_dir: Path) -> None:
     ensure_signed_in(ctx)
 
 
+# --------------------------------------------------------------------------------------------------------------------
+# L10: the Shell's sign-in page
+
+
+# What the Shell's code must call (HookFerry-Frontend M1-3), and the placeholder session it must no longer pass.
+SHELL_SIGN_IN_CALLS = ("/api/session", "/api/auth/login?returnTo=", "/api/auth/logout", "X-XSRF-TOKEN")
+PLACEHOLDER_SESSION = re.compile(r"""username:\s*["'`]spike["'`]""")
+
+
+def check_shell_sign_in(ctx: Context) -> None:
+    """The Shell's /login is its page, as every deep link, and the Shell's scripts start the sign-in at the BFF. What
+    the page does in a browser is checked by hand (docs/walking-skeleton.md)."""
+    from .checks_edge import security_problems  # checks_edge imports this module
+
+    def page(target: str):
+        return request(ctx.dashboard, "GET", target, host=f"{ISSUER_HOST}:{ctx.dashboard}")
+
+    home, login = page("/"), page("/login?returnTo=%2Foperations")
+    ctx.report.check("L10", "GET /login without a session: the Shell's page with the dashboard's security headers, "
+                            "never a redirect",
+                     login.status == 200 and login.body == home.body and not security_problems(login, "dashboard"),
+                     f"{login.status} {security_problems(login, 'dashboard')}")
+    html = home.body.decode("utf-8", "replace")
+    scripts = sorted(set(re.findall(r'(?:src|href)="(/assets/[^"]+\.js)"', html)))
+    code = "".join(page(script).body.decode("utf-8", "replace") for script in scripts)
+    missing = [call for call in SHELL_SIGN_IN_CALLS if call not in code]
+    ctx.report.check("L10", "the Shell's scripts ask the BFF for the session, sign in and out through it, and send the "
+                            "CSRF header", scripts and not missing, missing or f"{len(scripts)} scripts")
+    ctx.report.check("L10", "the Shell no longer passes the placeholder session", scripts and not PLACEHOLDER_SESSION.search(code))
+
+
 def run_login_checks(ctx: Context, state_dir: Path) -> None:
+    check_shell_sign_in(ctx)
     check_unauthenticated(ctx)
     browser = check_sign_in(ctx)
     check_csrf_and_sign_out(ctx, browser)
