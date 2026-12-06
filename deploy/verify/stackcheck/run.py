@@ -326,8 +326,8 @@ def compare_snapshots(before: dict, after: dict, pinned_digests: set[str]) -> Sn
 
 
 class Stack:
-    """The run's Compose project: both Compose files, the run's env file and its labelling override, with the app and
-    auth profiles: every run checks the stack with Keycloak (M1-2)."""
+    """The run's Compose project: both Compose files, the run's env file and its labelling override, with the app
+    profile, Keycloak and Redis included since M1-4."""
 
     def __init__(self, docker: Docker, repo_root: Path, run_id: str, env_file: Path, override_file: Path):
         self.docker = docker
@@ -360,7 +360,7 @@ class Stack:
 
     @staticmethod
     def profiles() -> list[str]:
-        return ["--profile", "app", "--profile", "auth"]
+        return ["--profile", "app"]
 
     def services(self, with_override: bool = True) -> list[str]:
         """Service names only; never the resolved configuration, which holds the secrets."""
