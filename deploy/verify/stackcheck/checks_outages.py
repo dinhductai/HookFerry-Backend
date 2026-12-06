@@ -8,7 +8,7 @@ import time
 from collections import Counter
 from itertools import groupby
 
-from . import checks_login
+from . import checks_login, checks_tokens
 from .checks_edge import READINESS, is_edge_problem
 from .context import DELIVERY_DB, INGESTION_DB, Abort, Accepted, Context
 from .poll import holds_for, wait_until
@@ -284,5 +284,6 @@ def run_outage_checks(ctx: Context) -> None:
     queued_while_delivery_down(ctx)
     delivery_recreated(ctx)
     management_down(ctx)
+    checks_tokens.keycloak_down(ctx, accept, delivered, wait_stopped, _wait_health)
     checks_login.check_redis_outage(ctx, accept, delivered)
     accounting(ctx)
