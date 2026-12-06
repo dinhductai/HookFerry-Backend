@@ -36,6 +36,12 @@
             <groupId>org.springframework.boot</groupId>
             <artifactId>spring-boot-starter-flyway</artifactId>
         </dependency>
+        <!-- Client credentials for Management's internal API (M1-4). The library, not the starter: the starter would
+             also bring Spring Boot's web security, which would put the webhook path behind a login. -->
+        <dependency>
+            <groupId>org.springframework.security</groupId>
+            <artifactId>spring-security-oauth2-client</artifactId>
+        </dependency>
         <!-- The outbox relay publishes to RabbitMQ with publisher confirms and returns (S6). -->
         <dependency>
             <groupId>org.springframework.boot</groupId>
