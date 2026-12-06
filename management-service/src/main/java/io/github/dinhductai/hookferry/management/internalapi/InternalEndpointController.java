@@ -7,8 +7,9 @@ import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RestController;
 
 /**
- * The internal configuration API, for Ingestion and Delivery only: it needs the internal token, and the edge never
- * routes {@code /internal/**}. Contract: {@code docs/api/internal-configuration-api.md}.
+ * The internal configuration API, for Ingestion and Delivery only: it needs a service-account token with the scope
+ * {@code config.read} (M1-4), and the edge never routes {@code /internal/**}. Contract:
+ * {@code docs/api/internal-configuration-api.md}.
  */
 @RestController
 @RequestMapping("/internal/v1")

@@ -6,11 +6,17 @@ Management serves each endpoint's configuration to the two services that keep co
 
 - Run from the IDE: on Management's own port, `127.0.0.1:8091`.
 - In containers (S13): only on Compose's `default` network, at `http://management-service:8080`. Management publishes no port and is not on the edge's network, so neither the edge nor the Shell or Operations can reach it. The edge answers `404` to `/internal/**` on both of its listeners.
-- Every request sends `Authorization: Bearer <HOOKFERRY_INTERNAL_TOKEN>`. The scheme name may be in any case. Management compares the SHA-256 digests of the presented and configured tokens in constant time.
-- A missing or wrong token gets `401` with `WWW-Authenticate: Bearer`.
-- Only the four `GET` requests below are allowed. Any other path or method gets `401` without the token and `403` with it.
+- **Every request sends `Authorization: Bearer <access token>`** (M1-4, [ADR 0010](../adr/0010-service-accounts-for-the-internal-api.md)): a Keycloak access token of a service account, `hookferry-ingestion` or `hookferry-delivery`, from the client-credentials grant. Management accepts a token only if:
+  - it is signed by a key of the realm's key set, fetched from `HOOKFERRY_JWK_SET_URI` and cached;
+  - its `iss` is `HOOKFERRY_ISSUER_URI`, the public issuer `http://hookferry.localhost:8080/auth/realms/hookferry`, wherever the token was asked for;
+  - its `aud` contains `hookferry-management`;
+  - it has not expired and is already valid, with 30 s of clock skew;
+  - its `scope` contains `config.read`, which only the two service accounts get.
+- No token, or one that fails any check but the scope, gets `401 unauthenticated` with `WWW-Authenticate: Bearer`; the answer never says which check failed. A valid token without the scope gets `403 forbidden`.
+- Only the four `GET` requests below are allowed. Any other path or method gets `401` without a token and `403` with one.
 - No sessions: Management sets no cookie, and every request authenticates on its own.
-- M1-4 replaces the shared token with OAuth2 client credentials and the scope `config.read`.
+- Both accounts have the same scope, so either can read both views; separate accounts let the owner tell the two services apart and change one secret without the other.
+- Before M1-4 a shared token, `HOOKFERRY_INTERNAL_TOKEN`, stood in for this; it is no longer read.
 
 ## Requests
 
@@ -85,10 +91,11 @@ Errors are RFC 9457 Problem Details (`application/problem+json`) with `type`, `t
 | Status | `type` | When |
 | --- | --- | --- |
 | 400 | `urn:hookferry:problem:bad-request` | `endpointId` is not a UUID, or the path is malformed (for example it contains `;`) |
-| 401 | `urn:hookferry:problem:unauthorized` | The token is missing or wrong |
-| 403 | `urn:hookferry:problem:forbidden` | A valid token, but a path or method without a rule |
+| 401 | `urn:hookferry:problem:unauthenticated` | No token, or an invalid one; `unauthorized` before M1-4 |
+| 403 | `urn:hookferry:problem:forbidden` | A valid token without the scope `config.read`, or a path or method without a rule |
 | 404 | `urn:hookferry:problem:endpoint-not-found` | No endpoint has this ID |
 | 500 | `urn:hookferry:problem:internal-server-error` | Anything unexpected, for example the database is down |
+| 503 | `urn:hookferry:problem:token-keys-unavailable` | The token's key is not cached and the realm's key set cannot be fetched, for example while Keycloak is down; retry later |
 
 ```json
 {
@@ -105,6 +112,8 @@ Errors are RFC 9457 Problem Details (`application/problem+json`) with `type`, `t
 
 Since S4, Ingestion and Delivery call their list request at startup and then every `HOOKFERRY_CONFIG_RECONCILE_INTERVAL` (60 s), never on a request path. Each consumer:
 
+- asks Keycloak (`HOOKFERRY_TOKEN_URI`) for its service account's token by the client-credentials grant, with its secret in HTTP Basic, when it holds no token valid for at least 60 more seconds; a `401` or `403` from Management drops the token it held. Without a token it does not call Management, and the run fails with `TOKEN_UNAVAILABLE`;
+
 - sends `X-Correlation-ID` with a new UUID per call, so both services' log lines for one call share it;
 - reads only a `200` answer: any other status, a redirect or `206` included, fails the run without reading the body, and a redirect is never followed;
 - reads the JSON with the types documented above and no conversion: `configVersion` must be a JSON integer (`8`, not `8.0`, `8.9` or `"8"`), every other field a JSON string, and a key must not repeat within an object;
@@ -119,17 +128,21 @@ A new `status` or `sourceType` value is not an added field: a consumer that does
 
 ## Try it
 
-With the local infrastructure and Management running, in Git Bash from the repository root:
+With the local infrastructure, Keycloak (after `deploy/keycloak/install.sh`) and Management running on this machine, in Git Bash from the repository root. Management run from the IDE needs `HOOKFERRY_JWK_SET_URI=http://127.0.0.1:8180/auth/realms/hookferry/protocol/openid-connect/certs`, because `keycloak` resolves only inside Compose.
 
 ```bash
 internal_api() {
-  sed -n 's/^HOOKFERRY_INTERNAL_TOKEN=/Authorization: Bearer /p' deploy/.env | curl -s -H @- "http://127.0.0.1:8091$1"
+  sed -n 's/^HOOKFERRY_INGESTION_CLIENT_SECRET=\(.*\)/user = "hookferry-ingestion:\1"/p' deploy/.env |
+    curl -s -K - -d grant_type=client_credentials \
+      http://127.0.0.1:8180/auth/realms/hookferry/protocol/openid-connect/token |
+    sed -n 's/.*"access_token":"\([^"]*\)".*/Authorization: Bearer \1/p' |
+    curl -s -H @- "http://127.0.0.1:8091$1"
 }
 internal_api /internal/v1/ingestion/endpoints
 internal_api /internal/v1/delivery/endpoints
-curl -s -i http://127.0.0.1:8091/internal/v1/delivery/endpoints     # 401 without the token
+curl -s -i http://127.0.0.1:8091/internal/v1/delivery/endpoints     # 401 without a token
 ```
 
-Never put the token in a command's arguments, as in `curl -H "Authorization: Bearer $TOKEN"`: other programs on the machine, and on most systems other users, can read a running program's arguments (`ps`, Task Manager, `/proc/<pid>/cmdline`). `internal_api` lets `sed` turn the line in `deploy/.env` into the header and hands it to curl on standard input (`-H @-`), so the token is in no argument and no shell variable. Define it once per Git Bash session, from the repository root. Windows PowerShell 5.1 changes what it pipes to `curl.exe`, so use Git Bash for these calls.
+Never put the secret or the token in a command's arguments, as in `curl -H "Authorization: Bearer $TOKEN"`: other programs on the machine, and on most systems other users, can read a running program's arguments (`ps`, Task Manager, `/proc/<pid>/cmdline`). `internal_api` hands the secret to curl as a config line on standard input (`-K -`), and the token from Keycloak's answer to the second curl as a header on standard input (`-H @-`), so neither is in an argument or a shell variable. Each call asks for a new token. Define it once per Git Bash session, from the repository root. Windows PowerShell 5.1 changes what it pipes to `curl.exe`, so use Git Bash for these calls.
 
 The OpenAPI description (springdoc) is not generated yet; this page is the contract until it is.
