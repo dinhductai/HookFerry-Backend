@@ -341,8 +341,12 @@ class Stack:
     def override_file(self) -> Path:
         return self._files[-1]
 
-    def compose(self, *args: str, check: bool = True, timeout_seconds: float = 600, with_override: bool = True):
+    def compose(self, *args: str, check: bool = True, timeout_seconds: float = 600, with_override: bool = True,
+                extra_env_file: Optional[Path] = None):
+        """extra_env_file: values that take the place of the run's own, such as short session timeouts (M1-3)."""
         base = ["compose", "-p", self.project, "--env-file", str(self._env_file)]
+        if extra_env_file is not None:
+            base += ["--env-file", str(extra_env_file)]
         for file in self._files if with_override else self._files[:-1]:
             base += ["-f", str(file)]
         return self.docker.run([*base, *self.profiles(), *args], check=check, timeout_seconds=timeout_seconds)

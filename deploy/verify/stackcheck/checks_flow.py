@@ -5,8 +5,8 @@ import hashlib
 import json
 from typing import Optional
 
+from . import checks_login
 from .context import DELIVERY_DB, INGESTION_DB, MANAGEMENT_DB, Accepted, Context, is_uuid
-from .httpraw import request
 from .poll import wait_until
 
 FORBIDDEN_AT_DESTINATION = {"x-correlation-id", "traceparent", "tracestate", "baggage", "cookie"}
@@ -99,9 +99,9 @@ def check_demonstration(ctx: Context) -> Optional[Accepted]:
 
 
 def check_operations_loads(ctx: Context, accepted: Optional[Accepted]) -> None:
-    page = request(ctx.dashboard, "GET", "/operations/events")
-    manifest = request(ctx.dashboard, "GET", "/config/remotes.json")
-    entry = request(ctx.dashboard, "GET", "/apps/operations/remoteEntry.js")
+    page = ctx.dashboard_get("/operations/events")
+    manifest = ctx.dashboard_get("/config/remotes.json")
+    entry = ctx.dashboard_get("/apps/operations/remoteEntry.js")
     try:
         remotes = json.loads(manifest.body)
     except ValueError:
@@ -168,7 +168,7 @@ def check_query_routes(ctx: Context, accepted: Accepted) -> None:
     for route, target in (("delivery-events", "/api/delivery/events?limit=50"),
                           ("delivery-event", f"/api/delivery/events/{accepted.event_id}")):
         cid = ctx.correlation_id(f"T2-{route}")
-        response = request(ctx.dashboard, "GET", target, correlation_id=cid)
+        response = ctx.dashboard_get(target, correlation_id=cid)
         body = response.json() if response.status == 200 else {}
         answered = accepted.event_id in json.dumps(body) and response.first("x-correlation-id") == cid
         ctx.report.check("T2", f"{route}: 200 with the event, through the edge and the BFF, the correlation ID echoed",
@@ -183,6 +183,7 @@ def check_query_routes(ctx: Context, accepted: Accepted) -> None:
 
 
 def run_flow_checks(ctx: Context) -> Optional[Accepted]:
+    checks_login.ensure_signed_in(ctx)  # the dashboard's API answers only with a session (M1-3)
     states = {service: ctx.stack.health(service) for service in ("postgres", "rabbitmq")}
     ctx.report.check("S1", "1. PostgreSQL and RabbitMQ are healthy", set(states.values()) == {"running healthy"}, states)
     states = {service: ctx.stack.health(service) for service in ("management-service", "ingestion-service",

@@ -11,10 +11,20 @@ import java.net.http.HttpResponse;
 import org.junit.jupiter.api.Test;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.server.LocalServerPort;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
 
-/** Starts the whole application on a random loopback port and calls it over real HTTP. */
+/**
+ * Starts the whole application on a random loopback port and calls it over real HTTP. Readiness includes Redis (M1-3),
+ * so the test starts it.
+ */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
 class BffServiceSmokeTest {
+
+    @DynamicPropertySource
+    static void redis(DynamicPropertyRegistry registry) {
+        TestRedis.register(registry);
+    }
 
     @LocalServerPort
     private int port;

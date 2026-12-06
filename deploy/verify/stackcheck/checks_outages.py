@@ -8,6 +8,7 @@ import time
 from collections import Counter
 from itertools import groupby
 
+from . import checks_login
 from .checks_edge import READINESS, is_edge_problem
 from .context import DELIVERY_DB, INGESTION_DB, Abort, Accepted, Context
 from .poll import holds_for, wait_until
@@ -278,8 +279,10 @@ def accounting(ctx: Context) -> None:
 
 
 def run_outage_checks(ctx: Context) -> None:
+    checks_login.ensure_signed_in(ctx)  # the dashboard's API answers only with a session (M1-3)
     ingestion_crash(ctx)
     queued_while_delivery_down(ctx)
     delivery_recreated(ctx)
     management_down(ctx)
+    checks_login.check_redis_outage(ctx, accept, delivered)
     accounting(ctx)

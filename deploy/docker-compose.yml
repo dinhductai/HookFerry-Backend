@@ -1,5 +1,5 @@
 # HookFerry: PostgreSQL and RabbitMQ, in the app profile the three services, the BFF, the Shell, Operations and the
-# Nginx edge in front of them, as an install runs them, and in the auth profile Keycloak (M1-2).
+# Nginx edge in front of them, as an install runs them, and in the auth profile Keycloak (M1-2) and Redis (M1-3).
 # During development, combine it with docker-compose.dev.yml; README.md lists the exact commands.
 # Secrets come from deploy/.env (git-ignored, created from .env.example). A missing value stops Compose.
 # Compose resolves the variables of every service, in every profile, before it merges the files: a value this file
@@ -218,7 +218,33 @@ services:
       SERVER_ADDRESS: 0.0.0.0
       SERVER_PORT: "8080"
       HOOKFERRY_DELIVERY_URL: http://delivery-service:8080
+      # Sign-in through Keycloak, sessions in Redis (M1-3). The issuer and the dashboard are the addresses the browser
+      # uses; the BFF reaches the issuer through the edge, by its alias on the edge network (ADR 0008). Without the
+      # client secret the BFF refuses to start: deploy/keycloak/install.sh sets the same value in Keycloak.
+      HOOKFERRY_ISSUER_URI: http://hookferry.localhost:${HOOKFERRY_DASHBOARD_PORT:-8080}/auth/realms/hookferry
+      HOOKFERRY_DASHBOARD_URL: http://hookferry.localhost:${HOOKFERRY_DASHBOARD_PORT:-8080}
+      HOOKFERRY_BFF_CLIENT_SECRET: ${HOOKFERRY_BFF_CLIENT_SECRET:-}
+      HOOKFERRY_REDIS_HOST: redis
+      REDIS_PASSWORD: ${REDIS_PASSWORD:-}
+      HOOKFERRY_SESSION_IDLE_TIMEOUT: ${HOOKFERRY_SESSION_IDLE_TIMEOUT:-30m}
+      HOOKFERRY_SESSION_ABSOLUTE_TIMEOUT: ${HOOKFERRY_SESSION_ABSOLUTE_TIMEOUT:-8h}
+      HOOKFERRY_COOKIE_SECURE: ${HOOKFERRY_COOKIE_SECURE:-false}
     networks: [default, edge]
+    # Liveness, not readiness: the BFF's readiness includes Redis, and a BFF without Redis stays up, answers 503 and
+    # recovers by itself when Redis returns.
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/actuator/health/liveness"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+      start_period: 90s
+      start_interval: 2s
+    depends_on:
+      # Only when the auth profile runs: --profile app alone still starts, and the dashboard answers 503 until Redis is
+      # there.
+      redis:
+        condition: service_healthy
+        required: false
 
   # The Shell and Operations, from HookFerry-Frontend's images: built and tagged there (its README), each replaced on
   # its own, never pulled or built here.
@@ -290,8 +316,46 @@ services:
       test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8079/status"]
       <<: *web-healthcheck
 
+  # Redis (M1-3, the auth profile): the BFF's sessions, and nothing else. Nothing is persisted: losing Redis signs every
+  # operator out, as the architecture accepts. A full Redis refuses writes (noeviction) instead of dropping sessions.
+  # The password reaches redis-server on standard input, never as an argument, so neither ps nor the container's
+  # command shows it; the script refuses to start Redis without one.
+  redis:
+    profiles: [auth]
+    image: redis:8.10.3-alpine@sha256:7958cfbb9d152f87dadfbc89f1b0b15938f0b81ff8982feb327476f4911935c3
+    restart: unless-stopped
+    user: "999:1000" # the image's redis user
+    read_only: true
+    tmpfs:
+      - /data:size=8m,uid=999,gid=1000,mode=0700
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    logging: *logging
+    mem_limit: 64m
+    entrypoint:
+      - sh
+      - -c
+      # A here-document, not a pipe: exec makes redis-server process 1, so it receives the stop signal itself.
+      - |
+        case "$$REDISCLI_AUTH" in
+        "" | *[!A-Za-z0-9_-]*) echo "REDIS_PASSWORD must be set, with letters, digits, - and _ only" >&2; exit 1;;
+        esac
+        exec redis-server - --save "" --appendonly no --maxmemory 48mb --maxmemory-policy noeviction <<EOF
+        requirepass $$REDISCLI_AUTH
+        EOF
+    environment:
+      # redis-cli reads the password from this variable, so the health check passes none as an argument.
+      REDISCLI_AUTH: ${REDIS_PASSWORD:-}
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli ping | grep -q PONG"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+      start_period: 10s
+      start_interval: 1s
+
   # Keycloak (M1-2, the auth profile): the identity provider for the dashboard's login (M1-3) and the services' tokens
-  # (M1-4). Nothing uses it yet. keycloak-database creates its database and role before every start, on a new or an
+  # (M1-4). keycloak-database creates its database and role before every start, on a new or an
   # existing PostgreSQL volume, and exits; Keycloak starts only if it succeeded.
   keycloak-database:
     profiles: [auth]

@@ -1,9 +1,9 @@
-"""Keycloak (A1-A7, M1-2): the first administrator, the issuer, brute-force detection, and what the edge exposes.
+"""Keycloak (A1-A7, M1-2): the first administrator, the dashboard user (M1-3), the issuer, brute-force detection, and
+what the edge exposes.
 
-Nothing uses Keycloak yet (login is M1-3, tokens M1-4), so these checks read Keycloak itself: its database as the
-PostgreSQL superuser, its token endpoint on the admin port, and its discovery document through the edge and from inside
-the BFF's container. The administrator's one-time password is read from install.sh's output, kept only in the redactor
-and never printed.
+These checks read Keycloak itself: its database as the PostgreSQL superuser, its token endpoint on the admin port, and
+its discovery document through the edge and from inside the BFF's container. The sign-in through the BFF is checked in
+checks_login. The one-time passwords are read from install.sh's output, kept only in the redactor and never printed.
 """
 
 import os
@@ -20,8 +20,12 @@ from .secret_values import SECRET_NAMES, variants
 INSTALL_SCRIPT = Path("deploy") / "keycloak" / "install.sh"
 ADMIN = "hookferry-admin"
 ADMIN_PASSWORD_NAME = "KEYCLOAK_ADMIN_PASSWORD"
+DASHBOARD_USER = "operator"  # install.sh's default: the run sets no HOOKFERRY_DASHBOARD_USERNAME
+DASHBOARD_ONE_TIME_PASSWORD_NAME = "DASHBOARD_ONE_TIME_PASSWORD"
+DASHBOARD_PASSWORD_NAME = "DASHBOARD_PASSWORD"  # the one the run chooses at the first sign-in
 ISSUER_HOST = "hookferry.localhost"
-_ONE_TIME_PASSWORD = re.compile(r"^One-time password[^:]*: (\S+)$", re.MULTILINE)
+_ONE_TIME_PASSWORD = re.compile(r"^One-time password of (\S+) [^:]*: (\S+)$", re.MULTILINE)
+_PASSWORD_NAMES = {ADMIN: ADMIN_PASSWORD_NAME, DASHBOARD_USER: DASHBOARD_ONE_TIME_PASSWORD_NAME}
 
 # Through the edge, every path but the hookferry realm and the static resources is refused (Keycloak's reverse-proxy
 # guide): the admin console and API, the master realm, health, metrics and the rest of /auth.
@@ -31,9 +35,9 @@ REFUSED_PATHS = ("/auth", "/auth/", "/auth/admin/", "/auth/admin/master/console/
                  "/auth/realms/hookferry", "/auth/resources", "/Auth/admin/")
 
 
-def one_time_password(output: str) -> Optional[str]:
-    """The password install.sh printed, or None when it printed none or more than one."""
-    found = _ONE_TIME_PASSWORD.findall(output)
+def one_time_password(output: str, account: str = ADMIN) -> Optional[str]:
+    """The password install.sh printed for the account, or None when it printed none or more than one."""
+    found = [password for name, password in _ONE_TIME_PASSWORD.findall(output) if name == account]
     return found[0] if len(found) == 1 else None
 
 
@@ -50,13 +54,19 @@ def install(ctx: Context) -> Completed:
     """Runs install.sh. A one-time password it printed is registered at once, whichever phase ran it: from then on it is
     redacted, refused in any argument, scanned for in the logs, and masked in a GitHub Actions log."""
     result = ctx.docker.script(str(ctx.repo_root / INSTALL_SCRIPT), ctx.stack.compose_command(), timeout_seconds=900)
-    password = one_time_password(result.stdout)
-    if password:
-        ctx.redactor.secrets[ADMIN_PASSWORD_NAME] = password
-        if os.environ.get("GITHUB_ACTIONS") == "true":
-            for form in variants(password):
-                print(f"::add-mask::{form}", flush=True)  # the runner hides this line and every later occurrence
+    for account, name in _PASSWORD_NAMES.items():
+        password = one_time_password(result.stdout, account)
+        if password:
+            register_secret(ctx, name, password)
     return result
+
+
+def register_secret(ctx: Context, name: str, value: str) -> None:
+    """From now on redacted, refused in any argument, scanned for in the logs, and masked in a GitHub Actions log."""
+    ctx.redactor.secrets[name] = value
+    if os.environ.get("GITHUB_ACTIONS") == "true":
+        for form in variants(value):
+            print(f"::add-mask::{form}", flush=True)  # the runner hides this line and every later occurrence
 
 
 def password_grant(ctx: Context, username: str, password: str) -> Response:
@@ -81,25 +91,64 @@ def check_install(ctx: Context) -> None:
     ctx.report.check("A1", f"install.sh created {ADMIN} and printed its one-time password once, to standard output",
                      result.returncode == 0 and password is not None and output.count(password) == 1,
                      f"exit {result.returncode}")
+    dashboard_password = one_time_password(result.stdout, DASHBOARD_USER)
+    ctx.report.check("A1", f"install.sh created the dashboard user {DASHBOARD_USER} and printed its one-time password "
+                           "once, to standard output (M1-3)",
+                     dashboard_password is not None and output.count(dashboard_password) == 1)
     ctx.report.check("A1", "install.sh's output holds no generated secret",
                      not ctx.redactor.find(output, SECRET_NAMES))
     accounts = users(ctx)
-    ctx.report.check("A1", f"the only accounts: {ADMIN} in master, and the two service accounts in hookferry (the "
-                           "temporary bootstrap account is gone)",
-                     accounts == ["hookferry/service-account-hookferry-delivery",
+    ctx.report.check("A1", f"the only accounts: {ADMIN} in master, the dashboard user and the two service accounts in "
+                           "hookferry (the temporary bootstrap account is gone)",
+                     accounts == [f"hookferry/{DASHBOARD_USER}", "hookferry/service-account-hookferry-delivery",
                                   "hookferry/service-account-hookferry-ingestion", f"master/{ADMIN}"], accounts)
-    actions = ctx.stack.psql(KEYCLOAK_DB, "select a.required_action from user_required_action a join user_entity u "
-                                          f"on u.id = a.user_id where u.username = '{ADMIN}'").splitlines()
-    ctx.report.check("A1", f"{ADMIN} must change the password at the first sign-in", actions == ["UPDATE_PASSWORD"],
-                     actions)
+    for account in (ADMIN, DASHBOARD_USER):
+        actions = ctx.stack.psql(KEYCLOAK_DB, "select a.required_action from user_required_action a join user_entity u "
+                                              f"on u.id = a.user_id where u.username = '{account}'").splitlines()
+        ctx.report.check("A1", f"{account} must change the password at the first sign-in",
+                         actions == ["UPDATE_PASSWORD"], actions)
+    roles = ctx.stack.psql(KEYCLOAK_DB, "select k.name from user_role_mapping m join user_entity u on u.id = m.user_id "
+                                        "join keycloak_role k on k.id = m.role_id join realm r on r.id = u.realm_id "
+                                        f"where r.name = 'hookferry' and u.username = '{DASHBOARD_USER}' "
+                                        "and k.name = 'hookferry-admin'").splitlines()
+    ctx.report.check("A1", f"{DASHBOARD_USER} has the realm role hookferry-admin", roles == ["hookferry-admin"], roles)
+    check_client_settings(ctx)
     if password:
         error = token_error(password_grant(ctx, ADMIN, password))
         ctx.report.check("A3", f"{ADMIN}'s one-time password signs in only to the password change",
                          error == "Account is not fully set up", error)
     again = install(ctx)
-    ctx.report.check("A1", "install.sh run again changes nothing",
-                     again.returncode == 0 and f"{ADMIN} already exists" in again.stdout and users(ctx) == accounts
-                     and one_time_password(again.stdout) is None, f"exit {again.returncode}")
+    ctx.report.check("A1", "install.sh run again keeps every account and prints no password",
+                     again.returncode == 0 and f"{ADMIN} already exists" in again.stdout
+                     and f"{DASHBOARD_USER} already exists" in again.stdout and users(ctx) == accounts
+                     and not _ONE_TIME_PASSWORD.search(again.stdout), f"exit {again.returncode}")
+    check_client_settings(ctx)
+
+
+def check_client_settings(ctx: Context) -> None:
+    """What install.sh sets at every run (M1-3), read from Keycloak's database."""
+    client = "select c.id from client c join realm r on r.id = c.realm_id where r.name = 'hookferry' and " \
+             "c.client_id = 'hookferry-bff'"
+    redirects = ctx.stack.psql(KEYCLOAK_DB, f"select value from redirect_uris where client_id = ({client})").splitlines()
+    expected = f"http://{ISSUER_HOST}:{ctx.dashboard}/api/auth/callback"
+    ctx.report.check("A8", "the BFF client's only redirect URI is the BFF's callback", redirects == [expected], redirects)
+    secret = ctx.stack.psql(KEYCLOAK_DB, f"select secret from client where id = ({client})")
+    ctx.report.check("A8", "the BFF client's secret is HOOKFERRY_BFF_CLIENT_SECRET",
+                     secret == ctx.values["HOOKFERRY_BFF_CLIENT_SECRET"])
+    mapper = ctx.stack.psql(KEYCLOAK_DB, "select count(*) from protocol_mapper where client_id = "
+                                         f"({client}) and name = 'realm roles in ID token'")
+    scope = ctx.stack.psql(KEYCLOAK_DB, "select k.name from scope_mapping s join keycloak_role k on k.id = s.role_id "
+                                        f"where s.client_id = ({client})").splitlines()
+    ctx.report.check("A8", "its ID tokens carry the realm roles, and its scope is the role hookferry-admin only",
+                     mapper == "1" and scope == ["hookferry-admin"], f"mappers {mapper}, scope {scope}")
+    timeouts = ctx.stack.psql(KEYCLOAK_DB, "select sso_idle_timeout || ' ' || sso_max_lifespan from realm "
+                                           "where name = 'hookferry'")
+    ctx.report.check("A8", "the realm's SSO timeouts: 30 minutes idle, 8 hours at most", timeouts == "1800 28800",
+                     timeouts)
+    profile = ctx.stack.psql(KEYCLOAK_DB, "select a.enabled from required_action_provider a join realm r on "
+                                          "r.id = a.realm_id where r.name = 'hookferry' and a.alias = 'VERIFY_PROFILE'")
+    ctx.report.check("A8", "the realm asks for no email address or name at sign-in (VERIFY_PROFILE off)",
+                     profile == "f", profile)
 
 
 def check_no_default_credentials(ctx: Context) -> None:
@@ -147,7 +196,7 @@ def check_edge_routes(ctx: Context) -> None:
                            "edge's 404", set(refused.values()) == {404}, {p: s for p, s in refused.items() if s != 404})
     keys = request(ctx.dashboard, "GET", "/auth/realms/hookferry/protocol/openid-connect/certs", host=host)
     query = urlencode({"client_id": "hookferry-bff", "response_type": "code", "scope": "openid",
-                       "redirect_uri": f"http://{host}/login/oauth2/code/keycloak",
+                       "redirect_uri": f"http://{host}/api/auth/callback",
                        "code_challenge": "A" * 43, "code_challenge_method": "S256"})
     sign_in = request(ctx.dashboard, "GET", f"/auth/realms/hookferry/protocol/openid-connect/auth?{query}", host=host)
     resources = sorted(set(re.findall(r'(/auth/resources/[^"\'?\s]+\.css)', sign_in.body.decode("utf-8", "replace"))))
@@ -159,9 +208,14 @@ def check_edge_routes(ctx: Context) -> None:
     put = request(ctx.dashboard, "PUT", "/auth/realms/hookferry/", host=host, body=b"")
     ctx.report.check("A5", "another method on the realm route gets 405, naming GET, HEAD and POST",
                      put.status == 405 and put.first("allow") == "GET, HEAD, POST", f"{put.status} {put.first('allow')}")
-    for name in ("localhost", "127.0.0.1", ISSUER_HOST):
-        page = request(ctx.dashboard, "GET", "/", host=f"{name}:{ctx.dashboard}")
-        ctx.report.check("A5", f"the dashboard answers for Host {name}", page.status == 200, page.status)
+    page = request(ctx.dashboard, "GET", "/", host=host)
+    ctx.report.check("A5", f"the dashboard answers for Host {ISSUER_HOST}", page.status == 200, page.status)
+    for name in ("localhost", "127.0.0.1"):
+        page = request(ctx.dashboard, "GET", "/operations/events?x=1", host=f"{name}:{ctx.dashboard}")
+        location = page.first("location")
+        ctx.report.check("A5", f"a page opened as {name} is sent to {ISSUER_HOST}, path and query kept (M1-3)",
+                         page.status == 302 and location == f"http://{host}/operations/events?x=1",
+                         f"{page.status} {location}")
 
 
 def check_admin_console(ctx: Context) -> None:
@@ -176,8 +230,10 @@ def check_admin_console(ctx: Context) -> None:
 def check_install_after_recreation(ctx: Context) -> None:
     """A7, from the persistence phase: after down and up, the administrator is kept and install.sh changes nothing."""
     again = install(ctx)
-    ctx.report.check("A7", f"after down and up, {ADMIN} still exists and install.sh changes nothing",
-                     again.returncode == 0 and f"{ADMIN} already exists" in again.stdout, f"exit {again.returncode}")
+    ctx.report.check("A7", f"after down and up, {ADMIN} and {DASHBOARD_USER} still exist and install.sh creates nothing",
+                     again.returncode == 0 and f"{ADMIN} already exists" in again.stdout
+                     and f"{DASHBOARD_USER} already exists" in again.stdout and not _ONE_TIME_PASSWORD.search(again.stdout),
+                     f"exit {again.returncode}")
 
 
 def run_auth_checks(ctx: Context) -> None:

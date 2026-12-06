@@ -14,6 +14,7 @@ import com.github.tomakehurst.wiremock.http.Fault;
 import com.github.tomakehurst.wiremock.junit5.WireMockExtension;
 import com.github.tomakehurst.wiremock.verification.LoggedRequest;
 import com.jayway.jsonpath.JsonPath;
+import io.github.dinhductai.hookferry.bff.TestKeycloak;
 import io.github.dinhductai.hookferry.bff.correlation.CorrelationIdFilter;
 import java.io.IOException;
 import java.net.URI;
@@ -54,6 +55,7 @@ class DeliveryRelayIntegrationTest {
 
     @DynamicPropertySource
     static void delivery(DynamicPropertyRegistry registry) {
+        TestKeycloak.register(registry);
         registry.add("hookferry.delivery.url", DELIVERY::baseUrl);
         registry.add("hookferry.delivery.response-timeout", () -> RESPONSE_TIMEOUT_MILLIS + "ms");
     }
@@ -68,6 +70,16 @@ class DeliveryRelayIntegrationTest {
 
     @LocalServerPort
     private int port;
+
+    /** Signed in once for the class: every relayed request needs a session from M1-3. */
+    private static TestKeycloak.Browser browser;
+
+    @org.junit.jupiter.api.BeforeEach
+    void signIn() throws Exception {
+        if (browser == null) {
+            browser = TestKeycloak.browser(port);
+        }
+    }
 
     @Test
     void relaysTheListWithOnlyAcceptAndTheCorrelationIdAndAnswersWithOnlyTheBodysHeaders(CapturedOutput output)
@@ -179,15 +191,12 @@ class DeliveryRelayIntegrationTest {
         assertThat(onlyRequestToDelivery().getMethod().getName()).isEqualTo("HEAD");
     }
 
-    /** Spellings Spring MVC matches to a route still reach Delivery as the route's own URL. */
+    /**
+     * A spelling Spring MVC matches to a route still reaches Delivery as the route's own URL. Since M1-3, Spring
+     * Security's firewall refuses a path with a semicolon before any route (see {@link #neverRelaysAnotherPath}).
+     */
     @ParameterizedTest
-    @ValueSource(
-            strings = {
-                "/api/delivery/%65vents",
-                "/api;x=y/delivery/events",
-                "/api/delivery/events;x=y",
-                "/api/delivery/events/" + EVENT_ID + ";x=y"
-            })
+    @ValueSource(strings = {"/api/delivery/%65vents", "/api/delivery/events/%30b6e6c1a-9f1e-4c55-8d2b-3c1d2e4f5a6b"})
     void buildsDeliverysUrlFromTheRouteNeverFromThePathSent(String path) throws Exception {
         DELIVERY.stubFor(any(anyUrl()).willReturn(aResponse().withStatus(200)));
 
@@ -210,6 +219,9 @@ class DeliveryRelayIntegrationTest {
                 "/api/delivery/events/a%2Fb",
                 "/api/delivery/events/..%2F..%2Finternal",
                 "/api/delivery/events/x/y",
+                "/api;x=y/delivery/events",
+                "/api/delivery/events;x=y",
+                "/api/delivery/events/" + EVENT_ID + ";x=y",
                 "/api/delivery/events/",
                 "/api/delivery/eventsx",
                 "/api/delivery",
@@ -226,6 +238,17 @@ class DeliveryRelayIntegrationTest {
 
         assertThat(response.statusCode()).as(path).isIn(400, 404);
         assertThat(DELIVERY.findAll(anyRequestedFor(anyUrl()))).as(path).isEmpty();
+    }
+
+    /** Spring Security's firewall answers a path with a semicolon through the error page, as Problem Details. */
+    @Test
+    void refusesAPathWithASemicolonAsProblemDetails() throws Exception {
+        HttpResponse<String> response = send(HttpRequest.newBuilder(bff("/api/delivery/events;x=y")));
+
+        assertThat(response.statusCode()).isEqualTo(400);
+        assertThat(response.headers().firstValue("Content-Type")).hasValue("application/problem+json");
+        assertThat(JsonPath.<String>read(response.body(), "$.type")).isEqualTo("urn:hookferry:problem:bad-request");
+        assertThat(response.body()).doesNotContain("x=y");
     }
 
     @ParameterizedTest
@@ -251,9 +274,9 @@ class DeliveryRelayIntegrationTest {
         assertThat(DELIVERY.findAll(anyRequestedFor(anyUrl()))).isEmpty();
     }
 
-    /** OPTIONS is answered by Spring MVC itself with the allowed methods, and TRACE refused by Tomcat. */
+    /** OPTIONS is refused with 405 as the edge refuses it (TD-59, M1-3), and TRACE by Tomcat. */
     @Test
-    void answersOptionsAndTraceWithoutDelivery() throws Exception {
+    void refusesOptionsAndTraceWithoutDelivery() throws Exception {
         DELIVERY.stubFor(any(anyUrl()).willReturn(aResponse().withStatus(200)));
 
         HttpResponse<String> options =
@@ -261,9 +284,10 @@ class DeliveryRelayIntegrationTest {
         HttpResponse<String> trace =
                 send(HttpRequest.newBuilder(bff(EVENTS)).method("TRACE", HttpRequest.BodyPublishers.noBody()));
 
-        assertThat(options.statusCode()).isEqualTo(200);
-        assertThat(options.headers().firstValue("Allow")).hasValue("GET,HEAD,OPTIONS");
-        assertThat(options.body()).isEmpty();
+        assertThat(options.statusCode()).isEqualTo(405);
+        assertThat(options.headers().firstValue("Allow")).hasValue("GET, HEAD, POST");
+        assertThat(JsonPath.<String>read(options.body(), "$.type"))
+                .isEqualTo("urn:hookferry:problem:method-not-allowed");
         assertThat(trace.statusCode()).isEqualTo(405);
         assertThat(DELIVERY.findAll(anyRequestedFor(anyUrl()))).isEmpty();
     }
@@ -293,7 +317,7 @@ class DeliveryRelayIntegrationTest {
     void refusesAQueryStringThatIsNotPercentEncoded(String query) throws Exception {
         DELIVERY.stubFor(any(anyUrl()).willReturn(aResponse().withStatus(200)));
 
-        RawHttp.Answer answer = RawHttp.get(port, EVENTS + query, "query-1");
+        RawHttp.Answer answer = RawHttp.get(port, EVENTS + query, "query-1", browser.headerLines());
 
         assertThat(answer.status()).as(query).isEqualTo(400);
         assertThat(answer.head()).containsIgnoringCase("Content-Type: application/problem+json");
@@ -354,7 +378,7 @@ class DeliveryRelayIntegrationTest {
 
     private static HttpResponse<String> send(HttpRequest.Builder request) throws IOException, InterruptedException {
         try (HttpClient client = HttpClient.newHttpClient()) {
-            return client.send(request.build(), HttpResponse.BodyHandlers.ofString());
+            return client.send(browser.apply(request).build(), HttpResponse.BodyHandlers.ofString());
         }
     }
 

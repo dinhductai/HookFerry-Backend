@@ -368,16 +368,35 @@ curl -s http://127.0.0.1:8093/v3/api-docs
 
 Tests run against PostgreSQL from the pinned image (Testcontainers). They count every SQL statement, check query plans on 20,000 events, pause the detail between two statements while another transaction records the run (and show that `READ COMMITTED` would mix the two states), validate each answer against the generated API document, and check that no secret reaches an answer, a problem or the logs.
 
-### BFF: pass-through to Delivery
+### BFF: sign-in, sessions and pass-through to Delivery
 
-The BFF relays the dashboard's two Delivery routes, `GET` and `HEAD` on `/api/delivery/events` and `/api/delivery/events/{eventId}`, to Delivery's query API (M1-1). It holds no state and checks no user yet: login, sessions and token relay arrive in M1-3 and M1-4. It needs neither the local infrastructure nor `deploy/.env`, only a running Delivery, at `HOOKFERRY_DELIVERY_URL` (default `http://127.0.0.1:8093`).
+The BFF signs the operator in through Keycloak and keeps the session in Redis (M1-3, [ADR 0009](docs/adr/0009-the-bff-signs-the-operator-in-with-sessions-in-redis.md)), and relays the dashboard's two Delivery routes, `GET` and `HEAD` on `/api/delivery/events` and `/api/delivery/events/{eventId}`, to Delivery's query API (M1-1). Roles are checked and tokens relayed to the services from M1-4.
+
+**Sign-in.** All under `/api/`, the only prefix the edge sends to the BFF:
+
+| Method and path | What |
+| --- | --- |
+| `GET /api/auth/login?returnTo=<path>` | Redirects to Keycloak's sign-in (authorization code, PKCE `S256`, state and nonce). `returnTo` must be a plain dashboard path; anything else becomes `/`. |
+| `GET /api/auth/callback` | Keycloak sends the browser back here. The BFF exchanges the code, keeps the tokens in the session, and redirects to `returnTo`, or to `/login?error=provider-unavailable`, `sign-in-failed` or `session-store-unavailable`. |
+| `GET /api/session` | `{ "username": "...", "roles": [...] }`, or 401 Problem Details `unauthenticated`. Never a token. |
+| `POST /api/auth/logout` | Needs `X-XSRF-TOKEN`. Ends the session, deletes the cookie, ends the Keycloak session back-channel, and answers `{ "providerSignedOut": true }` (`false` if Keycloak could not be reached). |
+
+- **Every other path needs a session:** without one, 401 Problem Details `unauthenticated`, never a redirect, and no session is created.
+- **The session** is in Redis, behind the cookie `HOOKFERRY_SESSION` (`HttpOnly`, `SameSite=Lax`, `Path=/`; `Secure` with `HOOKFERRY_COOKIE_SECURE=true`, once there is TLS). It ends after 30 minutes unused (`HOOKFERRY_SESSION_IDLE_TIMEOUT`) or 8 hours after sign-in (`HOOKFERRY_SESSION_ABSOLUTE_TIMEOUT`), and survives a restart of the BFF.
+- **CSRF:** every `POST`, `PUT`, `PATCH` and `DELETE` needs the header `X-XSRF-TOKEN` with the value of the cookie `XSRF-TOKEN`; without it, 403 Problem Details `csrf-token-invalid`.
+- **Redis down:** the API answers 503 `session-store-unavailable`, and sign-in redirects to `/login?error=session-store-unavailable`. The BFF stays up (its readiness reports Redis; its liveness does not) and recovers by itself. Restarting Redis signs everyone out.
+- **Keycloak down:** sign-in redirects to `/login?error=provider-unavailable`; existing sessions keep working. The BFF starts without Keycloak: it builds Keycloak's addresses from `HOOKFERRY_ISSUER_URI` and fetches nothing at start.
+- **Settings:** `HOOKFERRY_BFF_CLIENT_SECRET` (required: without it the BFF does not start), `REDIS_PASSWORD`, `HOOKFERRY_REDIS_HOST` (default `127.0.0.1`), `HOOKFERRY_ISSUER_URI` and `HOOKFERRY_DASHBOARD_URL` (default `http://hookferry.localhost:8080…`).
+
+**Pass-through to Delivery,** at `HOOKFERRY_DELIVERY_URL` (default `http://127.0.0.1:8093`), with a session:
 
 - **What Delivery gets:** a new request on the route's own URL, never the path the client sent. It carries the list's query string unchanged, the client's `Accept` and the correlation ID. Cookies, `Authorization`, `Forwarded`, `X-Forwarded-*` and every other header stay behind.
 - **What the client gets:** Delivery's status, `Content-Type`, `Content-Length` and body, streamed as they arrive, plus the BFF's own `X-Correlation-ID` and `Cache-Control: no-store`. Delivery's errors pass through unchanged.
 - **Refused without reaching Delivery:**
   - any other path: `404`;
   - an event ID that is not letters, digits and hyphens: `404`;
-  - any other method: `405`; OPTIONS gets the allowed methods instead, though the edge answers it with 405 first (TD-59);
+  - any other method: `405`, `OPTIONS` included (TD-59);
+  - a path with a semicolon: `400`, from Spring Security's firewall;
   - a query string that is not percent-encoded: `400 invalid-query-string`.
 - **Delivery failing:**
   - `502 upstream-unavailable` when Delivery cannot be reached;
@@ -386,12 +405,9 @@ The BFF relays the dashboard's two Delivery routes, `GET` and `HEAD` on `/api/de
 - **Logs:** one line per relayed request: route name, method, status, duration, outcome and correlation ID. Never the path, query string, headers or body.
 - **Known limits:** the 30 s deadline can cut a large event detail off for a client that reads it slowly (TD-61); Delivery logs no line for the queries it answers (TD-60); HookFerry-Frontend's development servers still call Delivery directly, not the BFF (TD-57).
 
-```bash
-./mvnw -pl bff-service spring-boot:run           # with Delivery running on 8093
-curl -s 'http://127.0.0.1:8094/api/delivery/events?limit=5'
-```
+Run on this machine, the BFF needs Delivery, Redis and Keycloak: start the infrastructure with `--profile auth` and the development file (Redis on `127.0.0.1:6379`), and give it the same `HOOKFERRY_BFF_CLIENT_SECRET` and `REDIS_PASSWORD` as `deploy/.env`. Sign in through the edge, on <http://hookferry.localhost:8080>, where Keycloak's issuer and the cookie's host agree.
 
-The tests stand a WireMock, or a scripted socket server, in for Delivery.
+The tests stand a WireMock in for Keycloak's realm (an ID token signed by a key made for the run) and for Delivery, and run Redis from its pinned image with Testcontainers.
 
 In containers, the edge sends every `/api/` path on the dashboard listener to the BFF, and Delivery is no longer on the edge network: the BFF is the only way from the dashboard to Delivery ([What the edge does](#what-the-edge-does)).
 
@@ -491,7 +507,7 @@ The `app` profile runs the three services, the BFF (M1-1), the Shell, Operations
 # Build the service and BFF images from this checkout and start everything, with the development seed
 docker compose -f deploy/docker-compose.yml -f deploy/docker-compose.dev.yml --profile app up -d --wait
 
-# Open the dashboard: http://127.0.0.1:8080/operations
+# Open the dashboard: http://hookferry.localhost:8080/operations (sign-in needs --profile auth and install.sh, below)
 # Send a webhook to the seed endpoint through the edge. As in Ingestion's section, the token reaches curl on standard
 # input, in a curl config line, never in an argument or a shell variable.
 sed -n 's#^HOOKFERRY_DEV_SEED_TOKEN=\(.*\)#url = "http://127.0.0.1:8081/hooks/\1"#p' deploy/.env |
@@ -507,7 +523,8 @@ sed -n 's#^HOOKFERRY_DEV_SEED_TOKEN=\(.*\)#url = "http://127.0.0.1:8081/hooks/\1
 - No service publishes a port. To reach one for debugging: `docker compose -f deploy/docker-compose.yml -f deploy/docker-compose.dev.yml exec delivery-service wget -qO- http://127.0.0.1:8080/actuator/health`.
 - `pull_policy: build`: every `up` rebuilds the service and BFF images from the checkout; BuildKit's cache makes an unchanged rebuild quick. Images are tagged `hookferry-<service>:local` (`hookferry-bff:local` for the BFF); `HOOKFERRY_<SERVICE>_IMAGE` changes the name.
 - **Three ways to run:** infrastructure only, for runs from the IDE (without `--profile app`, as in [Local infrastructure](#local-infrastructure)); everything with the development file (above); or everything without it, as an install would: `docker compose -f deploy/docker-compose.yml --profile app up -d --wait`. That runs no seed and no test destination, publishes only the edge's ports, and refuses every delivery until `HOOKFERRY_DELIVERY_ALLOWED_HOSTS` is set. Until M1-5 it has no way to create an endpoint.
-- Nothing is public. On a VPS, reach the dashboard through an SSH tunnel (`ssh -L 8080:127.0.0.1:8080 <vps>`). The dashboard has no authentication until M1-4 and must not be published before then; the webhook listener is not published before TLS and the release hardening (M1-8).
+- Nothing is public. On a VPS, reach the dashboard through an SSH tunnel (`ssh -L 8080:127.0.0.1:8080 <vps>`). Since M1-3 the dashboard's API needs a session, but roles are checked only from M1-4, and nothing is published before TLS and the release hardening (M1-8).
+- **The dashboard needs the `auth` profile** since M1-3: with `--profile app` alone, the BFF starts but its API answers 401, and 503 for a browser that had a session ([Keycloak](#keycloak-the-auth-profile)).
 
 ### What the edge does
 
@@ -517,7 +534,8 @@ sed -n 's#^HOOKFERRY_DEV_SEED_TOKEN=\(.*\)#url = "http://127.0.0.1:8081/hooks/\1
 - A webhook is sent to Ingestion once and never retried by the edge. A 504 does not mean it was not stored: Ingestion may still commit it (TD-23), and the provider's retry then stores it twice.
 
 **8080, the dashboard,** only for `Host` `localhost`, `127.0.0.1` or `hookferry.localhost` (any port; another `Host` gets 404, against DNS rebinding), and only `GET` and `HEAD` (405 with `Allow: GET, HEAD` otherwise):
-- every `/api/…` path goes to the BFF, streamed (M1-1). The BFF relays its two routes to Delivery and answers any other path with its own 404 ([BFF](#bff-pass-through-to-delivery));
+- every `/api/…` path goes to the BFF, streamed (M1-1), with `POST` allowed as well (M1-3; 405 with `Allow: GET, HEAD, POST` otherwise). The BFF checks the session and the CSRF token, relays its two routes to Delivery, and answers any other path with its own 404 ([BFF](#bff-sign-in-sessions-and-pass-through-to-delivery));
+- a page (not `/api/`, `/auth/` or `/apps/`) opened as `localhost` or `127.0.0.1` is redirected (302) to `hookferry.localhost`, path and query kept: the session cookie and Keycloak's issuer belong to that name (M1-3). `/api/` answers on all three;
 - `/apps/operations/…` goes to Operations, with the prefix removed;
 - with the `auth` profile (M1-2), `/auth/realms/hookferry/…` goes to Keycloak, with `POST` allowed as well (405 with `Allow: GET, HEAD, POST` otherwise), and `/auth/resources/…` too; every other `/auth` path gets 404, Keycloak's admin console, master realm, health and metrics included ([Keycloak](#keycloak-the-auth-profile));
 - `/api` itself, `/api/…` in any other letter case, and every `/internal`, `/actuator`, `/v3`, `/hooks`, `/error` and `/apps` path, in any letter case, get 404;
@@ -534,7 +552,7 @@ sed -n 's#^HOOKFERRY_DEV_SEED_TOKEN=\(.*\)#url = "http://127.0.0.1:8081/hooks/\1
 - `Host`, every other header and the header names Nginx would otherwise drop (a dot, a plus sign, an underscore) as sent;
 - a header line without a colon as a header with an empty value, where Tomcat alone answers 400 (TD-47).
 
-**Logs.** One JSON line per request: listener, method, a fixed route label (`webhook`, `api`, `operations`, `shell`, `auth`, `auth-resources` or `refused`; `api` was `delivery-api` before M1-1), status, sizes, durations, the client address and the correlation ID a service answered with. Never a path, query string, header or credential. Nginx's own messages are kept at `crit` only, because at `error` it quotes the request line, token and query string included; that reduces what is written, it does not redact it. The Shell and Operations log no requests, in images built from HookFerry-Frontend's S13 revision or later.
+**Logs.** One JSON line per request: listener, method, a fixed route label (`webhook`, `api`, `auth-login` for the BFF's sign-in paths, `session` for `/api/session`, `operations`, `shell`, `auth`, `auth-resources` or `refused`; `api` was `delivery-api` before M1-1), status, sizes, durations, the client address and the correlation ID a service answered with. Never a path, query string, header or credential. Nginx's own messages are kept at `crit` only, because at `error` it quotes the request line, token and query string included; that reduces what is written, it does not redact it. The Shell and Operations log no requests, in images built from HookFerry-Frontend's S13 revision or later.
 
 **Networks.** PostgreSQL, RabbitMQ, Management and Delivery are on Compose's `default` network only; the Shell and Operations on the `edge` network only; Ingestion and the BFF on both. Since M1-1 only the BFF, among the containers on the edge network, reaches Delivery. This separates by membership only, not by authorization: every container on a network can reach the others on it directly, whatever the edge routes, so the Shell can reach Ingestion's and the BFF's Actuator endpoints, and through the BFF Delivery's two query routes, and the BFF can reach PostgreSQL, RabbitMQ and Management without credentials for them (TD-58). The stack run checks that the edge and the Shell get no TCP connection to Delivery's address (E7). `HOOKFERRY_EDGE_SUBNET`, `HOOKFERRY_EDGE_IP_RANGE` and `HOOKFERRY_EDGE_ADDRESS` move the edge network if its subnet collides with one on this machine; the address must stay outside the range. `python deploy/verify/verify_stack.py preflight --edge-subnet <a /28>` checks a subnet first, creating nothing: it exits 2 if the subnet overlaps a Docker network or, on Linux, a host route (TD-49).
 
@@ -547,20 +565,21 @@ sed -n 's#^HOOKFERRY_DEV_SEED_TOKEN=\(.*\)#url = "http://127.0.0.1:8081/hooks/\1
 
 ### Keycloak: the `auth` profile
 
-M1-2 adds Keycloak 26.8.2 in the opt-in `auth` profile ([ADR 0008](docs/adr/0008-keycloak-in-the-auth-profile-behind-the-edge.md)). Nothing uses it yet: the BFF's login comes in M1-3, token checks in the services in M1-4.
+M1-2 adds Keycloak 26.8.2 in the opt-in `auth` profile ([ADR 0008](docs/adr/0008-keycloak-in-the-auth-profile-behind-the-edge.md)), and M1-3 Redis for the BFF's sessions and the dashboard's sign-in ([ADR 0009](docs/adr/0009-the-bff-signs-the-operator-in-with-sessions-in-redis.md)). Token checks in the services come in M1-4.
 
-- **`deploy/.env`** needs `KEYCLOAK_DB_PASSWORD`, added to `.env.example` in M1-2: the command in [Create `deploy/.env` once](#1-create-deployenv-once) adds it to an existing file. It is set at every start, so it can be changed later.
-- **Install once,** from the repository root in Git Bash, with the Compose command of the stack after the script's name:
+- **`deploy/.env`** needs `KEYCLOAK_DB_PASSWORD` (M1-2), `REDIS_PASSWORD` and `HOOKFERRY_BFF_CLIENT_SECRET` (M1-3; letters, digits, `-` and `_` only, at least 32 characters): the command in [Create `deploy/.env` once](#1-create-deployenv-once) adds them to an existing file. Without the client secret the BFF does not start; without the Redis password Redis does not.
+- **Install, and again after every update or change to these values,** from the repository root in Git Bash, with the Compose command of the stack after the script's name:
 
   ```bash
   deploy/keycloak/install.sh docker compose -f deploy/docker-compose.yml --profile app --profile auth
   ```
 
-  It starts Keycloak, creates its database `hookferry_keycloak` (owned by `keycloak_svc`, which no other role can open) and the realm `hookferry`, then creates the administrator `hookferry-admin` in the master realm with a one-time password. **The password is printed once, to that terminal, and stored nowhere:** sign in with it on <http://127.0.0.1:8180/auth/admin/> and Keycloak asks for a new one of at least 12 characters. Run again, the script changes nothing. There are no default credentials: until the script runs, Keycloak has no account at all.
+  It starts Keycloak, creates its database `hookferry_keycloak` (owned by `keycloak_svc`, which no other role can open) and the realm `hookferry`, then, once, creates the administrator `hookferry-admin` in the master realm and the dashboard user `operator` (`HOOKFERRY_DASHBOARD_USERNAME`) in the realm `hookferry`, each with a one-time password. **Each password is printed once, to that terminal, and stored nowhere:** the administrator signs in on <http://127.0.0.1:8180/auth/admin/>, the dashboard user on <http://hookferry.localhost:8080>, and Keycloak asks each for a new one of at least 12 characters. At every run, the script also sets the BFF's client secret, redirect URI and roles, and the realm's SSO timeouts (30 minutes idle, 8 hours at most), and turns off Keycloak's "verify profile" step, which would ask for an email address and a name; it never changes an existing account. Each run stops and starts Keycloak once, for a temporary bootstrap account it deletes at the end (TD-71). There are no default credentials: until the script runs, Keycloak has no account at all.
 - **Afterwards,** add `--profile auth` to the usual commands. The `keycloak-database` service runs and exits before each start of Keycloak; `ps` shows it as exited.
 - **Addresses.** The issuer is `http://hookferry.localhost:8080/auth/realms/hookferry` (the dashboard's port). Browsers resolve `*.localhost` to this machine; containers on the edge network reach the edge under that name. The admin console listens on `127.0.0.1:8180` only (`HOOKFERRY_KEYCLOAK_ADMIN_PORT`), never through the edge.
 - **Protection.** Both realms lock an account for a while after 5 failed sign-ins and require passwords of 12 to 128 characters; the realm `hookferry` has no self-registration and no password reset by email.
-- **Limits.** A change to `deploy/keycloak/realm/hookferry.json` reaches only new installs (TD-63). `HOOKFERRY_DASHBOARD_PORT` may not be 8079 or 8081 (TD-66). Every `up` recreates Keycloak, keeping its data (TD-64). A lost password is recovered as Keycloak documents it: with Keycloak stopped, `kc.sh bootstrap-admin user` creates a temporary administrator who can set a new one. No script does that yet; M1-12's release runbook is to add one.
+- **Redis** keeps nothing on disk, needs its password, refuses new sessions when its 48 MiB are full (`noeviction`), and is published on `127.0.0.1:6379` by the development file only (`HOOKFERRY_REDIS_PORT`).
+- **Limits.** Apart from what `install.sh` sets, a change to `deploy/keycloak/realm/hookferry.json` reaches only new installs (TD-63). `HOOKFERRY_DASHBOARD_PORT` may not be 8079 or 8081 (TD-66). Every `up` recreates Keycloak, keeping its data (TD-64). A lost password is recovered as Keycloak documents it: with Keycloak stopped, `kc.sh bootstrap-admin user` creates a temporary administrator who can set a new one. No script does that yet; M1-12's release runbook is to add one.
 
 ### Verify the whole stack
 

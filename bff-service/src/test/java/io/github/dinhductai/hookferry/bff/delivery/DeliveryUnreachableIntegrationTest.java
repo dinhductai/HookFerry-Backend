@@ -3,6 +3,7 @@ package io.github.dinhductai.hookferry.bff.delivery;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import com.jayway.jsonpath.JsonPath;
+import io.github.dinhductai.hookferry.bff.TestKeycloak;
 import io.github.dinhductai.hookferry.bff.correlation.CorrelationIdFilter;
 import java.net.URI;
 import java.net.http.HttpClient;
@@ -26,6 +27,11 @@ import org.springframework.boot.test.web.server.LocalServerPort;
 @ExtendWith(OutputCaptureExtension.class)
 class DeliveryUnreachableIntegrationTest {
 
+    @org.springframework.test.context.DynamicPropertySource
+    static void keycloak(org.springframework.test.context.DynamicPropertyRegistry registry) {
+        TestKeycloak.register(registry);
+    }
+
     @LocalServerPort
     private int port;
 
@@ -34,7 +40,9 @@ class DeliveryUnreachableIntegrationTest {
         HttpResponse<String> response;
         try (HttpClient client = HttpClient.newHttpClient()) {
             response = client.send(
-                    HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + "/api/delivery/events?limit=5"))
+                    TestKeycloak.browser(port)
+                            .apply(HttpRequest.newBuilder(
+                                    URI.create("http://127.0.0.1:" + port + "/api/delivery/events?limit=5")))
                             .header(CorrelationIdFilter.HEADER, "unreachable-1")
                             .build(),
                     HttpResponse.BodyHandlers.ofString());
