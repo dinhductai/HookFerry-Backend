@@ -7,7 +7,7 @@ import org.springframework.boot.security.autoconfigure.UserDetailsServiceAutoCon
 
 /**
  * Management. Spring Boot's default user is switched off: it would add a password login the service does not use,
- * and log the generated password at startup. The only credential is the internal token, until M1-4.
+ * and log the generated password at startup. The only credential is a Keycloak service-account token (M1-4).
  */
 @SpringBootApplication(exclude = UserDetailsServiceAutoConfiguration.class)
 @ConfigurationPropertiesScan

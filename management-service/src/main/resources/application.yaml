@@ -32,10 +32,12 @@ logging:
       console: ecs
 
 hookferry:
-  internal-api:
-    # Required: Ingestion and Delivery send it as a Bearer token, and the service does not start without it.
-    # At least 43 characters, from at least 32 random bytes.
-    token: ${HOOKFERRY_INTERNAL_TOKEN:}
+  tokens:
+    # Keycloak's realm (M1-4). Ingestion and Delivery send its service-account tokens as Bearer tokens.
+    # The public issuer: each token's iss must equal it. Compose sets it from HOOKFERRY_DASHBOARD_PORT.
+    issuer-uri: ${HOOKFERRY_ISSUER_URI:http://hookferry.localhost:8080/auth/realms/hookferry}
+    # The realm's signing keys, at Keycloak's address on the Compose network; fetched at the first token.
+    jwk-set-uri: ${HOOKFERRY_JWK_SET_URI:http://keycloak:8080/auth/realms/hookferry/protocol/openid-connect/certs}
   dev-seed:
     # Off unless HOOKFERRY_DEV_SEED_ENABLED=true; then the token and destination are required.
     enabled: ${HOOKFERRY_DEV_SEED_ENABLED:false}

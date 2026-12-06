@@ -38,8 +38,6 @@ class DevSeederIntegrationTest {
 
     private static final String DESTINATION = "http://localhost:8099/hook";
     private static final String CHANGED_DESTINATION = "http://localhost:8099/changed";
-    /** The test token from src/test/resources/config/application.yaml. */
-    private static final String INTERNAL_TOKEN = "test-only-internal-token-not-a-secret-0123456789";
 
     private final JdbcClient jdbc = TestDatabase.jdbcClient(POSTGRES);
     private final String token = newToken();
@@ -67,7 +65,7 @@ class DevSeederIntegrationTest {
         assertThat(count("project")).isOne();
         assertThat(output)
                 .contains("Development endpoint seeded", "Development endpoint already up to date")
-                .doesNotContain(token, "localhost:8099", INTERNAL_TOKEN, "generated security password");
+                .doesNotContain(token, "localhost:8099", "generated security password");
         assertThat(POSTGRES.getLogs()).doesNotContain(token);
     }
 
@@ -131,17 +129,15 @@ class DevSeederIntegrationTest {
 
     @ParameterizedTest
     @CsvSource({
-        "'', Required secrets are missing: HOOKFERRY_INTERNAL_TOKEN.",
-        "test-only-short-secret, HOOKFERRY_INTERNAL_TOKEN must be at least 43 characters"
+        "issuer-uri, '', HOOKFERRY_ISSUER_URI",
+        "issuer-uri, realms/hookferry, HOOKFERRY_ISSUER_URI",
+        "jwk-set-uri, file:///etc/keys, HOOKFERRY_JWK_SET_URI"
     })
-    void stopsStartupWithoutAValidInternalTokenAndWithoutPrintingIt(
-            String internalToken, String message, CapturedOutput output) {
-        assertThatThrownBy(() -> startAndStop("--hookferry.internal-api.token=" + internalToken))
+    void stopsStartupWithoutAUsableKeycloakAddress(String property, String value, String variable) {
+        assertThatThrownBy(() -> startAndStop("--hookferry.tokens." + property + "=" + value))
                 .extracting(NestedExceptionUtils::getMostSpecificCause)
                 .extracting(Throwable::getMessage, as(InstanceOfAssertFactories.STRING))
-                .startsWith(message);
-
-        assertThat(output).doesNotContain("test-only-short-secret");
+                .isEqualTo(variable + " must be an absolute http or https URL.");
     }
 
     private static String[] seed(String token, String destination) {

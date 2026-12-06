@@ -2,8 +2,14 @@ package io.github.dinhductai.hookferry.management.internalapi;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import com.github.tomakehurst.wiremock.WireMockServer;
 import com.jayway.jsonpath.JsonPath;
+import com.nimbusds.jose.crypto.MACSigner;
+import com.nimbusds.jose.crypto.RSASSASigner;
+import com.nimbusds.jwt.JWTClaimsSet;
+import com.nimbusds.jwt.PlainJWT;
 import io.github.dinhductai.hookferry.management.TestDatabase;
+import io.github.dinhductai.hookferry.management.TestTokens;
 import io.github.dinhductai.hookferry.management.endpoint.EndpointRepository;
 import io.github.dinhductai.hookferry.management.endpoint.EndpointSettings;
 import io.github.dinhductai.hookferry.management.endpoint.EndpointStatus;
@@ -13,13 +19,16 @@ import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Base64;
+import java.util.Date;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.stream.Stream;
 import org.jspecify.annotations.Nullable;
+import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -29,7 +38,6 @@ import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.MethodSource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
-import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.system.CapturedOutput;
 import org.springframework.boot.test.system.OutputCaptureExtension;
@@ -40,7 +48,10 @@ import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.postgresql.PostgreSQLContainer;
 
-/** The internal API and its security over real HTTP, against a real PostgreSQL. */
+/**
+ * The internal API and its security over real HTTP, against a real PostgreSQL, with service-account tokens signed by
+ * the test and the realm's keys served by WireMock.
+ */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
 @Testcontainers
 @ExtendWith(OutputCaptureExtension.class)
@@ -49,9 +60,17 @@ class InternalApiIntegrationTest {
     @Container
     static final PostgreSQLContainer POSTGRES = TestDatabase.newContainer();
 
+    static final WireMockServer KEYS = TestTokens.startKeyServer();
+
     @DynamicPropertySource
-    static void dataSource(DynamicPropertyRegistry registry) {
+    static void dataSourceAndKeys(DynamicPropertyRegistry registry) {
         TestDatabase.registerDataSource(POSTGRES, registry);
+        TestTokens.register(KEYS, registry);
+    }
+
+    @AfterAll
+    static void stopKeys() {
+        KEYS.stop();
     }
 
     private static final UUID PROJECT_ID = UUID.fromString("3f1b8c52-7d0e-4a6f-9b1c-2e8d4f6a0b13");
@@ -68,8 +87,8 @@ class InternalApiIntegrationTest {
     @LocalServerPort
     private int port;
 
-    @Value("${hookferry.internal-api.token}")
-    private String internalToken;
+    /** Ingestion's service-account token, with the scope config.read. */
+    private final String token = TestTokens.serviceAccountToken();
 
     @Autowired
     private ProjectRepository projects;
@@ -101,7 +120,7 @@ class InternalApiIntegrationTest {
 
     @Test
     void ingestionViewListsEveryEndpointWithOnlyTheHashOfItsToken() throws Exception {
-        HttpResponse<String> response = get(INGESTION_LIST, bearer(internalToken));
+        HttpResponse<String> response = get(INGESTION_LIST, bearer(token));
 
         assertThat(response.statusCode()).isEqualTo(200);
         assertThat(response.headers().firstValue("Content-Type")).hasValue("application/json");
@@ -113,7 +132,7 @@ class InternalApiIntegrationTest {
 
     @Test
     void ingestionViewOfOneEndpoint() throws Exception {
-        HttpResponse<String> response = get(INGESTION_LIST + "/" + ACTIVE_ID, bearer(internalToken));
+        HttpResponse<String> response = get(INGESTION_LIST + "/" + ACTIVE_ID, bearer(token));
 
         assertThat(response.statusCode()).isEqualTo(200);
         assertThat(JsonPath.<Map<String, Object>>read(response.body(), "$"))
@@ -122,7 +141,7 @@ class InternalApiIntegrationTest {
 
     @Test
     void deliveryViewListsEveryEndpointWithItsDestinationAndNothingOfItsToken() throws Exception {
-        HttpResponse<String> response = get(DELIVERY_LIST, bearer(internalToken));
+        HttpResponse<String> response = get(DELIVERY_LIST, bearer(token));
 
         assertThat(response.statusCode()).isEqualTo(200);
         assertThat(JsonPath.<List<String>>read(response.body(), "$.endpoints[*].status"))
@@ -133,7 +152,7 @@ class InternalApiIntegrationTest {
 
     @Test
     void deliveryViewOfOneEndpoint() throws Exception {
-        HttpResponse<String> response = get(DELIVERY_LIST + "/" + ACTIVE_ID, bearer(internalToken));
+        HttpResponse<String> response = get(DELIVERY_LIST + "/" + ACTIVE_ID, bearer(token));
 
         assertThat(response.statusCode()).isEqualTo(200);
         assertThat(JsonPath.<Map<String, Object>>read(response.body(), "$"))
@@ -143,7 +162,7 @@ class InternalApiIntegrationTest {
     @ParameterizedTest
     @ValueSource(strings = {INGESTION_LIST, DELIVERY_LIST})
     void answersAnUnknownEndpointIdWith404(String list) throws Exception {
-        HttpResponse<String> response = get(list + "/" + UUID.randomUUID(), bearer(internalToken));
+        HttpResponse<String> response = get(list + "/" + UUID.randomUUID(), bearer(token));
 
         assertProblem(response, 404, "urn:hookferry:problem:endpoint-not-found");
         assertThat(JsonPath.<String>read(response.body(), "$.detail")).isEqualTo("No endpoint has this ID.");
@@ -152,21 +171,45 @@ class InternalApiIntegrationTest {
     @ParameterizedTest
     @ValueSource(strings = {INGESTION_LIST, DELIVERY_LIST})
     void answersAMalformedEndpointIdWith400(String list) throws Exception {
-        HttpResponse<String> response = get(list + "/not-a-uuid", bearer(internalToken));
+        HttpResponse<String> response = get(list + "/not-a-uuid", bearer(token));
 
         assertProblem(response, 400, "urn:hookferry:problem:bad-request");
     }
 
-    static Stream<Arguments> requestsWithoutTheInternalToken() {
-        // The test token from src/test/resources/config/application.yaml, altered or sent the wrong way.
-        String token = "test-only-internal-token-not-a-secret-0123456789";
+    static Stream<Arguments> requestsWithoutAValidToken() throws Exception {
+        String token = TestTokens.serviceAccountToken();
+        Instant now = Instant.now();
+        String realmKeyId = TestTokens.REALM_KEY.getKeyID();
         List<@Nullable String> authorizations = new ArrayList<>(List.of(
                 "Bearer wrong",
+                // The shared token that came before M1-4.
+                "Bearer test-only-internal-token-not-a-secret-0123456789",
                 "Bearer " + token + "x",
                 "Bearer " + token.substring(1),
                 "Bearer  " + token,
                 "Basic " + Base64.getEncoder().encodeToString(("internal:" + token).getBytes()),
-                token));
+                token,
+                bearer(TestTokens.sign(TestTokens.serviceAccountClaims()
+                        .issuer("http://evil.test/auth/realms/hookferry")
+                        .build())),
+                bearer(TestTokens.sign(TestTokens.serviceAccountClaims()
+                        .audience("hookferry-delivery")
+                        .build())),
+                bearer(TestTokens.sign(TestTokens.serviceAccountClaims()
+                        .expirationTime(Date.from(now.minusSeconds(60)))
+                        .build())),
+                bearer(TestTokens.sign(TestTokens.serviceAccountClaims()
+                        .notBeforeTime(Date.from(now.plusSeconds(60)))
+                        .build())),
+                // Signed with a key the realm does not publish, under its own key ID and under the realm's.
+                bearer(TestTokens.sign(TestTokens.serviceAccountClaims().build(), TestTokens.OTHER_KEY)),
+                bearer(TestTokens.sign(
+                        TestTokens.serviceAccountClaims().build(), realmKeyId, new RSASSASigner(TestTokens.OTHER_KEY))),
+                bearer(new PlainJWT(TestTokens.serviceAccountClaims().build()).serialize()),
+                bearer(TestTokens.sign(
+                        TestTokens.serviceAccountClaims().build(),
+                        realmKeyId,
+                        new MACSigner("test-only-hmac-secret-0123456789abcdef".getBytes())))));
         authorizations.add(null);
         List<String> paths = List.of(
                 INGESTION_LIST, INGESTION_LIST + "/" + ACTIVE_ID, DELIVERY_LIST, DELIVERY_LIST + "/" + ACTIVE_ID);
@@ -175,13 +218,51 @@ class InternalApiIntegrationTest {
     }
 
     @ParameterizedTest
-    @MethodSource("requestsWithoutTheInternalToken")
-    void answersTheInternalApiWith401WithoutTheToken(String path, @Nullable String authorization) throws Exception {
+    @MethodSource("requestsWithoutAValidToken")
+    void answersTheInternalApiWith401WithoutAValidToken(String path, @Nullable String authorization) throws Exception {
         HttpResponse<String> response = get(path, authorization);
 
-        assertProblem(response, 401, "urn:hookferry:problem:unauthorized");
+        assertProblem(response, 401, "urn:hookferry:problem:unauthenticated");
         assertThat(response.headers().firstValue("WWW-Authenticate")).hasValue("Bearer");
+        assertThat(JsonPath.<String>read(response.body(), "$.detail"))
+                .isEqualTo("A valid service-account token is required.");
         LeakCheck.assertLeaksNothing(response.body(), "endpoints");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"", "profile email", "config.write", "config.reader"})
+    void answersAValidTokenWithoutTheScopeConfigReadWith403(String scope) throws Exception {
+        String withoutScope = TestTokens.sign(
+                TestTokens.serviceAccountClaims().claim("scope", scope).build());
+
+        HttpResponse<String> response = get(INGESTION_LIST, bearer(withoutScope));
+
+        assertProblem(response, 403, "urn:hookferry:problem:forbidden");
+        LeakCheck.assertLeaksNothing(response.body(), "endpoints");
+    }
+
+    @Test
+    void acceptsATokenThatExpiredWithinTheClockSkew() throws Exception {
+        Instant now = Instant.now();
+        JWTClaimsSet justExpired = TestTokens.serviceAccountClaims()
+                .issueTime(Date.from(now.minusSeconds(310)))
+                .expirationTime(Date.from(now.minusSeconds(10)))
+                .build();
+
+        HttpResponse<String> response = get(INGESTION_LIST, bearer(TestTokens.sign(justExpired)));
+
+        assertThat(response.statusCode()).isEqualTo(200);
+    }
+
+    @Test
+    void acceptsAnAudienceListThatContainsManagement() throws Exception {
+        JWTClaimsSet twoAudiences = TestTokens.serviceAccountClaims()
+                .audience(List.of("account", "hookferry-management"))
+                .build();
+
+        HttpResponse<String> response = get(DELIVERY_LIST, bearer(TestTokens.sign(twoAudiences)));
+
+        assertThat(response.statusCode()).isEqualTo(200);
     }
 
     @ParameterizedTest
@@ -190,7 +271,7 @@ class InternalApiIntegrationTest {
         HttpResponse<String> withoutToken =
                 send(request("GET", INGESTION_LIST, null).header("Accept", accept));
         HttpResponse<String> deniedPath =
-                send(request("GET", "/actuator/env", bearer(internalToken)).header("Accept", accept));
+                send(request("GET", "/actuator/env", bearer(token)).header("Accept", accept));
 
         assertThat(withoutToken.statusCode()).isEqualTo(401);
         assertThat(deniedPath.statusCode()).isEqualTo(403);
@@ -199,7 +280,7 @@ class InternalApiIntegrationTest {
 
     @Test
     void acceptsTheSchemeNameInAnyCase() throws Exception {
-        HttpResponse<String> response = get(INGESTION_LIST, "bearer " + internalToken);
+        HttpResponse<String> response = get(INGESTION_LIST, "bearer " + token);
 
         assertThat(response.statusCode()).isEqualTo(200);
     }
@@ -221,10 +302,25 @@ class InternalApiIntegrationTest {
     })
     void deniesEveryPathWithoutARule(String method, String path) throws Exception {
         HttpResponse<String> withoutToken = send(method, path, null);
-        HttpResponse<String> withToken = send(method, path, bearer(internalToken));
+        HttpResponse<String> withToken = send(method, path, bearer(token));
 
-        assertProblem(withoutToken, 401, "urn:hookferry:problem:unauthorized");
+        assertProblem(withoutToken, 401, "urn:hookferry:problem:unauthenticated");
         assertProblem(withToken, 403, "urn:hookferry:problem:forbidden");
+    }
+
+    /**
+     * Spring Security 7 serves the resource server's metadata (RFC 9728) to anyone, and offers no switch to turn it
+     * off. It names only this service's own address, as the request reached it, and the Bearer header.
+     */
+    @Test
+    void servesOnlyTheResourceServersOwnMetadataWithoutAToken() throws Exception {
+        HttpResponse<String> response = get("/.well-known/oauth-protected-resource", null);
+
+        assertThat(response.statusCode()).isEqualTo(200);
+        assertThat(JsonPath.<Map<String, Object>>read(response.body(), "$"))
+                .containsOnlyKeys("resource", "bearer_methods_supported", "tls_client_certificate_bound_access_tokens")
+                .containsEntry("resource", "http://127.0.0.1:" + port)
+                .containsEntry("bearer_methods_supported", List.of("header"));
     }
 
     @ParameterizedTest
@@ -238,7 +334,7 @@ class InternalApiIntegrationTest {
 
     @Test
     void keepsNoSessionAndSendsSecurityHeaders() throws Exception {
-        HttpResponse<String> authenticated = get(INGESTION_LIST, bearer(internalToken));
+        HttpResponse<String> authenticated = get(INGESTION_LIST, bearer(token));
         HttpResponse<String> refused = get(INGESTION_LIST, null);
 
         for (HttpResponse<String> response : List.of(authenticated, refused)) {
@@ -259,7 +355,7 @@ class InternalApiIntegrationTest {
             nullValues = "NULL")
     void answersAnErrorPageProblemWithTheRequestsCorrelationId(@Nullable String incomingId) throws Exception {
         String path = INGESTION_LIST + ";jsessionid=abc";
-        HttpRequest.Builder request = request("GET", path, bearer(internalToken));
+        HttpRequest.Builder request = request("GET", path, bearer(token));
         if (incomingId != null) {
             request.header("X-Correlation-ID", incomingId);
         }
@@ -276,12 +372,17 @@ class InternalApiIntegrationTest {
 
     @Test
     void neverLogsATokenItReceives(CapturedOutput output) throws Exception {
-        get(INGESTION_LIST, bearer(internalToken));
+        String expired = TestTokens.sign(TestTokens.serviceAccountClaims()
+                .expirationTime(Date.from(Instant.now().minusSeconds(60)))
+                .build());
+        get(INGESTION_LIST, bearer(token));
         get(INGESTION_LIST, bearer("test-only-wrong-token-0123456789abcdef0123456789"));
-        get(DELIVERY_LIST + "/" + UUID.randomUUID(), bearer(internalToken));
+        get(INGESTION_LIST, bearer(expired));
+        get(DELIVERY_LIST + "/" + UUID.randomUUID(), bearer(token));
 
-        LeakCheck.assertLeaksNothing(output, internalToken, "test-only-wrong-token", INGEST_TOKEN, INGEST_TOKEN_SHA256);
-        assertThat(POSTGRES.getLogs()).doesNotContain(internalToken, INGEST_TOKEN);
+        LeakCheck.assertLeaksNothing(
+                output, token, expired, "test-only-wrong-token", INGEST_TOKEN, INGEST_TOKEN_SHA256);
+        assertThat(POSTGRES.getLogs()).doesNotContain(token, INGEST_TOKEN);
     }
 
     private static Map<String, Object> expectedIngestionView() {
