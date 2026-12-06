@@ -26,14 +26,17 @@ SECRET_NAMES = (
     "INGESTION_DB_PASSWORD",
     "DELIVERY_DB_PASSWORD",
     "RABBITMQ_DEFAULT_PASS",
-    "HOOKFERRY_INTERNAL_TOKEN",
     "HOOKFERRY_DEV_SEED_TOKEN",
     "KEYCLOAK_DB_PASSWORD",
     "REDIS_PASSWORD",
     "HOOKFERRY_BFF_CLIENT_SECRET",
+    "HOOKFERRY_INGESTION_CLIENT_SECRET",
+    "HOOKFERRY_DELIVERY_CLIENT_SECRET",
 )
-# Values that Redis's configuration and install.sh take as letters, digits, "-" and "_" only (M1-3): generated as tokens.
-URL_SAFE_NAMES = ("REDIS_PASSWORD", "HOOKFERRY_BFF_CLIENT_SECRET")
+# Values that Redis's configuration, install.sh and the services take as letters, digits, "-" and "_" only (M1-3,
+# M1-4): generated as tokens.
+URL_SAFE_NAMES = ("REDIS_PASSWORD", "HOOKFERRY_BFF_CLIENT_SECRET", "HOOKFERRY_INGESTION_CLIENT_SECRET",
+                  "HOOKFERRY_DELIVERY_CLIENT_SECRET")
 
 
 def generate_password(rng: secrets.SystemRandom = secrets.SystemRandom()) -> str:
