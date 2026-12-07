@@ -147,25 +147,27 @@ def keycloak_down(ctx: Context, accept, delivered, wait_stopped, wait_health) ->
     Keycloak is back."""
     keycloak = ctx.stack.container("keycloak")
     ctx.docker.run(["stop", keycloak])
-    wait_stopped(ctx, "keycloak")
-    restarted = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-    for service in ("management-service", "ingestion-service", "delivery-service"):
-        ctx.docker.run(["restart", ctx.stack.container(service)], timeout_seconds=120)
-    healthy = [wait_health(ctx, service, 240) for service in ("management-service", "ingestion-service",
-                                                               "delivery-service")]
-    ctx.report.check("R7", "Keycloak stopped: Management, Ingestion and Delivery start again and become healthy",
-                     healthy == ["running healthy"] * 3, healthy)
-    for service in ("ingestion-service", "delivery-service"):
-        logged = _logged(ctx, service, restarted, '"reason":"TOKEN_UNAVAILABLE"', 120)
-        ctx.report.check("R7", f"{service}'s sync logs TOKEN_UNAVAILABLE and keeps its configuration copy", logged)
-    accepted = accept(ctx, "R7", "Keycloak stopped: a webhook is still accepted", "R7")
-    found = wait_until("the outbox record to be dispatched", lambda: ctx.outbox(accepted.event_id), 30,
-                       until=lambda rows: [s for _, s in rows] == ["DISPATCHED"])
-    delivered(ctx, "R7", "the event is still delivered", accepted, found[0][0])
-
-    back = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-    ctx.docker.run(["start", keycloak])
-    wait_health(ctx, "keycloak", 300)
+    try:
+        wait_stopped(ctx, "keycloak")
+        restarted = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        services = ("management-service", "ingestion-service", "delivery-service")
+        for service in services:
+            ctx.docker.run(["restart", ctx.stack.container(service)], timeout_seconds=120)
+        healthy = [wait_health(ctx, service, 240) for service in services]  # a timeout stops the phase
+        ctx.report.check("R7", "Keycloak stopped: Management, Ingestion and Delivery start again and become healthy",
+                         healthy == ["running healthy"] * 3, healthy)
+        for service in ("ingestion-service", "delivery-service"):
+            logged = _logged(ctx, service, restarted, '"reason":"TOKEN_UNAVAILABLE"', 120)
+            ctx.report.check("R7", f"{service}'s sync logs TOKEN_UNAVAILABLE and keeps its configuration copy",
+                             logged)
+        accepted = accept(ctx, "R7", "Keycloak stopped: a webhook is still accepted", "R7")
+        found = wait_until("the outbox record to be dispatched", lambda: ctx.outbox(accepted.event_id), 30,
+                           until=lambda rows: [s for _, s in rows] == ["DISPATCHED"])
+        delivered(ctx, "R7", "the event is still delivered", accepted, found[0][0])
+    finally:
+        back = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        ctx.docker.run(["start", keycloak])  # also when a check above stopped the phase: later phases need Keycloak
+        wait_health(ctx, "keycloak", 300)
     started = time.monotonic()
     for service in ("ingestion-service", "delivery-service"):
         synced = _logged(ctx, service, back, "Configuration replica reconciled", 180)
