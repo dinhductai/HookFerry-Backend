@@ -5,6 +5,8 @@ spring:
     active: test
 
 hookferry:
-  internal-api:
-    # A fixed dummy for tests, not a secret.
-    token: test-only-internal-token-not-a-secret-0123456789
+  tokens:
+    # Tests sign their own tokens (TestTokens) with this issuer. Tests that send tokens serve the keys themselves;
+    # nothing listens here.
+    issuer-uri: http://issuer.test/auth/realms/hookferry
+    jwk-set-uri: http://127.0.0.1:9/auth/realms/hookferry/protocol/openid-connect/certs

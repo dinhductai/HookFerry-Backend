@@ -37,6 +37,12 @@
             <artifactId>spring-boot-starter-flyway</artifactId>
         </dependency>
         <!-- The event.accepted consumer, with manual acknowledgement and a dead-letter queue (S7). -->
+        <!-- Client credentials for Management's internal API (M1-4). The library, not the starter: the starter would
+             also bring Spring Boot's web security before Delivery has its own rules (M1-4, PR B). -->
+        <dependency>
+            <groupId>org.springframework.security</groupId>
+            <artifactId>spring-security-oauth2-client</artifactId>
+        </dependency>
         <dependency>
             <groupId>org.springframework.boot</groupId>
             <artifactId>spring-boot-starter-rabbitmq</artifactId>

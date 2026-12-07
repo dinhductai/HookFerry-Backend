@@ -41,7 +41,8 @@ curl http://127.0.0.1:8091/actuator/health       # {"groups":["liveness","readin
 Use `ingestion-service` on 8092 or `delivery-service` on 8093 the same way. In PowerShell, use `curl.exe`. `spring-boot:run` reads `contracts` from the local Maven repository, which is why `install` comes first; it cannot be combined with `-am`.
 
 - Every service needs the [local infrastructure](#local-infrastructure) running and `deploy/.env` created; see [Management](#management) and [Ingestion and Delivery](#ingestion-and-delivery-configuration-replicas).
-- The services listen on `127.0.0.1` only, because they have no authentication yet (it arrives in M1-4). `SERVER_ADDRESS` changes this; the containers set it, and publish no port (see [Run everything in containers](#run-everything-in-containers)).
+- The services listen on `127.0.0.1` only. `SERVER_ADDRESS` changes this; the containers set it, and publish no port (see [Run everything in containers](#run-everything-in-containers)).
+- **Keycloak, for the internal API (M1-4).** Management checks Ingestion's and Delivery's service-account tokens, and they ask Keycloak for them, so a run on this machine needs Keycloak running and `deploy/keycloak/install.sh` run once ([Keycloak](#keycloak)). Keycloak's own network name, `keycloak`, does not resolve outside Compose: point the services at its published port instead, `HOOKFERRY_JWK_SET_URI=http://127.0.0.1:8180/auth/realms/hookferry/protocol/openid-connect/certs` for Management and `HOOKFERRY_TOKEN_URI=http://127.0.0.1:8180/auth/realms/hookferry/protocol/openid-connect/token` for Ingestion and Delivery. The tokens still name the public issuer, `http://hookferry.localhost:8080/auth/realms/hookferry`, which is Management's default. Without Keycloak, every service still starts; only the configuration sync fails, and the replicas keep their last state.
 - Only the `health` Actuator endpoint is exposed.
 - Logs are JSON lines in Elastic Common Schema. Every request gets an `X-Correlation-ID`: a caller's value is kept if it is 1 to 64 letters, digits, `-` or `_`, and a UUID is generated otherwise. The ID is returned in the response header and logged as `correlationId`, also while an error page is produced.
 
@@ -49,7 +50,7 @@ Use `ingestion-service` on 8092 or `delivery-service` on 8093 the same way. In P
 
 Management connects to `hookferry_management` on `127.0.0.1:5433` as `management_svc`, and Flyway creates its tables (`src/main/resources/db/migration/`) at the first start.
 
-- **Configuration from `deploy/.env`.** Runs on this machine read the git-ignored `deploy/.env`, so its secrets live in one file. The import works whether the run starts in the repository root or in `management-service/`, which is where `spring-boot:run` and most IDEs start it. Environment variables override its values. A missing `MANAGEMENT_DB_PASSWORD` or `HOOKFERRY_INTERNAL_TOKEN`, or an invalid token or seed setting, stops the service at startup with a message that names the variable and never its value.
+- **Configuration from `deploy/.env`.** Runs on this machine read the git-ignored `deploy/.env`, so its secrets live in one file. The import works whether the run starts in the repository root or in `management-service/`, which is where `spring-boot:run` and most IDEs start it. Environment variables override its values. A missing `MANAGEMENT_DB_PASSWORD`, an issuer or key-set address that is not an absolute `http` or `https` URL, or an invalid seed setting, stops the service at startup with a message that names the variable and never its value.
 - **Development seed.** With `HOOKFERRY_DEV_SEED_ENABLED=true`, as `deploy/.env.example` sets it, every start creates or updates one project and one Generic endpoint with fixed IDs. The endpoint uses `HOOKFERRY_DEV_SEED_TOKEN` as its ingest token and `HOOKFERRY_DEV_SEED_DESTINATION` as its destination. A start with unchanged settings changes nothing, and a changed token or destination raises the endpoint's `config_version` by 1. The seed is off when the variable is unset.
 
 ```bash
@@ -61,21 +62,15 @@ docker compose -f deploy/docker-compose.yml -f deploy/docker-compose.dev.yml exe
 #  ACTIVE |              1
 ```
 
-- **Internal configuration API.** `GET /internal/v1/ingestion/endpoints` and `/internal/v1/delivery/endpoints`, each also with `/{endpointId}`, give Ingestion and Delivery their own view of every endpoint. The ingestion view carries the ingest token only as its SHA-256 hash, and the delivery view carries the destination and nothing of the token. Every request needs `Authorization: Bearer <HOOKFERRY_INTERNAL_TOKEN>`; the contract, including the hash encoding and the errors, is in [`docs/api/internal-configuration-api.md`](docs/api/internal-configuration-api.md).
-- **Security.** Spring Security, stateless and deny-by-default: only `GET /actuator/health` (and its `liveness` and `readiness` groups) is open, the internal API needs the token, and anything else gets 401, or 403 with the token. There is no login, session or cookie. A missing or malformed `HOOKFERRY_INTERNAL_TOKEN` stops the service at startup; it must be at least 43 characters, from at least 32 random bytes.
+- **Internal configuration API.** `GET /internal/v1/ingestion/endpoints` and `/internal/v1/delivery/endpoints`, each also with `/{endpointId}`, give Ingestion and Delivery their own view of every endpoint. The ingestion view carries the ingest token only as its SHA-256 hash, and the delivery view carries the destination and nothing of the token. Every request needs a Keycloak access token of a service account (M1-4); the contract, including the hash encoding and the errors, is in [`docs/api/internal-configuration-api.md`](docs/api/internal-configuration-api.md).
+- **Security.** Spring Security as an OAuth2 resource server, stateless and deny-by-default ([ADR 0010](docs/adr/0010-service-accounts-for-the-internal-api.md)). The internal API needs a token signed by the realm's key, from the issuer `HOOKFERRY_ISSUER_URI` (the public one), for the audience `hookferry-management`, unexpired (30 s of clock skew allowed), with the scope `config.read`, which only the `hookferry-ingestion` and `hookferry-delivery` service accounts get. No token, or an invalid one, gets 401 `unauthenticated` with `WWW-Authenticate: Bearer`; a valid token without the scope gets 403 `forbidden`. When the realm's keys cannot be fetched from `HOOKFERRY_JWK_SET_URI`, the answer is 503 `token-keys-unavailable`. Open without a token: `GET /actuator/health` (and its `liveness` and `readiness` groups), and `/.well-known/oauth-protected-resource`, the RFC 9728 metadata Spring Security 7 always serves. Anything else gets 401, or 403 with a token. There is no login, session or cookie.
 - **Errors** are RFC 9457 Problem Details with a `type` of `urn:hookferry:problem:<code>` and the request's `correlationId`, also for requests that never reach a controller.
 
 ```bash
-internal_api() {
-  sed -n 's/^HOOKFERRY_INTERNAL_TOKEN=/Authorization: Bearer /p' deploy/.env | curl -s -H @- "http://127.0.0.1:8091$1"
-}
-internal_api /internal/v1/ingestion/endpoints
-# {"endpoints":[{"endpointId":"edc2df1c-…","configVersion":1,"status":"ACTIVE","sourceType":"GENERIC","ingestTokenSha256":"…"}]}
-internal_api /internal/v1/delivery/endpoints/edc2df1c-cc35-4cef-a36d-48edc088de06
-curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8091/internal/v1/ingestion/endpoints   # 401 without the token
+curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8091/internal/v1/ingestion/endpoints   # 401 without a token
 ```
 
-Never put the token in a command's arguments, as in `curl -H "Authorization: Bearer $TOKEN"`: other programs on the machine, and on most systems other users, can read a running program's arguments (`ps`, Task Manager, `/proc/<pid>/cmdline`). `internal_api` lets `sed` turn the line in `deploy/.env` into the header and hands it to curl on standard input (`-H @-`), so the token is in no argument and no shell variable. Define it once per Git Bash session, from the repository root. Windows PowerShell 5.1 changes what it pipes to `curl.exe`, so use Git Bash for these calls.
+Calling the API by hand needs a service account's token from Keycloak; [`docs/api/internal-configuration-api.md`](docs/api/internal-configuration-api.md) shows how to ask for one without putting the secret or the token in a command's arguments, where other programs on the machine can read them (`ps`, Task Manager, `/proc/<pid>/cmdline`). The stack run checks the API with both accounts' tokens (R4).
 
 - **Tests never read `deploy/.env` and never touch the local databases.** Their classpath activates the `test` profile, which turns the import off, and every integration test class starts its own PostgreSQL in Testcontainers. The image is the local stack's `postgres:18.7-alpine`, pinned by digest. Testcontainers also starts its clean-up helper, `testcontainers/ryuk:0.14.0`. Docker must be running for `./mvnw verify`.
 
@@ -83,18 +78,21 @@ Never put the token in a command's arguments, as in `curl -H "Authorization: Bea
 
 Ingestion and Delivery each keep a copy of what they need from every endpoint's configuration in their own database, in the table `endpoint_replica`: Ingestion in `hookferry_ingestion` as `ingestion_svc`, Delivery in `hookferry_delivery` as `delivery_svc`. Flyway creates the table at the first start. Ingestion's copy holds the ingest token only as its SHA-256 hash; Delivery's holds the destination URL.
 
-- **Configuration from `deploy/.env`**, as for Management. A missing `INGESTION_DB_PASSWORD` or `DELIVERY_DB_PASSWORD`, or a missing or malformed `HOOKFERRY_INTERNAL_TOKEN`, stops the service at startup with a message that names the variable and never its value.
+- **Configuration from `deploy/.env`**, as for Management. A missing `INGESTION_DB_PASSWORD` or `DELIVERY_DB_PASSWORD`, or a missing or malformed `HOOKFERRY_INGESTION_CLIENT_SECRET` or `HOOKFERRY_DELIVERY_CLIENT_SECRET` (at least 32 letters, digits, `-` or `_`), stops the service at startup with a message that names the variable and never its value.
+- **Service accounts (M1-4).** Each service asks Keycloak for its own account's token, `hookferry-ingestion` or `hookferry-delivery`, by the client-credentials grant, with its secret in HTTP Basic, and sends it to Management as a bearer token. The token is kept in memory and reused until 60 s before it expires (Keycloak issues them for 5 minutes); a 401 or 403 from Management drops it, so the next run asks for a new one. Keycloak is asked only from the reconciler, never on a request path, with the same 2 s and 5 s timeouts and no redirect.
 - **Reconciliation.** The first run starts in the background as the service starts, so startup never waits for Management. The next starts `HOOKFERRY_CONFIG_RECONCILE_INTERVAL` after the previous one ended, and two runs never overlap. Each run:
-  1. Fetches the whole list from Management's internal API, outside any database transaction, with a connect timeout of 2 s and a read timeout of 5 s (`hookferry.management.*` in `application.yaml`). Only a 200 answer is read, and only as strictly typed JSON; a redirect is never followed.
+  1. Gets a token if it holds no valid one, then fetches the whole list from Management's internal API, outside any database transaction, with a connect timeout of 2 s and a read timeout of 5 s (`hookferry.management.*` in `application.yaml`). Only a 200 answer is read, and only as strictly typed JSON; a redirect is never followed.
   2. Checks the whole answer: required fields, UUIDs, positive versions, known status and source type values, no repeated endpoint, and for Ingestion a 32-byte SHA-256 hash, held by no other endpoint. One invalid endpoint rejects the whole answer.
   3. Applies it in one transaction. An endpoint is written only if its `configVersion` is higher than the stored one, and `synced_at` records when that version was applied. Rows are never deleted: disabled and deleted endpoints stay, deleted ones as tombstones. Any failure rolls back the whole run.
-- **When Management is down**, or answers with any status but 200 or with something invalid, the replica keeps its last state and the service keeps running. Each failed run logs one warning, `Configuration reconciliation failed`, with a `reason` (such as `UNAUTHORIZED`, `UNEXPECTED_STATUS`, `TIMEOUT`, `UNREACHABLE`, `INVALID_RESPONSE` or `DATABASE`) and a `replicaState`: `LAST_APPLIED`, with the number of endpoints and when the last version was applied, or `EMPTY` when no configuration has been applied yet. The warning never includes the token, a hash, a URL, Management's answer or an exception message. The next run tries again; nothing is retried within a run.
+- **When Management is down**, or answers with any status but 200 or with something invalid, the replica keeps its last state and the service keeps running. Each failed run logs one warning, `Configuration reconciliation failed`, with a `reason` (such as `TOKEN_UNAVAILABLE` when Keycloak gives no token, logged with its status and OAuth error code only, `UNAUTHORIZED`, `UNEXPECTED_STATUS`, `TIMEOUT`, `UNREACHABLE`, `INVALID_RESPONSE` or `DATABASE`) and a `replicaState`: `LAST_APPLIED`, with the number of endpoints and when the last version was applied, or `EMPTY` when no configuration has been applied yet. The warning never includes a secret, a token, a hash, a URL, Management's answer or an exception message. The next run tries again; nothing is retried within a run.
 - **No request path calls Management.** Only the reconciler does, so a webhook (S5) or a delivery (S8) never waits on it. A change in Management reaches both copies within one interval, 60 s by default.
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
 | `HOOKFERRY_MANAGEMENT_URL` | `http://localhost:8091` | Management's base URL; `http://management-service:8080` in Compose (S13) |
 | `HOOKFERRY_CONFIG_RECONCILE_INTERVAL` | `60s` | Time from the end of one reconciliation to the start of the next |
+| `HOOKFERRY_TOKEN_URI` | `http://keycloak:8080/auth/realms/hookferry/protocol/openid-connect/token` | Keycloak's token endpoint; `http://127.0.0.1:8180/…` for a run on this machine |
+| `HOOKFERRY_INGESTION_CLIENT_SECRET`, `HOOKFERRY_DELIVERY_CLIENT_SECRET` | none | The service account's secret; `install.sh` sets the same value in Keycloak |
 
 Check that both copies match Management, with Management, Ingestion and Delivery running:
 
@@ -405,7 +403,7 @@ The BFF signs the operator in through Keycloak and keeps the session in Redis (M
 - **Logs:** one line per relayed request: route name, method, status, duration, outcome and correlation ID. Never the path, query string, headers or body.
 - **Known limits:** the 30 s deadline can cut a large event detail off for a client that reads it slowly (TD-61); Delivery logs no line for the queries it answers (TD-60); HookFerry-Frontend's development servers still call Delivery directly, not the BFF (TD-57).
 
-Run on this machine, the BFF needs Delivery, Redis and Keycloak: start the infrastructure with `--profile auth` and the development file (Redis on `127.0.0.1:6379`), and give it the same `HOOKFERRY_BFF_CLIENT_SECRET` and `REDIS_PASSWORD` as `deploy/.env`. Sign in through the edge, on <http://hookferry.localhost:8080>, where Keycloak's issuer and the cookie's host agree.
+Run on this machine, the BFF needs Delivery, Redis and Keycloak: start them with `--profile app` and the development file (Redis on `127.0.0.1:6379`), and give it the same `HOOKFERRY_BFF_CLIENT_SECRET` and `REDIS_PASSWORD` as `deploy/.env`. Sign in through the edge, on <http://hookferry.localhost:8080>, where Keycloak's issuer and the cookie's host agree.
 
 The tests stand a WireMock in for Keycloak's realm (an ID token signed by a key made for the run) and for Delivery, and run Redis from its pinned image with Testcontainers.
 
@@ -496,7 +494,7 @@ In PowerShell, run the same `docker compose` commands and use `curl.exe`. The `.
 
 ## Run everything in containers
 
-The `app` profile runs the three services, the BFF (M1-1), the Shell, Operations and an Nginx edge in front of them (S13). The decision, its trade-offs and the evidence are in [ADR 0005](docs/adr/0005-containers-and-the-nginx-edge.md); the BFF's place in front of Delivery is proposed in [ADR 0007](docs/adr/0007-the-bff-relays-the-dashboard-api-to-delivery.md).
+The `app` profile runs the three services, the BFF (M1-1), the Shell, Operations, an Nginx edge in front of them (S13), Keycloak (M1-2) and Redis (M1-3): since M1-4 they are one stack, and the `auth` profile is gone. The decision, its trade-offs and the evidence are in [ADR 0005](docs/adr/0005-containers-and-the-nginx-edge.md); the BFF's place in front of Delivery is proposed in [ADR 0007](docs/adr/0007-the-bff-relays-the-dashboard-api-to-delivery.md).
 
 **Requirements:**
 - Docker Engine 25 or later with Docker Compose 2.20.2 or later: the health checks use `start_interval`, which Compose reads from 2.20.2 on. On Linux, use Engine 28 or later: Docker's 28.0 release notes say earlier versions let other hosts on the local network reach ports published on `127.0.0.1`. Checked with Docker Desktop on Windows (Engine 28.3.0, Compose 2.38.1), and on Linux by CI's `stack` job (S14).
@@ -507,7 +505,7 @@ The `app` profile runs the three services, the BFF (M1-1), the Shell, Operations
 # Build the service and BFF images from this checkout and start everything, with the development seed
 docker compose -f deploy/docker-compose.yml -f deploy/docker-compose.dev.yml --profile app up -d --wait
 
-# Open the dashboard: http://hookferry.localhost:8080/operations (sign-in needs --profile auth and install.sh, below)
+# Open the dashboard: http://hookferry.localhost:8080/operations (sign-in and the services' tokens need install.sh, below)
 # Send a webhook to the seed endpoint through the edge. As in Ingestion's section, the token reaches curl on standard
 # input, in a curl config line, never in an argument or a shell variable.
 sed -n 's#^HOOKFERRY_DEV_SEED_TOKEN=\(.*\)#url = "http://127.0.0.1:8081/hooks/\1"#p' deploy/.env |
@@ -522,9 +520,9 @@ sed -n 's#^HOOKFERRY_DEV_SEED_TOKEN=\(.*\)#url = "http://127.0.0.1:8081/hooks/\1
 
 - No service publishes a port. To reach one for debugging: `docker compose -f deploy/docker-compose.yml -f deploy/docker-compose.dev.yml exec delivery-service wget -qO- http://127.0.0.1:8080/actuator/health`.
 - `pull_policy: build`: every `up` rebuilds the service and BFF images from the checkout; BuildKit's cache makes an unchanged rebuild quick. Images are tagged `hookferry-<service>:local` (`hookferry-bff:local` for the BFF); `HOOKFERRY_<SERVICE>_IMAGE` changes the name.
-- **Three ways to run:** infrastructure only, for runs from the IDE (without `--profile app`, as in [Local infrastructure](#local-infrastructure)); everything with the development file (above); or everything without it, as an install would: `docker compose -f deploy/docker-compose.yml --profile app up -d --wait`. That runs no seed and no test destination, publishes only the edge's ports, and refuses every delivery until `HOOKFERRY_DELIVERY_ALLOWED_HOSTS` is set. Until M1-5 it has no way to create an endpoint.
+- **Three ways to run:** infrastructure only, for runs from the IDE (without `--profile app`, as in [Local infrastructure](#local-infrastructure)), plus Keycloak for the services' tokens since M1-4 (`--profile app up -d --wait keycloak`, which starts only Keycloak and its database step); everything with the development file (above); or everything without it, as an install would: `docker compose -f deploy/docker-compose.yml --profile app up -d --wait`. That runs no seed and no test destination, publishes only the edge's ports, and refuses every delivery until `HOOKFERRY_DELIVERY_ALLOWED_HOSTS` is set. Until M1-5 it has no way to create an endpoint.
 - Nothing is public. On a VPS, reach the dashboard through an SSH tunnel (`ssh -L 8080:127.0.0.1:8080 <vps>`). Since M1-3 the dashboard's API needs a session, but roles are checked only from M1-4, and nothing is published before TLS and the release hardening (M1-8).
-- **The dashboard needs the `auth` profile** since M1-3: with `--profile app` alone, the BFF starts but its API answers 401, and 503 for a browser that had a session ([Keycloak](#keycloak-the-auth-profile)).
+- **Upgrading from M1-3:** drop `--profile auth` from your commands; add `HOOKFERRY_INGESTION_CLIENT_SECRET` and `HOOKFERRY_DELIVERY_CLIENT_SECRET` to `deploy/.env` (the command in [Create `deploy/.env` once](#1-create-deployenv-once) does it) and run `install.sh` again ([Keycloak](#keycloak)). `HOOKFERRY_INTERNAL_TOKEN` is no longer read and can be deleted. Until `install.sh` has run, the services start but their configuration sync fails with `TOKEN_UNAVAILABLE`.
 
 ### What the edge does
 
@@ -537,7 +535,7 @@ sed -n 's#^HOOKFERRY_DEV_SEED_TOKEN=\(.*\)#url = "http://127.0.0.1:8081/hooks/\1
 - every `/api/…` path goes to the BFF, streamed (M1-1), with `POST` allowed as well (M1-3; 405 with `Allow: GET, HEAD, POST` otherwise). The BFF checks the session and the CSRF token, relays its two routes to Delivery, and answers any other path with its own 404 ([BFF](#bff-sign-in-sessions-and-pass-through-to-delivery));
 - a page (not `/api/`, `/auth/` or `/apps/`) opened as `localhost` or `127.0.0.1` is redirected (302) to `hookferry.localhost`, path and query kept: the session cookie and Keycloak's issuer belong to that name (M1-3). `/api/` answers on all three;
 - `/apps/operations/…` goes to Operations, with the prefix removed;
-- with the `auth` profile (M1-2), `/auth/realms/hookferry/…` goes to Keycloak, with `POST` allowed as well (405 with `Allow: GET, HEAD, POST` otherwise), and `/auth/resources/…` too; every other `/auth` path gets 404, Keycloak's admin console, master realm, health and metrics included ([Keycloak](#keycloak-the-auth-profile));
+- `/auth/realms/hookferry/…` goes to Keycloak (M1-2), with `POST` allowed as well (405 with `Allow: GET, HEAD, POST` otherwise), and `/auth/resources/…` too; every other `/auth` path gets 404, Keycloak's admin console, master realm, health and metrics included ([Keycloak](#keycloak));
 - `/api` itself, `/api/…` in any other letter case, and every `/internal`, `/actuator`, `/v3`, `/hooks`, `/error` and `/apps` path, in any letter case, get 404;
 - everything else goes to the Shell, deep links included.
 
@@ -563,19 +561,20 @@ sed -n 's#^HOOKFERRY_DEV_SEED_TOKEN=\(.*\)#url = "http://127.0.0.1:8081/hooks/\1
 - The edge gets 15 s. That does not cover a request waiting on a slow service (up to 60 s): it is cut when the edge is killed, and Ingestion may still store it.
 - **One app alone,** for example a new Operations build: `HOOKFERRY_OPERATIONS_IMAGE=hookferry-operations:<tag> docker compose … --profile app up -d --no-deps --wait operations`. The Shell and the edge keep running; the edge finds the new container within 5 s, and the next page load uses the new remote. A tab opened before may fail to load a chunk the new build no longer has; reloading it fixes that. A service is replaced the same way (`up -d --no-deps --wait delivery-service`).
 
-### Keycloak: the `auth` profile
+### Keycloak
 
-M1-2 adds Keycloak 26.8.2 in the opt-in `auth` profile ([ADR 0008](docs/adr/0008-keycloak-in-the-auth-profile-behind-the-edge.md)), and M1-3 Redis for the BFF's sessions and the dashboard's sign-in ([ADR 0009](docs/adr/0009-the-bff-signs-the-operator-in-with-sessions-in-redis.md)). Token checks in the services come in M1-4.
+M1-2 adds Keycloak 26.8.2 ([ADR 0008](docs/adr/0008-keycloak-in-the-auth-profile-behind-the-edge.md)), M1-3 Redis for the BFF's sessions and the dashboard's sign-in ([ADR 0009](docs/adr/0009-the-bff-signs-the-operator-in-with-sessions-in-redis.md)), and M1-4 the service accounts whose tokens Management's internal API requires ([ADR 0010](docs/adr/0010-service-accounts-for-the-internal-api.md)). Since M1-4 they run in the `app` profile with everything else.
 
-- **`deploy/.env`** needs `KEYCLOAK_DB_PASSWORD` (M1-2), `REDIS_PASSWORD` and `HOOKFERRY_BFF_CLIENT_SECRET` (M1-3; letters, digits, `-` and `_` only, at least 32 characters): the command in [Create `deploy/.env` once](#1-create-deployenv-once) adds them to an existing file. Without the client secret the BFF does not start; without the Redis password Redis does not.
+- **`deploy/.env`** needs `KEYCLOAK_DB_PASSWORD` (M1-2), `REDIS_PASSWORD` and `HOOKFERRY_BFF_CLIENT_SECRET` (M1-3), and `HOOKFERRY_INGESTION_CLIENT_SECRET` and `HOOKFERRY_DELIVERY_CLIENT_SECRET` (M1-4). The three client secrets have letters, digits, `-` and `_` only, at least 32 characters, and must differ. The command in [Create `deploy/.env` once](#1-create-deployenv-once) adds them to an existing file. Without its client secret the BFF, Ingestion or Delivery does not start; without the Redis password Redis does not.
 - **Install, and again after every update or change to these values,** from the repository root in Git Bash, with the Compose command of the stack after the script's name:
 
   ```bash
-  deploy/keycloak/install.sh docker compose -f deploy/docker-compose.yml --profile app --profile auth
+  deploy/keycloak/install.sh docker compose -f deploy/docker-compose.yml --profile app
   ```
 
-  It starts Keycloak, creates its database `hookferry_keycloak` (owned by `keycloak_svc`, which no other role can open) and the realm `hookferry`, then, once, creates the administrator `hookferry-admin` in the master realm and the dashboard user `operator` (`HOOKFERRY_DASHBOARD_USERNAME`) in the realm `hookferry`, each with a one-time password. **Each password is printed once, to that terminal, and stored nowhere:** the administrator signs in on <http://127.0.0.1:8180/auth/admin/>, the dashboard user on <http://hookferry.localhost:8080>, and Keycloak asks each for a new one of at least 12 characters. At every run, the script also sets the BFF's client secret, redirect URI and roles, and the realm's SSO timeouts (30 minutes idle, 8 hours at most), and turns off Keycloak's "verify profile" step, which would ask for an email address and a name; it never changes an existing account. Each run stops and starts Keycloak once, for a temporary bootstrap account it deletes at the end (TD-71). There are no default credentials: until the script runs, Keycloak has no account at all.
-- **Afterwards,** add `--profile auth` to the usual commands. The `keycloak-database` service runs and exits before each start of Keycloak; `ps` shows it as exited.
+  It starts Keycloak, creates its database `hookferry_keycloak` (owned by `keycloak_svc`, which no other role can open) and the realm `hookferry`, then, once, creates the administrator `hookferry-admin` in the master realm and the dashboard user `operator` (`HOOKFERRY_DASHBOARD_USERNAME`) in the realm `hookferry`, each with a one-time password. **Each password is printed once, to that terminal, and stored nowhere:** the administrator signs in on <http://127.0.0.1:8180/auth/admin/>, the dashboard user on <http://hookferry.localhost:8080>, and Keycloak asks each for a new one of at least 12 characters. At every run, the script also sets the BFF's client secret, redirect URI and roles, the service accounts' secrets, the realm's access tokens to 5 minutes and its SSO timeouts to the BFF's session timeouts (`HOOKFERRY_SESSION_IDLE_TIMEOUT` and `HOOKFERRY_SESSION_ABSOLUTE_TIMEOUT`, 30 minutes idle and 8 hours at most unless set), and turns off Keycloak's "verify profile" step, which would ask for an email address and a name; it never changes an existing account. Each run stops and starts Keycloak once, for a temporary bootstrap account it deletes at the end (TD-71). There are no default credentials: until the script runs, Keycloak has no account at all.
+- The `keycloak-database` service runs and exits before each start of Keycloak; `ps` shows it as exited.
+- **While Keycloak is down,** webhooks are still accepted and delivered: Ingestion and Delivery start, keep running and use their configuration replicas, and only their sync fails, with `TOKEN_UNAVAILABLE`, until Keycloak is back. Management answers the internal API with 503 `token-keys-unavailable` when it needs the realm's keys and cannot fetch them. The dashboard's sign-in needs Keycloak.
 - **Addresses.** The issuer is `http://hookferry.localhost:8080/auth/realms/hookferry` (the dashboard's port). Browsers resolve `*.localhost` to this machine; containers on the edge network reach the edge under that name. The admin console listens on `127.0.0.1:8180` only (`HOOKFERRY_KEYCLOAK_ADMIN_PORT`), never through the edge.
 - **Protection.** Both realms lock an account for a while after 5 failed sign-ins and require passwords of 12 to 128 characters; the realm `hookferry` has no self-registration and no password reset by email.
 - **Redis** keeps nothing on disk, needs its password, refuses new sessions when its 48 MiB are full (`noeviction`), and is published on `127.0.0.1:6379` by the development file only (`HOOKFERRY_REDIS_PORT`).
@@ -597,7 +596,7 @@ The frontend checkout must be at the revision in `deploy/verify/frontend-revisio
 | --- | --- |
 | Management, Ingestion, Delivery, BFF | 512 MiB each (`HOOKFERRY_<SERVICE>_MEMORY`, `HOOKFERRY_BFF_MEMORY` for the BFF); the JVM heap is 60 % of it |
 | Edge | 128 MiB (`HOOKFERRY_EDGE_MEMORY`) |
-| Keycloak (`auth` profile) | 768 MiB (`HOOKFERRY_KEYCLOAK_MEMORY`); about 500 MiB idle on 5 Dec 2026 |
+| Keycloak | 768 MiB (`HOOKFERRY_KEYCLOAK_MEMORY`); about 500 MiB idle on 5 Dec 2026 |
 | Shell, Operations | 64 MiB each |
 | PostgreSQL, RabbitMQ | No limit in S13 |
 

@@ -19,9 +19,8 @@ import org.springframework.core.env.Environment;
 class RequiredSecrets {
 
     /** Each required property, and the environment variable that sets it. */
-    private static final List<Map.Entry<String, String>> REQUIRED = List.of(
-            Map.entry("spring.datasource.password", "MANAGEMENT_DB_PASSWORD"),
-            Map.entry("hookferry.internal-api.token", "HOOKFERRY_INTERNAL_TOKEN"));
+    private static final List<Map.Entry<String, String>> REQUIRED =
+            List.of(Map.entry("spring.datasource.password", "MANAGEMENT_DB_PASSWORD"));
 
     @Bean
     static BeanFactoryPostProcessor requiredSecretsCheck(Environment environment) {

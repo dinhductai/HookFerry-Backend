@@ -2,6 +2,7 @@ package io.github.dinhductai.hookferry.delivery.config;
 
 import static com.github.tomakehurst.wiremock.client.WireMock.get;
 import static com.github.tomakehurst.wiremock.client.WireMock.okJson;
+import static com.github.tomakehurst.wiremock.client.WireMock.post;
 import static com.github.tomakehurst.wiremock.client.WireMock.urlEqualTo;
 import static com.github.tomakehurst.wiremock.core.WireMockConfiguration.wireMockConfig;
 import static io.github.dinhductai.hookferry.delivery.config.DeliveryAnswers.PATH;
@@ -67,6 +68,9 @@ class ConfigReplicaLifecycleIntegrationTest {
         jdbc.sql("drop schema public cascade").update();
         jdbc.sql("create schema public").update();
         MANAGEMENT.resetAll();
+        // Keycloak's token endpoint, on the same WireMock: always up here, so only Management's state matters.
+        MANAGEMENT.stubFor(
+                post(urlEqualTo(DeliveryAnswers.TOKEN_PATH)).willReturn(okJson(DeliveryAnswers.tokenAnswer(300))));
     }
 
     @Test
@@ -132,7 +136,11 @@ class ConfigReplicaLifecycleIntegrationTest {
     private static ConfigurableApplicationContext start(String managementUrl, String... settings) {
         String[] arguments = Stream.of(
                         TestDatabase.dataSourceArguments(POSTGRES),
-                        new String[] {"--server.port=0", "--hookferry.management.url=" + managementUrl},
+                        new String[] {
+                            "--server.port=0",
+                            "--hookferry.management.url=" + managementUrl,
+                            "--hookferry.service-account.token-uri=" + MANAGEMENT.baseUrl() + DeliveryAnswers.TOKEN_PATH
+                        },
                         settings)
                 .flatMap(Stream::of)
                 .toArray(String[]::new);
@@ -164,9 +172,12 @@ class ConfigReplicaLifecycleIntegrationTest {
             return latch;
         }
 
+        /** Counts Management's calls only, not the token requests before them. */
         @Override
         public void afterMatch(ServeEvent serveEvent, Parameters parameters) {
-            latch.countDown();
+            if (serveEvent.getRequest().getUrl().equals(PATH)) {
+                latch.countDown();
+            }
         }
 
         @Override

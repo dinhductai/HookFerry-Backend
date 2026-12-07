@@ -1,5 +1,5 @@
 # syntax=docker/dockerfile:1
-# The Keycloak image of the auth profile (M1-2). Compose builds it from this directory:
+# HookFerry's Keycloak image (M1-2). Compose builds it from this directory:
 #   docker build -t hookferry-keycloak:local deploy/keycloak
 # The base image is pinned to a version tag and its multi-platform index digest. To update it, resolve the new tag's
 # digest (docker buildx imagetools inspect quay.io/keycloak/keycloak:<tag>) and replace both, in both stages.

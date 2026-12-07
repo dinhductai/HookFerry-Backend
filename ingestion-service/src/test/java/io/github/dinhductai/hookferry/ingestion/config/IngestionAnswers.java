@@ -11,10 +11,23 @@ final class IngestionAnswers {
 
     static final String PATH = "/internal/v1/ingestion/endpoints";
 
-    /** The test token from src/test/resources/config/application.yaml. */
-    static final String INTERNAL_TOKEN = "test-only-internal-token-not-a-secret-0123456789";
+    /** Keycloak's token endpoint, which the tests' WireMock also serves. */
+    static final String TOKEN_PATH = "/auth/realms/hookferry/protocol/openid-connect/token";
+
+    /** The secret from src/test/resources/config/application.yaml. */
+    static final String CLIENT_SECRET = "test-only-client-secret-not-a-secret-0123";
+
+    /** The access token the tests' Keycloak issues. */
+    static final String ACCESS_TOKEN = "test-only-access-token-0123456789";
 
     private IngestionAnswers() {}
+
+    /** Keycloak's answer to the client-credentials grant. */
+    static String tokenAnswer(int expiresInSeconds) {
+        return """
+                {"access_token":"%s","token_type":"Bearer","expires_in":%d,"scope":"config.read"}\
+                """.formatted(ACCESS_TOKEN, expiresInSeconds);
+    }
 
     static String list(String... endpoints) {
         return "{\"endpoints\":[" + String.join(",", endpoints) + "]}";

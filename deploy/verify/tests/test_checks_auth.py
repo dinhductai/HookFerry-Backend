@@ -12,7 +12,8 @@ One-time password of hookferry-admin (shown only now; Keycloak asks for a new on
 Sign in on http://127.0.0.1:8180/auth/admin/
 The dashboard's user: operator
 One-time password of operator (shown only now; asked to change at the first sign-in): 9f8e7d6c5b4a
-Updated: the BFF client's secret, redirect URI, role scope and ID-token roles; the realm's SSO timeouts.
+Updated: the BFF client's secret, redirect URI, role scope and ID-token roles; the service accounts' secrets;
+the realm's SSO timeouts (1800s idle, 28800s at most) and access-token lifespan (300s).
 """
 
 

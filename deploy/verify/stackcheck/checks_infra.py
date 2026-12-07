@@ -24,15 +24,19 @@ INIT_SCRIPT = "deploy/postgres/init/10-databases.sh"
 MIB = 1024 * 1024
 
 # The variables Compose gives each container (names only, TD-17); everything else comes from the image.
-_SERVICE_COMMON = {"SERVER_ADDRESS", "SERVER_PORT", "SPRING_DATASOURCE_URL", "HOOKFERRY_INTERNAL_TOKEN"}
+_SERVICE_COMMON = {"SERVER_ADDRESS", "SERVER_PORT", "SPRING_DATASOURCE_URL"}
+# Since M1-4 the services that call Management ask Keycloak for their service account's token.
 _BROKER_CLIENT = {"SPRING_RABBITMQ_HOST", "RABBITMQ_DEFAULT_USER", "RABBITMQ_DEFAULT_PASS", "RABBITMQ_DEFAULT_VHOST",
-                  "HOOKFERRY_MANAGEMENT_URL"}
+                  "HOOKFERRY_MANAGEMENT_URL", "HOOKFERRY_TOKEN_URI"}
 EXPECTED_VARIABLES = {
     "management-service": _SERVICE_COMMON | {"MANAGEMENT_DB_PASSWORD", "HOOKFERRY_DEV_SEED_ENABLED",
-                                             "HOOKFERRY_DEV_SEED_TOKEN", "HOOKFERRY_DEV_SEED_DESTINATION"},
+                                             "HOOKFERRY_DEV_SEED_TOKEN", "HOOKFERRY_DEV_SEED_DESTINATION",
+                                             "HOOKFERRY_ISSUER_URI", "HOOKFERRY_JWK_SET_URI"},
     "ingestion-service": _SERVICE_COMMON | _BROKER_CLIENT | {"INGESTION_DB_PASSWORD",
-                                                             "SERVER_TOMCAT_REMOTEIP_INTERNAL_PROXIES"},
-    "delivery-service": _SERVICE_COMMON | _BROKER_CLIENT | {"DELIVERY_DB_PASSWORD", "HOOKFERRY_DELIVERY_ALLOWED_HOSTS"},
+                                                             "SERVER_TOMCAT_REMOTEIP_INTERNAL_PROXIES",
+                                                             "HOOKFERRY_INGESTION_CLIENT_SECRET"},
+    "delivery-service": _SERVICE_COMMON | _BROKER_CLIENT | {"DELIVERY_DB_PASSWORD", "HOOKFERRY_DELIVERY_ALLOWED_HOSTS",
+                                                            "HOOKFERRY_DELIVERY_CLIENT_SECRET"},
     # No database or broker: where Delivery is, and since M1-3 its sign-in through Keycloak and its sessions in Redis.
     "bff-service": {"SERVER_ADDRESS", "SERVER_PORT", "HOOKFERRY_DELIVERY_URL", "HOOKFERRY_ISSUER_URI",
                     "HOOKFERRY_DASHBOARD_URL", "HOOKFERRY_BFF_CLIENT_SECRET", "HOOKFERRY_REDIS_HOST", "REDIS_PASSWORD",

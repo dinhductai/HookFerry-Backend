@@ -1,5 +1,6 @@
-# HookFerry: PostgreSQL and RabbitMQ, in the app profile the three services, the BFF, the Shell, Operations and the
-# Nginx edge in front of them, as an install runs them, and in the auth profile Keycloak (M1-2) and Redis (M1-3).
+# HookFerry: PostgreSQL and RabbitMQ, and in the app profile everything else, as an install runs it: the three
+# services, the BFF, the Shell, Operations, the Nginx edge in front of them, Keycloak (M1-2) and Redis (M1-3). Since
+# M1-4 every service needs Keycloak, so they are one stack: the auth profile is gone.
 # During development, combine it with docker-compose.dev.yml; README.md lists the exact commands.
 # Secrets come from deploy/.env (git-ignored, created from .env.example). A missing value stops Compose.
 # Compose resolves the variables of every service, in every profile, before it merges the files: a value this file
@@ -138,10 +139,17 @@ services:
       SERVER_PORT: "8080"
       SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/hookferry_management
       MANAGEMENT_DB_PASSWORD: ${MANAGEMENT_DB_PASSWORD:?set MANAGEMENT_DB_PASSWORD in deploy/.env}
-      HOOKFERRY_INTERNAL_TOKEN: ${HOOKFERRY_INTERNAL_TOKEN:?set HOOKFERRY_INTERNAL_TOKEN in deploy/.env}
+      # Service-account tokens (M1-4): the issuer they must name, the public one, and the realm's keys, fetched from
+      # Keycloak on the default network.
+      HOOKFERRY_ISSUER_URI: http://hookferry.localhost:${HOOKFERRY_DASHBOARD_PORT:-8080}/auth/realms/hookferry
+      HOOKFERRY_JWK_SET_URI: http://keycloak:8080/auth/realms/hookferry/protocol/openid-connect/certs
     depends_on:
       postgres:
         condition: service_healthy
+      # Ordering only: the service starts and keeps running while Keycloak is down (M1-4).
+      keycloak:
+        condition: service_started
+        required: false
 
   ingestion-service:
     <<: *service
@@ -159,8 +167,11 @@ services:
       RABBITMQ_DEFAULT_USER: ${RABBITMQ_DEFAULT_USER:?set RABBITMQ_DEFAULT_USER in deploy/.env}
       RABBITMQ_DEFAULT_PASS: ${RABBITMQ_DEFAULT_PASS:?set RABBITMQ_DEFAULT_PASS in deploy/.env}
       RABBITMQ_DEFAULT_VHOST: ${RABBITMQ_DEFAULT_VHOST:?set RABBITMQ_DEFAULT_VHOST in deploy/.env}
-      HOOKFERRY_INTERNAL_TOKEN: ${HOOKFERRY_INTERNAL_TOKEN:?set HOOKFERRY_INTERNAL_TOKEN in deploy/.env}
       HOOKFERRY_MANAGEMENT_URL: http://management-service:8080
+      # The service account whose token Management requires (M1-4). Without the secret the service refuses to start;
+      # deploy/keycloak/install.sh sets the same value in Keycloak.
+      HOOKFERRY_TOKEN_URI: http://keycloak:8080/auth/realms/hookferry/protocol/openid-connect/token
+      HOOKFERRY_INGESTION_CLIENT_SECRET: ${HOOKFERRY_INGESTION_CLIENT_SECRET:-}
       # X-Forwarded-For is trusted from the edge's own address only, never from the rest of its network (TD-22).
       SERVER_TOMCAT_REMOTEIP_INTERNAL_PROXIES: ${HOOKFERRY_EDGE_ADDRESS:-172.31.250.2}/32
     networks: [default, edge]
@@ -173,6 +184,10 @@ services:
         condition: service_healthy
       management-service:
         condition: service_healthy
+      # Ordering only: the service starts and keeps running while Keycloak is down (M1-4).
+      keycloak:
+        condition: service_started
+        required: false
 
   delivery-service:
     <<: *service
@@ -190,8 +205,11 @@ services:
       RABBITMQ_DEFAULT_USER: ${RABBITMQ_DEFAULT_USER:?set RABBITMQ_DEFAULT_USER in deploy/.env}
       RABBITMQ_DEFAULT_PASS: ${RABBITMQ_DEFAULT_PASS:?set RABBITMQ_DEFAULT_PASS in deploy/.env}
       RABBITMQ_DEFAULT_VHOST: ${RABBITMQ_DEFAULT_VHOST:?set RABBITMQ_DEFAULT_VHOST in deploy/.env}
-      HOOKFERRY_INTERNAL_TOKEN: ${HOOKFERRY_INTERNAL_TOKEN:?set HOOKFERRY_INTERNAL_TOKEN in deploy/.env}
       HOOKFERRY_MANAGEMENT_URL: http://management-service:8080
+      # The service account whose token Management requires (M1-4). Without the secret the service refuses to start;
+      # deploy/keycloak/install.sh sets the same value in Keycloak.
+      HOOKFERRY_TOKEN_URI: http://keycloak:8080/auth/realms/hookferry/protocol/openid-connect/token
+      HOOKFERRY_DELIVERY_CLIENT_SECRET: ${HOOKFERRY_DELIVERY_CLIENT_SECRET:-}
       # The hosts deliveries may go to. localhost, the service's own default, reaches nothing from a container, so
       # an install that does not set it refuses every delivery instead of sending anywhere.
       HOOKFERRY_DELIVERY_ALLOWED_HOSTS: ${HOOKFERRY_DELIVERY_ALLOWED_HOSTS:-localhost}
@@ -203,6 +221,10 @@ services:
         condition: service_healthy
       management-service:
         condition: service_healthy
+      # Ordering only: the service starts and keeps running while Keycloak is down (M1-4).
+      keycloak:
+        condition: service_started
+        required: false
 
   # The BFF (M1-1): the dashboard's /api/ paths, relayed to Delivery's query API. It holds no secret and no database
   # connection. It does not wait for Delivery: while Delivery is down, it answers 502 and finds it again once it is
@@ -240,8 +262,7 @@ services:
       start_period: 90s
       start_interval: 2s
     depends_on:
-      # Only when the auth profile runs: --profile app alone still starts, and the dashboard answers 503 until Redis is
-      # there.
+      # Ordering only: while Redis is down the BFF stays up, and the dashboard answers 503 until Redis is back.
       redis:
         condition: service_healthy
         required: false
@@ -316,12 +337,12 @@ services:
       test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8079/status"]
       <<: *web-healthcheck
 
-  # Redis (M1-3, the auth profile): the BFF's sessions, and nothing else. Nothing is persisted: losing Redis signs every
+  # Redis (M1-3): the BFF's sessions, and nothing else. Nothing is persisted: losing Redis signs every
   # operator out, as the architecture accepts. A full Redis refuses writes (noeviction) instead of dropping sessions.
   # The password reaches redis-server on standard input, never as an argument, so neither ps nor the container's
   # command shows it; the script refuses to start Redis without one.
   redis:
-    profiles: [auth]
+    profiles: [app]
     image: redis:8.10.3-alpine@sha256:7958cfbb9d152f87dadfbc89f1b0b15938f0b81ff8982feb327476f4911935c3
     restart: unless-stopped
     user: "999:1000" # the image's redis user
@@ -354,11 +375,11 @@ services:
       start_period: 10s
       start_interval: 1s
 
-  # Keycloak (M1-2, the auth profile): the identity provider for the dashboard's login (M1-3) and the services' tokens
+  # Keycloak (M1-2): the identity provider for the dashboard's login (M1-3) and the services' tokens
   # (M1-4). keycloak-database creates its database and role before every start, on a new or an
   # existing PostgreSQL volume, and exits; Keycloak starts only if it succeeded.
   keycloak-database:
-    profiles: [auth]
+    profiles: [app]
     image: postgres:18.7-alpine@sha256:0115267ab5a509022df9319c77be365cef335adb71556c75f60f5360ee247e71
     restart: "no"
     user: "70:70"
@@ -386,7 +407,7 @@ services:
   # 127.0.0.1:8180, never through the edge. Its first administrator is created by deploy/keycloak/install.sh: no
   # account exists before, and none has a default password.
   keycloak:
-    profiles: [auth]
+    profiles: [app]
     image: ${HOOKFERRY_KEYCLOAK_IMAGE:-hookferry-keycloak:local}
     build:
       context: ./keycloak

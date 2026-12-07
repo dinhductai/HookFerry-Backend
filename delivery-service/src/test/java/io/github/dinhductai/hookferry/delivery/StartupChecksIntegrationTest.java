@@ -49,17 +49,26 @@ class StartupChecksIntegrationTest {
 
     @ParameterizedTest
     @CsvSource({
-        "'', Required secrets are missing: HOOKFERRY_INTERNAL_TOKEN.",
-        "test-only-short-secret, HOOKFERRY_INTERNAL_TOKEN must be at least 43 characters"
+        "'', Required secrets are missing: HOOKFERRY_DELIVERY_CLIENT_SECRET.",
+        "test-only-short-secret, HOOKFERRY_DELIVERY_CLIENT_SECRET must be at least 32 characters",
+        "test-only-secret-with-a-dot.0123456789, HOOKFERRY_DELIVERY_CLIENT_SECRET must be at least 32 characters"
     })
-    void stopsWithoutAValidInternalTokenAndWithoutPrintingIt(
-            String internalToken, String message, CapturedOutput output) {
-        assertThatThrownBy(() -> startAndStop("--hookferry.internal-api.token=" + internalToken))
+    void stopsWithoutAValidClientSecretAndWithoutPrintingIt(String secret, String message, CapturedOutput output) {
+        assertThatThrownBy(() -> startAndStop("--hookferry.service-account.client-secret=" + secret))
                 .extracting(NestedExceptionUtils::getMostSpecificCause)
                 .extracting(Throwable::getMessage, as(InstanceOfAssertFactories.STRING))
                 .startsWith(message);
 
-        assertThat(output).doesNotContain("test-only-short-secret");
+        assertThat(output).doesNotContain("test-only-short-secret", "test-only-secret-with-a-dot");
+    }
+
+    @Test
+    void stopsWithoutAUsableTokenEndpoint() {
+        assertThatThrownBy(() -> startAndStop("--hookferry.service-account.token-uri=/realms/hookferry/token"))
+                .extracting(NestedExceptionUtils::getMostSpecificCause)
+                .extracting(Throwable::getMessage)
+                .isEqualTo("hookferry.service-account.token-uri (HOOKFERRY_TOKEN_URI) must be an absolute http or"
+                        + " https URL");
     }
 
     @ParameterizedTest

@@ -126,7 +126,7 @@ def check_install(ctx: Context) -> None:
 
 
 def check_client_settings(ctx: Context) -> None:
-    """What install.sh sets at every run (M1-3), read from Keycloak's database."""
+    """What install.sh sets at every run (M1-3, M1-4), read from Keycloak's database."""
     client = "select c.id from client c join realm r on r.id = c.realm_id where r.name = 'hookferry' and " \
              "c.client_id = 'hookferry-bff'"
     redirects = ctx.stack.psql(KEYCLOAK_DB, f"select value from redirect_uris where client_id = ({client})").splitlines()
@@ -143,8 +143,17 @@ def check_client_settings(ctx: Context) -> None:
                      mapper == "1" and scope == ["hookferry-admin"], f"mappers {mapper}, scope {scope}")
     timeouts = ctx.stack.psql(KEYCLOAK_DB, "select sso_idle_timeout || ' ' || sso_max_lifespan from realm "
                                            "where name = 'hookferry'")
-    ctx.report.check("A8", "the realm's SSO timeouts: 30 minutes idle, 8 hours at most", timeouts == "1800 28800",
-                     timeouts)
+    ctx.report.check("A8", "the realm's SSO timeouts are the BFF's: 30 minutes idle, 8 hours at most",
+                     timeouts == "1800 28800", timeouts)
+    lifespan = ctx.stack.psql(KEYCLOAK_DB, "select access_token_lifespan from realm where name = 'hookferry'")
+    ctx.report.check("R2", "the realm's access tokens last 5 minutes", lifespan == "300", lifespan)
+    secrets = {account: ctx.stack.psql(KEYCLOAK_DB, "select c.secret from client c join realm r on r.id = c.realm_id "
+                                                    f"where r.name = 'hookferry' and c.client_id = 'hookferry-{account}'")
+               for account in ("ingestion", "delivery")}
+    ctx.report.check("R2", "each service account's secret is its HOOKFERRY_<SERVICE>_CLIENT_SECRET, and they differ",
+                     all(secret == ctx.values[f"HOOKFERRY_{account.upper()}_CLIENT_SECRET"]
+                         for account, secret in secrets.items())
+                     and len(set(secrets.values()) | {ctx.values["HOOKFERRY_BFF_CLIENT_SECRET"]}) == 3)
     profile = ctx.stack.psql(KEYCLOAK_DB, "select a.enabled from required_action_provider a join realm r on "
                                           "r.id = a.realm_id where r.name = 'hookferry' and a.alias = 'VERIFY_PROFILE'")
     ctx.report.check("A8", "the realm asks for no email address or name at sign-in (VERIFY_PROFILE off)",

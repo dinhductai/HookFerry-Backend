@@ -1,7 +1,7 @@
-# Installs or updates HookFerry's Keycloak (M1-2, M1-3). Run it from the repository root in Git Bash or a POSIX shell,
-# followed by the Compose command of the stack, auth profile included, after every change to deploy/.env or update:
+# Installs or updates HookFerry's Keycloak (M1-2, M1-3, M1-4). Run it from the repository root in Git Bash or a POSIX
+# shell, followed by the Compose command of the stack, after every change to deploy/.env or update:
 #
-#   deploy/keycloak/install.sh docker compose -f deploy/docker-compose.yml --profile app --profile auth
+#   deploy/keycloak/install.sh docker compose -f deploy/docker-compose.yml --profile app
 #
 # Keycloak starts with no account at all. This script:
 #   1. starts Keycloak and waits until it is ready (its database and the hookferry realm are then in place);
@@ -11,9 +11,13 @@
 #      creates the administrator hookferry-admin with the admin role, a random one-time password and the required
 #      action to change it. It never changes an existing account;
 #   4. at every run (M1-3): sets the hookferry-bff client's secret from HOOKFERRY_BFF_CLIENT_SECRET, its redirect URI to
-#      <dashboard>/api/auth/callback, its scope to the role hookferry-admin and the realm roles in its ID tokens, the
-#      realm's SSO timeouts to the BFF's defaults (30 minutes idle, 8 hours at most), and turns off the realm's request
-#      for an email address and a name at sign-in;
+#      <dashboard>/api/auth/callback, its scope to the role hookferry-admin and the realm roles in its ID tokens, and
+#      turns off the realm's request for an email address and a name at sign-in;
+#      and (M1-4): sets the service accounts' secrets, hookferry-ingestion's from HOOKFERRY_INGESTION_CLIENT_SECRET and
+#      hookferry-delivery's from HOOKFERRY_DELIVERY_CLIENT_SECRET, the realm's access tokens to 5 minutes, and the
+#      realm's SSO timeouts to the BFF's session timeouts, HOOKFERRY_SESSION_IDLE_TIMEOUT and
+#      HOOKFERRY_SESSION_ABSOLUTE_TIMEOUT (30m and 8h unless set), so a session's tokens can be refreshed as long as
+#      the session lasts;
 #   5. once (M1-3): creates the dashboard user, HOOKFERRY_DASHBOARD_USERNAME or operator, in the hookferry realm, with
 #      the role hookferry-admin, a random one-time password and the required action to change it;
 #   6. deletes the temporary account, also when a step failed;
@@ -21,13 +25,14 @@
 #      Keycloak asks for a new password at the first sign-in: the administrator's on
 #      http://127.0.0.1:<admin port>/auth/admin/, the dashboard user's on the dashboard.
 #
-# Passwords and the client secret reach Keycloak's tools only through environment variables of one command
+# Passwords and the client secrets reach Keycloak's tools only through environment variables of one command
 # (kc.sh bootstrap-admin's --password:env, kcadm.sh's KC_CLI_PASSWORD) and through standard input, never as
-# command-line arguments. The client secret is read from the Compose command's own variables (deploy/.env).
+# command-line arguments. The client secrets and timeouts are read from the Compose command's own variables
+# (deploy/.env).
 set -eu
 
 if [ "$#" -eq 0 ]; then
-  echo "usage: $0 docker compose -f deploy/docker-compose.yml [-f ...] --profile auth [...]" >&2
+  echo "usage: $0 docker compose -f deploy/docker-compose.yml [-f ...] --profile app [...]" >&2
   exit 2
 fi
 
@@ -37,7 +42,7 @@ export MSYS_NO_PATHCONV
 ADMIN=hookferry-admin
 
 if ! "$@" config --services | grep -qx keycloak; then
-  echo "This Compose command has no keycloak service: add --profile auth" >&2
+  echo "This Compose command has no keycloak service: add --profile app" >&2
   exit 2
 fi
 
@@ -50,17 +55,62 @@ compose_variable() {
   "$@" config --environment | sed -n "s/^$VARIABLE=//p" | tail -n 1
 }
 
+# A client secret from the Compose command's variables: at least 32 letters, digits, - or _. Read, never printed.
+client_secret() {
+  name=$1
+  shift
+  secret=$(compose_variable "$@")
+  case "$secret" in
+    "" | *[!A-Za-z0-9_-]*)
+      echo "$name must be set in deploy/.env, with letters, digits, - and _ only" >&2
+      exit 2 ;;
+  esac
+  if [ "${#secret}" -lt 32 ]; then
+    echo "$name must have at least 32 characters" >&2
+    exit 2
+  fi
+  printf '%s' "$secret"
+}
+
+# A session timeout in seconds, from <n>s, <n>m or <n>h as the BFF reads it; the BFF's default when unset.
+timeout_seconds() {
+  name=$1
+  default=$2
+  shift 2
+  value=$(compose_variable "$@")
+  value=${value:-$default}
+  number=${value%?}
+  case "$value" in
+    *[!0-9smh]* | [!1-9]* | *[0-9]) unit=invalid ;;
+    *s) unit=1 ;;
+    *m) unit=60 ;;
+    *h) unit=3600 ;;
+  esac
+  case "$number" in
+    "" | *[!0-9]*) unit=invalid ;;
+  esac
+  if [ "$unit" = invalid ] || [ "${#number}" -gt 6 ]; then
+    echo "$name must be a whole number of seconds, minutes or hours, such as 30m or 8h" >&2
+    exit 2
+  fi
+  echo $((number * unit))
+}
+
 VARIABLE=HOOKFERRY_BFF_CLIENT_SECRET
-CLIENT_SECRET=$(compose_variable "$@")
-case "$CLIENT_SECRET" in
-  "" | *[!A-Za-z0-9_-]*)
-    echo "HOOKFERRY_BFF_CLIENT_SECRET must be set in deploy/.env, with letters, digits, - and _ only" >&2
-    exit 2 ;;
-esac
-if [ "${#CLIENT_SECRET}" -lt 32 ]; then
-  echo "HOOKFERRY_BFF_CLIENT_SECRET must have at least 32 characters" >&2
+CLIENT_SECRET=$(client_secret "$VARIABLE" "$@")
+VARIABLE=HOOKFERRY_INGESTION_CLIENT_SECRET
+INGESTION_SECRET=$(client_secret "$VARIABLE" "$@")
+VARIABLE=HOOKFERRY_DELIVERY_CLIENT_SECRET
+DELIVERY_SECRET=$(client_secret "$VARIABLE" "$@")
+if [ "$INGESTION_SECRET" = "$DELIVERY_SECRET" ] || [ "$INGESTION_SECRET" = "$CLIENT_SECRET" ] \
+    || [ "$DELIVERY_SECRET" = "$CLIENT_SECRET" ]; then
+  echo "HOOKFERRY_BFF_CLIENT_SECRET, HOOKFERRY_INGESTION_CLIENT_SECRET and HOOKFERRY_DELIVERY_CLIENT_SECRET must differ" >&2
   exit 2
 fi
+VARIABLE=HOOKFERRY_SESSION_IDLE_TIMEOUT
+SSO_IDLE=$(timeout_seconds "$VARIABLE" 30m "$@")
+VARIABLE=HOOKFERRY_SESSION_ABSOLUTE_TIMEOUT
+SSO_MAX=$(timeout_seconds "$VARIABLE" 8h "$@")
 VARIABLE=HOOKFERRY_DASHBOARD_USERNAME
 DASHBOARD_USER=$(compose_variable "$@")
 DASHBOARD_USER=${DASHBOARD_USER:-operator}
@@ -92,7 +142,7 @@ BOOTSTRAP_PASSWORD="$(random)"
 ADMIN_PASSWORD="$(random)"
 DASHBOARD_PASSWORD="$(random)"
 export BOOTSTRAP_USER BOOTSTRAP_PASSWORD ADMIN ADMIN_PASSWORD CREATE_ADMIN CLIENT_SECRET DASHBOARD_USER \
-  DASHBOARD_PASSWORD
+  DASHBOARD_PASSWORD INGESTION_SECRET DELIVERY_SECRET SSO_IDLE SSO_MAX
 
 echo "Creating a temporary bootstrap account (Keycloak is stopped meanwhile)"
 "$@" stop keycloak
@@ -103,10 +153,11 @@ echo "Creating a temporary bootstrap account (Keycloak is stopped meanwhile)"
 
 echo "Updating Keycloak, then removing the temporary account"
 # The script runs inside the container; its own text holds no secret. kcadm.sh reads the bootstrap password from
-# KC_CLI_PASSWORD; passwords and the client secret reach Keycloak in JSON on standard input. Its standard output is
+# KC_CLI_PASSWORD; passwords and the client secrets reach Keycloak in JSON on standard input. Its standard output is
 # only the lines that say which accounts it created.
 created=$("$@" exec -T -e KC_CLI_PASSWORD="$BOOTSTRAP_PASSWORD" -e BOOTSTRAP_USER -e ADMIN -e ADMIN_PASSWORD \
-  -e CREATE_ADMIN -e CLIENT_SECRET -e DASHBOARD_USER -e DASHBOARD_PASSWORD keycloak bash -s <<'IN_CONTAINER'
+  -e CREATE_ADMIN -e CLIENT_SECRET -e DASHBOARD_USER -e DASHBOARD_PASSWORD -e INGESTION_SECRET -e DELIVERY_SECRET \
+  -e SSO_IDLE -e SSO_MAX keycloak bash -s <<'IN_CONTAINER'
 set -eu
 config=/tmp/kcadm-install.config
 kcadm() { /opt/keycloak/bin/kcadm.sh "$@" --config "$config"; }
@@ -130,8 +181,10 @@ if [ "$CREATE_ADMIN" = true ]; then
   echo "created $ADMIN"
 fi
 
-# The realm's SSO session never ends before the BFF's: 30 minutes idle and 8 hours at most, the BFF's defaults.
-kcadm update realms/hookferry -s ssoSessionIdleTimeout=1800 -s ssoSessionMaxLifespan=28800
+# The realm's SSO session lasts as long as the BFF's, whose refresh token it backs (TD-70); access tokens last 5
+# minutes, and the BFF refreshes them (M1-4).
+kcadm update realms/hookferry -s "ssoSessionIdleTimeout=$SSO_IDLE" -s "ssoSessionMaxLifespan=$SSO_MAX" \
+  -s accessTokenLifespan=300
 # Keycloak 26 asks every user for an email address and a name at sign-in (the required action VERIFY_PROFILE). The
 # dashboard's operator account holds no personal data, so the realm does not ask.
 kcadm update authentication/required-actions/VERIFY_PROFILE -r hookferry -s enabled=false
@@ -151,6 +204,14 @@ if ! kcadm get "clients/$client/protocol-mappers/models" -r hookferry --fields n
   printf '%s' '{"name":"realm roles in ID token","protocol":"openid-connect","protocolMapper":"oidc-usermodel-realm-role-mapper","config":{"claim.name":"realm_access.roles","jsonType.label":"String","multivalued":"true","id.token.claim":"true","access.token.claim":"false","userinfo.token.claim":"false","introspection.token.claim":"false"}}' \
     | kcadm create "clients/$client/protocol-mappers/models" -r hookferry -f - >/dev/null
 fi
+
+# The service accounts' secrets (M1-4), in JSON on standard input. Their clients, scopes and audience come from the
+# realm file.
+for account in ingestion delivery; do
+  if [ "$account" = ingestion ]; then secret=$INGESTION_SECRET; else secret=$DELIVERY_SECRET; fi
+  client=$(kcadm get clients -r hookferry -q clientId="hookferry-$account" --fields id --format csv --noquotes)
+  printf '{"secret":"%s"}' "$secret" | kcadm update "clients/$client" -r hookferry --merge -f - >/dev/null
+done
 
 if [ -z "$(id_of users hookferry username="$DASHBOARD_USER")" ]; then
   printf '{"username":"%s","enabled":true,"requiredActions":["UPDATE_PASSWORD"],"credentials":[{"type":"password","value":"%s","temporary":true}]}' \
@@ -175,4 +236,5 @@ if printf '%s\n' "$created" | grep -qx "created $DASHBOARD_USER"; then
 else
   echo "The dashboard's user $DASHBOARD_USER already exists: kept."
 fi
-echo "Updated: the BFF client's secret, redirect URI, role scope and ID-token roles; the realm's SSO timeouts."
+echo "Updated: the BFF client's secret, redirect URI, role scope and ID-token roles; the service accounts' secrets;"
+echo "the realm's SSO timeouts (${SSO_IDLE}s idle, ${SSO_MAX}s at most) and access-token lifespan (300s)."

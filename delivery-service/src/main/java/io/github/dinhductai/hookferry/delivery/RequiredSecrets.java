@@ -21,7 +21,7 @@ class RequiredSecrets {
     /** Each required property, and the environment variable that sets it. */
     private static final List<Map.Entry<String, String>> REQUIRED = List.of(
             Map.entry("spring.datasource.password", "DELIVERY_DB_PASSWORD"),
-            Map.entry("hookferry.internal-api.token", "HOOKFERRY_INTERNAL_TOKEN"),
+            Map.entry("hookferry.service-account.client-secret", "HOOKFERRY_DELIVERY_CLIENT_SECRET"),
             // The consumer's broker login, as in Ingestion. The user and virtual host are no secrets, but Spring's
             // defaults (guest, "/") would let the service start and never receive an event.
             Map.entry("spring.rabbitmq.username", "RABBITMQ_DEFAULT_USER"),

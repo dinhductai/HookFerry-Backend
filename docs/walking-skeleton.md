@@ -39,16 +39,16 @@ python deploy/verify/verify_stack.py run --frontend ../HookFerry-Frontend --evid
 
    `--port-base` and `--edge-subnet` choose others, so two runs can work side by side.
 2. Builds the seven images: the services, the BFF and Keycloak (M1-2) from this checkout, the Shell and Operations from the frontend checkout. Each is tagged `hookferry-<app>:verify-<run ID>`.
-3. Starts them, with the `app` and `auth` profiles, in its own Compose project, `hookferry-verify-<run ID>`, with generated secrets. They reach Compose through a temporary env file (mode 0600) outside both checkouts, never through an argument, and are never printed.
+3. Starts them, with the `app` profile (Keycloak and Redis included since M1-4), in its own Compose project, `hookferry-verify-<run ID>`, with generated secrets. They reach Compose through a temporary env file (mode 0600) outside both checkouts, never through an argument, and are never printed.
 4. Runs six phases, `--phases` choosing a subset:
 
 | Phase | Checks |
 | --- | --- |
 | `infra` | B: images pinned, unprivileged, no secret inside. I: the init script, four databases (Keycloak's since M1-2) and their isolation with real passwords, RabbitMQ on new volumes, its topology, loopback ports, each container's variables |
-| `auth` | A1–A6 (M1-2): `deploy/keycloak/install.sh` creates `hookferry-admin` and prints its one-time password once, which is then redacted like the other secrets; the accounts, the required password change, brute-force detection and the password policy in both realms, read from Keycloak's database; no default credentials; the same issuer through the edge, from the BFF's container and on the admin port; every `/auth` path but the realm's and the resources' refused by the edge; the admin console on its loopback port. A second run of the script changes nothing. A8 (M1-3): the script also creates the dashboard user `operator` with the role `hookferry-admin`, and sets the BFF client's secret, redirect URI, role scope and ID-token roles and the realm's SSO timeouts, at every run. L1–L8 (M1-3): `operator` signs in through the BFF and Keycloak's real form, choosing a new password; the session and CSRF cookies' flags; `/api/session`; no token in anything the BFF sends the browser; 401 without a session; sign-out refused without the CSRF header, then ending the Keycloak session too; the session kept across a restart of the BFF; Redis's password, `noeviction`, no persistence and session TTLs; the idle and absolute timeouts, with the BFF recreated at 20 s and 60 s. L10 (M1-3): the Shell's `/login` is its page, never a redirect, and the Shell's scripts call `/api/session`, the BFF's sign-in and sign-out and send the CSRF header, with no placeholder session left |
+| `auth` | A1–A6 (M1-2): `deploy/keycloak/install.sh` creates `hookferry-admin` and prints its one-time password once, which is then redacted like the other secrets; the accounts, the required password change, brute-force detection and the password policy in both realms, read from Keycloak's database; no default credentials; the same issuer through the edge, from the BFF's container and on the admin port; every `/auth` path but the realm's and the resources' refused by the edge; the admin console on its loopback port. A second run of the script changes nothing. A8 (M1-3): the script also creates the dashboard user `operator` with the role `hookferry-admin`, and sets the BFF client's secret, redirect URI, role scope and ID-token roles and the realm's SSO timeouts, at every run. R2 (M1-4): the realm's access tokens last 5 minutes, and the two service accounts' secrets are the run's, each different. L1–L8 (M1-3): `operator` signs in through the BFF and Keycloak's real form, choosing a new password; the session and CSRF cookies' flags; `/api/session`; no token in anything the BFF sends the browser; 401 without a session; sign-out refused without the CSRF header, then ending the Keycloak session too; the session kept across a restart of the BFF; Redis's password, `noeviction`, no persistence and session TTLs; the idle and absolute timeouts, with the BFF recreated at 20 s and 60 s. L10 (M1-3): the Shell's `/login` is its page, never a redirect, and the Shell's scripts call `/api/session`, the BFF's sign-in and sign-out and send the CSRF header, with no placeholder session left. R1, R4 (M1-4): no container gets the shared internal token; Keycloak issues both service accounts a token with the public issuer, the audience `hookferry-management` and the scope `config.read`; Management's internal API, called from inside Ingestion's container, answers 401 `unauthenticated` to no token, an old-shaped token and the dashboard user's token, and 200 to each service's token for its own view. A run without this phase runs `install.sh` right after the start, so the services' secrets are set in Keycloak |
 | `flow` | S1–S15: the 15 steps below, read from the stored data by event ID and Broker Message ID. T1: one correlation ID through the edge, Ingestion and Delivery. T2: the dashboard's two query routes through the edge and the BFF to Delivery, one correlation ID in the edge's and the BFF's logs (M1-1) |
 | `edge` | E1–E8: the edge's routing, limits, framing, forwarding and logs, over raw sockets; since M1-3 the BFF's 401, 403 and 404 behind `/api/`, and pages sent from `localhost` and `127.0.0.1` to `hookferry.localhost` |
-| `outages` | D1–D7: durable acceptance and recovery (section 6). D8: Delivery recreated at another address while the BFF keeps running; the BFF must reach it again without a restart, and the run records how long that took (M1-1). L9 (M1-3): Redis stopped, the API answers 503 and sign-in redirects with `session-store-unavailable` while a webhook is still accepted and delivered; Redis back, the old session is gone and sign-in works again |
+| `outages` | D1–D7: durable acceptance and recovery (section 6). D8: Delivery recreated at another address while the BFF keeps running; the BFF must reach it again without a restart, and the run records how long that took (M1-1). L9 (M1-3): Redis stopped, the API answers 503 and sign-in redirects with `session-store-unavailable` while a webhook is still accepted and delivered; Redis back, the old session is gone and sign-in works again. R7 (M1-4): Keycloak stopped and the three services restarted, so nothing is cached: they become healthy, the sync logs `TOKEN_UNAVAILABLE`, and a webhook is accepted and delivered; Keycloak back, both syncs succeed again |
 | `persistence` | I12: `down` and `up` on the same volumes keep every row, compared by identifier: databases, roles, the endpoint, events with the SHA-256 of their stored bodies, outbox records, processed messages, runs and attempts, plus the broker's vhosts, users and queues. A message accepted while Delivery was stopped waits in the queue across `down` and `up`; afterwards it is consumed under the same Broker Message ID. Keycloak's realms, accounts and clients (a client secret by its SHA-256) are kept too, and the install script changes nothing (A7) |
 
 5. Scans every container's log and its own output for the secrets, the token and two markers (X2, X3).
@@ -96,8 +96,8 @@ DEMO_ID=$(date -u +%Y%m%dt%H%M%S)-$(openssl rand -hex 3); echo "demonstration $D
 
 ```bash
 DEMO_PROJECT=hookferry-demo-$DEMO_ID DEMO_TAG=demo-$DEMO_ID DEMO_ENV=deploy/.env.demo-$DEMO_ID
-DEMO_PORT=32300 DEMO_NET=172.31.251    # ports 32300-32305, edge subnet 172.31.251.0/28: change them if refused
-DEMO_APPS="shell operations management ingestion delivery bff"    # every image Compose runs: each gets the demo's tag
+DEMO_PORT=32300 DEMO_NET=172.31.251    # ports 32300-32307, edge subnet 172.31.251.0/28: change them if refused
+DEMO_APPS="shell operations management ingestion delivery bff keycloak"    # every image Compose runs: each gets the demo's tag
 DEMO_CONTEXT=$(docker context show)
 demo_docker() (
   unset DOCKER_HOST $(compgen -e | grep '^COMPOSE_') \
@@ -108,6 +108,13 @@ demo() {
   demo_docker compose -p "$DEMO_PROJECT" --env-file "$DEMO_ENV" \
     -f deploy/docker-compose.yml -f deploy/docker-compose.dev.yml --profile app "$@"
 }
+# install.sh (M1-4) with the demonstration's Compose command, in the same cleaned environment as demo_docker.
+demo_install() (
+  unset DOCKER_HOST $(compgen -e | grep '^COMPOSE_') \
+    $(grep -ohE '\$\{[A-Z0-9_]+' deploy/docker-compose.yml deploy/docker-compose.dev.yml | cut -c3- | sort -u)
+  deploy/keycloak/install.sh docker --context "$DEMO_CONTEXT" compose -p "$DEMO_PROJECT" --env-file "$DEMO_ENV" \
+    -f deploy/docker-compose.yml -f deploy/docker-compose.dev.yml --profile app
+)
 ```
 
 **Refuse, then create.** `demo_refusals` creates nothing. It prints every reason to stop and fails, so `demo_create` runs only when there is none:
@@ -120,7 +127,7 @@ demo() {
 
 A Docker command that fails counts as a reason to stop, never as "nothing found".
 
-`demo_create` writes the env file with the shell's `noclobber` set, so it never overwrites one. The file is `.env.example` with every empty value generated, plus the demonstration's ports, subnet and image tags: one `HOOKFERRY_<APP>_IMAGE` for each image in `DEMO_APPS`. An image Compose runs that the list misses would get its default tag, such as `hookferry-bff:local`, and the demonstration would build over an image of that name. It is git-ignored, never printed, and created with mode 0600 where the file system has POSIX modes (Windows shows 644). Then it builds the Shell and Operations from the frontend checkout, and starts everything: `demo up` builds the images of the three services and the BFF, and returns when every container is healthy.
+`demo_create` writes the env file with the shell's `noclobber` set, so it never overwrites one. The file is `.env.example` with every empty value generated, plus the demonstration's ports, subnet and image tags: one `HOOKFERRY_<APP>_IMAGE` for each image in `DEMO_APPS`. An image Compose runs that the list misses would get its default tag, such as `hookferry-bff:local`, and the demonstration would build over an image of that name. It is git-ignored, never printed, and created with mode 0600 where the file system has POSIX modes (Windows shows 644). Then it builds the Shell and Operations from the frontend checkout, and starts everything: `demo up` builds the images of the three services, the BFF and Keycloak, and returns when every container is healthy. Last, `demo_install` runs `deploy/keycloak/install.sh`, which sets the service accounts' secrets in Keycloak (M1-4): until then the services' configuration sync fails with `TOKEN_UNAVAILABLE`. It prints the one-time passwords of `hookferry-admin` and `operator` once, to that terminal.
 
 ```bash
 demo_refusals() {
@@ -163,6 +170,7 @@ demo_create() {
       printf '%s\n' "HOOKFERRY_DASHBOARD_PORT=$DEMO_PORT" "HOOKFERRY_WEBHOOK_PORT=$((DEMO_PORT + 1))" \
         "HOOKFERRY_POSTGRES_PORT=$((DEMO_PORT + 2))" "HOOKFERRY_RABBITMQ_PORT=$((DEMO_PORT + 3))" \
         "HOOKFERRY_RABBITMQ_UI_PORT=$((DEMO_PORT + 4))" "HOOKFERRY_TEST_DESTINATION_PORT=$((DEMO_PORT + 5))" \
+        "HOOKFERRY_KEYCLOAK_ADMIN_PORT=$((DEMO_PORT + 6))" "HOOKFERRY_REDIS_PORT=$((DEMO_PORT + 7))" \
         "HOOKFERRY_EDGE_SUBNET=$DEMO_NET.0/28" "HOOKFERRY_EDGE_IP_RANGE=$DEMO_NET.8/29" \
         "HOOKFERRY_EDGE_ADDRESS=$DEMO_NET.2"
       for app in $DEMO_APPS; do
@@ -174,7 +182,7 @@ demo_create() {
     demo_docker build --tag "hookferry-$app:$DEMO_TAG" --file "../HookFerry-Frontend/apps/$app/Dockerfile" \
       ../HookFerry-Frontend || return 1
   done
-  demo up -d --wait
+  demo up -d --wait && demo_install
 }
 
 demo_refusals && demo_create
