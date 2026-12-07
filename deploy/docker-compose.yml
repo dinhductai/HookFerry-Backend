@@ -100,7 +100,7 @@ services:
       start_period: 30s
 
   rabbitmq:
-    image: rabbitmq:4.4.1-management-alpine@sha256:e5912b7339fb6562df504f7c3f82da41848890eb587f349980a3576a57c79f44
+    image: rabbitmq:4.4.1-management-alpine@sha256:74a59d9520d8b80f11871ba942e8a63645050b6500b5b74c22475c91ac4ad089
     restart: unless-stopped
     # The image's rabbitmq user. The broker and the healthcheck's docker exec then run as the same user, so whichever
     # creates /var/lib/rabbitmq/.erlang.cookie on a new volume, the other can read it (TD-41). A new named volume gets
@@ -343,7 +343,7 @@ services:
   # command shows it; the script refuses to start Redis without one.
   redis:
     profiles: [app]
-    image: redis:8.10.3-alpine@sha256:7958cfbb9d152f87dadfbc89f1b0b15938f0b81ff8982feb327476f4911935c3
+    image: redis:8.12.0-alpine@sha256:5af80107c1eeecb484a2269b80a26d12bfa6521787da4663bd9f19f60a163483
     restart: unless-stopped
     user: "999:1000" # the image's redis user
     read_only: true
