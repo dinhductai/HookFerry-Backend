@@ -2,7 +2,8 @@
 edge to Keycloak's form and back to the BFF, and records every response the BFF sent it.
 
 It speaks only to the dashboard listener on 127.0.0.1, with Host hookferry.localhost, the name the browser and Keycloak's
-issuer share. Every redirect it follows must stay on that address.
+issuer share. Every redirect it follows must stay on that address. The checks of M1-4 also use it on Keycloak's admin
+port, as 127.0.0.1, for the administrator's first sign-in.
 """
 
 import html
@@ -32,12 +33,13 @@ class Cookie:
 @dataclass
 class Browser:
     port: int
+    host_name: str = ISSUER_HOST
     cookies: dict[str, Cookie] = field(default_factory=dict)
     bff_responses: list[Response] = field(default_factory=list)  # every /api/ answer, for the token scan
 
     @property
     def host(self) -> str:
-        return f"{ISSUER_HOST}:{self.port}"
+        return f"{self.host_name}:{self.port}"
 
     @property
     def origin(self) -> str:
@@ -129,15 +131,30 @@ def sign_in(port: int, username: str, password: str, new_password: Optional[str]
     login = browser.send("GET", f"/api/auth/login?returnTo={return_to}")
     if login.status != 302:
         raise SignInError(f"the BFF's login answered {login.status}")
-    response = browser.send("GET", browser.target_of(login.first("location")))
+    target, asked = through_keycloak(browser, browser.target_of(login.first("location")), username, password,
+                                     new_password, back_to="/api/")
+    if not target.startswith("/api/auth/callback?"):
+        # The path only: a query could hold a code or an error text.
+        raise SignInError(f"Keycloak sent the browser to {target.split('?', 1)[0]}, not to the BFF's callback")
+    callback = browser.send("GET", target)
+    if callback.status != 302 or "HOOKFERRY_SESSION" not in browser.cookies:
+        raise SignInError(f"the callback answered {callback.status}")
+    browser.send("GET", "/api/session")
+    return SignedIn(browser, callback, asked)
+
+
+def through_keycloak(browser: Browser, start: str, username: str, password: str, new_password: Optional[str],
+                     back_to: str) -> tuple[str, bool]:
+    """Keycloak's forms from its authorization endpoint on: the sign-in, and the password change when it asks for one
+    (with new_password). Returns the target of Keycloak's redirect back to a path under back_to, unfollowed, and
+    whether it asked for a new password."""
+    response = browser.send("GET", start)
     asked = False
-    location = None
     for _ in range(MAX_STEPS):
-        if response.status == 302:  # within Keycloak (a required action), or back to the BFF
-            location = response.first("location")
-            target = browser.target_of(location)
-            if target.startswith("/api/"):
-                break
+        if response.status == 302:  # within Keycloak (a required action), or back to the client
+            target = browser.target_of(response.first("location"))
+            if target.startswith(back_to):
+                return target, asked
             response = browser.send("GET", target)
         elif response.status == 200 and b"password-new" in response.body:
             if new_password is None:
@@ -150,14 +167,4 @@ def sign_in(port: int, username: str, password: str, new_password: Optional[str]
                                                                      "credentialId": ""})
         else:
             raise SignInError(f"Keycloak answered {response.status} without a form the run knows: {page_summary(response)}")
-    else:
-        raise SignInError(f"the sign-in took more than {MAX_STEPS} steps")
-    target = browser.target_of(location)
-    if not target.startswith("/api/auth/callback?"):
-        # The path only: a query could hold a code or an error text.
-        raise SignInError(f"Keycloak sent the browser to {target.split('?', 1)[0]}, not to the BFF's callback")
-    callback = browser.send("GET", target)
-    if callback.status != 302 or "HOOKFERRY_SESSION" not in browser.cookies:
-        raise SignInError(f"the callback answered {callback.status}")
-    browser.send("GET", "/api/session")
-    return SignedIn(browser, callback, asked)
+    raise SignInError(f"the sign-in took more than {MAX_STEPS} steps")
