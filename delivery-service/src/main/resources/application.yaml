@@ -37,7 +37,7 @@ spring:
     channel-rpc-timeout: 5s
 
 server:
-  # No authentication until M1-4, so listen on loopback only.
+  # Loopback for runs on this machine, as a second fence besides the token checks (M1-4).
   # Containers override this with SERVER_ADDRESS=0.0.0.0 (S13).
   address: 127.0.0.1
   port: 8093
@@ -75,6 +75,11 @@ logging:
     org.apache.coyote.http11.Http11Processor: warn
 
 hookferry:
+  tokens:
+    # The dashboard's tokens, relayed by the BFF (M1-4): the issuer they must name, the public one, compared and
+    # never fetched; and the realm's signing keys, fetched at the first token from Keycloak on the Compose network.
+    issuer-uri: ${HOOKFERRY_ISSUER_URI:http://hookferry.localhost:8080/auth/realms/hookferry}
+    jwk-set-uri: ${HOOKFERRY_JWK_SET_URI:http://keycloak:8080/auth/realms/hookferry/protocol/openid-connect/certs}
   service-account:
     # Delivery's Keycloak service account (M1-4): its token is sent to Management's internal API.
     client-id: hookferry-delivery

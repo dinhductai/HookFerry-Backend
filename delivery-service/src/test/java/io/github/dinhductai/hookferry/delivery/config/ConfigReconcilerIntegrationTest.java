@@ -30,6 +30,7 @@ import com.github.tomakehurst.wiremock.junit5.WireMockExtension;
 import com.github.tomakehurst.wiremock.verification.LoggedRequest;
 import io.github.dinhductai.hookferry.delivery.MutableClock;
 import io.github.dinhductai.hookferry.delivery.TestDatabase;
+import io.github.dinhductai.hookferry.delivery.TestTokens;
 import io.github.dinhductai.hookferry.delivery.config.ConfigReconciler.Outcome;
 import java.net.URI;
 import java.net.http.HttpClient;
@@ -83,9 +84,16 @@ class ConfigReconcilerIntegrationTest {
     /** Shorter than the default 5 s, so the timeout test is quick; the smoke test checks the defaults. */
     private static final int READ_TIMEOUT_MILLIS = 1000;
 
+    /** Keycloak's signing keys for the query API's tokens (M1-4): a server of their own, so Management sees nothing. */
+    @RegisterExtension
+    static final WireMockExtension KEYS = WireMockExtension.newInstance()
+            .options(wireMockConfig().bindAddress("127.0.0.1").dynamicPort())
+            .build();
+
     @DynamicPropertySource
     static void dataSourceAndManagement(DynamicPropertyRegistry registry) {
         TestDatabase.registerDataSource(POSTGRES, registry);
+        registry.add("hookferry.tokens.jwk-set-uri", () -> KEYS.baseUrl() + TestTokens.JWKS_PATH);
         registry.add("hookferry.management.url", MANAGEMENT::baseUrl);
         registry.add("hookferry.service-account.token-uri", () -> MANAGEMENT.baseUrl() + TOKEN_PATH);
         registry.add("hookferry.management.read-timeout", () -> READ_TIMEOUT_MILLIS + "ms");
@@ -611,11 +619,12 @@ class ConfigReconcilerIntegrationTest {
     @Test
     void noRequestToTheServiceCallsManagement() throws Exception {
         answer(list(endpoint(A, 1, "ACTIVE", DEST_A)));
+        TestTokens.serveKeys(KEYS);
 
         int health = statusOf("/actuator/health");
         int events = statusOf("/api/delivery/events");
         int event = statusOf("/api/delivery/events/" + UUID.randomUUID());
-        int unknown = statusOf("/test-only-unknown-path");
+        int unknown = statusOf("/api/delivery/test-only-unknown-path");
 
         assertThat(health).isEqualTo(200);
         // The query API (S9) answers from Delivery's own database only.
@@ -653,6 +662,7 @@ class ConfigReconcilerIntegrationTest {
         try (HttpClient client = HttpClient.newHttpClient()) {
             return client.send(
                             HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + path))
+                                    .header("Authorization", "Bearer " + TestTokens.operatorToken())
                                     .build(),
                             HttpResponse.BodyHandlers.discarding())
                     .statusCode();

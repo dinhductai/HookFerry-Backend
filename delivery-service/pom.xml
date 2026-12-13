@@ -36,13 +36,18 @@
             <groupId>org.springframework.boot</groupId>
             <artifactId>spring-boot-starter-flyway</artifactId>
         </dependency>
-        <!-- The event.accepted consumer, with manual acknowledgement and a dead-letter queue (S7). -->
-        <!-- Client credentials for Management's internal API (M1-4). The library, not the starter: the starter would
-             also bring Spring Boot's web security before Delivery has its own rules (M1-4, PR B). -->
+        <!-- The query API checks the dashboard's tokens (M1-4): issuer, audience, expiry and the role hookferry-admin. -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-security-oauth2-resource-server</artifactId>
+        </dependency>
+        <!-- Client credentials for Management's internal API (M1-4). The library, not the starter: Delivery's web
+             security is its own (security/SecurityConfiguration), with no OAuth2 sign-in. -->
         <dependency>
             <groupId>org.springframework.security</groupId>
             <artifactId>spring-security-oauth2-client</artifactId>
         </dependency>
+        <!-- The event.accepted consumer, with manual acknowledgement and a dead-letter queue (S7). -->
         <dependency>
             <groupId>org.springframework.boot</groupId>
             <artifactId>spring-boot-starter-rabbitmq</artifactId>
