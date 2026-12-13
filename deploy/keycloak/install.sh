@@ -181,10 +181,6 @@ if [ "$CREATE_ADMIN" = true ]; then
   kcadm add-roles -r master --uusername "$ADMIN" --rolename admin
   echo "created $ADMIN"
 fi
-# The master realm's sign-in pages on the admin port (M1-4 fix): without this, Keycloak builds their links and form
-# actions from KC_HOSTNAME, the dashboard's address, whose edge refuses the master realm, so the administrator could
-# not sign in. KC_HOSTNAME_ADMIN is the admin port's address, as Compose gives it to Keycloak.
-kcadm update realms/master -s "attributes.frontendUrl=$KC_HOSTNAME_ADMIN"
 
 # The realm's SSO session lasts as long as the BFF's, whose refresh token it backs (TD-70); access tokens last 5
 # minutes, and the BFF refreshes them (M1-4).
@@ -224,6 +220,14 @@ if [ -z "$(id_of users hookferry username="$DASHBOARD_USER")" ]; then
   kcadm add-roles -r hookferry --uusername "$DASHBOARD_USER" --rolename hookferry-admin
   echo "created $DASHBOARD_USER"
 fi
+
+# Last: the master realm's sign-in pages on the admin port (M1-4 fix). Without this, Keycloak builds their links and
+# form actions from KC_HOSTNAME, the dashboard's address, whose edge refuses the master realm, so the administrator
+# could not sign in. KC_HOSTNAME_ADMIN is the admin port's address, as Compose gives it to Keycloak. The change makes
+# the token kcadm holds name an issuer the realm no longer has, so kcadm signs in again, for the bootstrap account's
+# removal.
+kcadm update realms/master -s "attributes.frontendUrl=$KC_HOSTNAME_ADMIN"
+kcadm config credentials --server http://127.0.0.1:8080/auth --realm master --user "$BOOTSTRAP_USER" >/dev/null
 IN_CONTAINER
 )
 
