@@ -19,6 +19,7 @@ Facts checked while building it, on 5 Dec 2026 with Keycloak 26.8.2, each covere
 - `/health/ready` reports `UP` a moment before Keycloak stops answering 503 to other requests; the realm's discovery document answers 200 only once it is really serving.
 - With a read-only root, Keycloak needs writable `/tmp`, `data/tmp` and `data/transaction-logs`; without the last, the transaction manager's recovery adds about 30 s to every start.
 - With `KC_HOSTNAME` set to a full URL, Keycloak uses it as the issuer whatever `Host` a request carries; `KC_HOSTNAME_ADMIN` gives the admin console its own address.
+- (Found in M1-4, 13 Dec 2026.) `KC_HOSTNAME_ADMIN` covers the admin console only, not the master realm's sign-in pages: on the admin port they are served, but their form actions name `KC_HOSTNAME`, whose edge refuses the master realm, so the administrator's first sign-in could not complete. A realm's own `frontendUrl` attribute takes precedence over `KC_HOSTNAME`.
 
 ## Decision
 
@@ -30,7 +31,7 @@ Facts checked while building it, on 5 Dec 2026 with Keycloak 26.8.2, each covere
 
 **The first administrator.** `deploy/keycloak/install.sh`, run once by the person who installs, creates `hookferry-admin` in the master realm with a random one-time password and the required action to change it, turns on the same brute-force detection and password policy there, and deletes the temporary bootstrap account it used. It prints the password once, to its terminal; passwords reach Keycloak's tools only through one command's environment and standard input. Run again, it changes nothing.
 
-**Addresses.** The issuer is `http://hookferry.localhost:<dashboard port>/auth/realms/hookferry`. The browser resolves `hookferry.localhost` to loopback; containers on the edge network resolve it to the edge, through a network alias. So the edge listens on the dashboard's published port inside its container as well (`<port>:<port>`), and both reach Keycloak through it. The admin console is published on `127.0.0.1:8180` only and never routed by the edge.
+**Addresses.** The issuer is `http://hookferry.localhost:<dashboard port>/auth/realms/hookferry`. The browser resolves `hookferry.localhost` to loopback; containers on the edge network resolve it to the edge, through a network alias. So the edge listens on the dashboard's published port inside its container as well (`<port>:<port>`), and both reach Keycloak through it. The admin console is published on `127.0.0.1:8180` only and never routed by the edge. Since M1-4, `install.sh` sets the master realm's `frontendUrl` to `KC_HOSTNAME_ADMIN`, so the administrator's sign-in stays on that port; the `hookferry` realm and its issuer are unchanged.
 
 **Edge.** On the dashboard listener, for `Host` `hookferry.localhost` as well as `localhost` and `127.0.0.1`: `/auth/realms/hookferry/…` (`GET`, `HEAD`, `POST`; route label `auth`) and `/auth/resources/…` (`GET`, `HEAD`; label `auth-resources`) go to Keycloak, unbuffered. Every other `/auth` path gets the edge's 404. Keycloak trusts `X-Forwarded-*` from the edge's fixed address only.
 

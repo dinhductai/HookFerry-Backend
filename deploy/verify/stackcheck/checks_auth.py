@@ -234,6 +234,11 @@ def check_admin_console(ctx: Context) -> None:
     ctx.report.check("A6", f"the admin console answers on 127.0.0.1:{admin_port} only",
                      console.status == 302 and location.startswith(f"http://127.0.0.1:{admin_port}/auth/admin/master/"),
                      f"{console.status} {location}")
+    # The master realm's sign-in must stay on the admin port: the edge refuses the master realm (M1-4 fix).
+    frontend = ctx.stack.psql(KEYCLOAK_DB, "select a.value from realm_attribute a join realm r on r.id = a.realm_id "
+                                           "where r.name = 'master' and a.name = 'frontendUrl'")
+    ctx.report.check("A6", "the master realm's sign-in pages name the admin port, never the dashboard's address",
+                     frontend == f"http://127.0.0.1:{admin_port}/auth", frontend)
 
 
 def check_install_after_recreation(ctx: Context) -> None:

@@ -10,7 +10,8 @@
 #   3. through that account, once: turns on brute-force detection and a password policy in the master realm, and
 #      creates the administrator hookferry-admin with the admin role, a random one-time password and the required
 #      action to change it. It never changes an existing account;
-#   4. at every run (M1-3): sets the hookferry-bff client's secret from HOOKFERRY_BFF_CLIENT_SECRET, its redirect URI to
+#   4. at every run (M1-4): sets the master realm's frontend URL to the admin port's address, KC_HOSTNAME_ADMIN, so the
+#      administrator's sign-in stays on that port; and (M1-3): sets the hookferry-bff client's secret from HOOKFERRY_BFF_CLIENT_SECRET, its redirect URI to
 #      <dashboard>/api/auth/callback, its scope to the role hookferry-admin and the realm roles in its ID tokens, and
 #      turns off the realm's request for an email address and a name at sign-in;
 #      and (M1-4): sets the service accounts' secrets, hookferry-ingestion's from HOOKFERRY_INGESTION_CLIENT_SECRET and
@@ -180,6 +181,10 @@ if [ "$CREATE_ADMIN" = true ]; then
   kcadm add-roles -r master --uusername "$ADMIN" --rolename admin
   echo "created $ADMIN"
 fi
+# The master realm's sign-in pages on the admin port (M1-4 fix): without this, Keycloak builds their links and form
+# actions from KC_HOSTNAME, the dashboard's address, whose edge refuses the master realm, so the administrator could
+# not sign in. KC_HOSTNAME_ADMIN is the admin port's address, as Compose gives it to Keycloak.
+kcadm update realms/master -s "attributes.frontendUrl=$KC_HOSTNAME_ADMIN"
 
 # The realm's SSO session lasts as long as the BFF's, whose refresh token it backs (TD-70); access tokens last 5
 # minutes, and the BFF refreshes them (M1-4).
@@ -236,5 +241,6 @@ if printf '%s\n' "$created" | grep -qx "created $DASHBOARD_USER"; then
 else
   echo "The dashboard's user $DASHBOARD_USER already exists: kept."
 fi
-echo "Updated: the BFF client's secret, redirect URI, role scope and ID-token roles; the service accounts' secrets;"
+echo "Updated: the master realm's sign-in address (the admin port); the BFF client's secret, redirect URI, role scope"
+echo "and ID-token roles; the service accounts' secrets;"
 echo "the realm's SSO timeouts (${SSO_IDLE}s idle, ${SSO_MAX}s at most) and access-token lifespan (300s)."
