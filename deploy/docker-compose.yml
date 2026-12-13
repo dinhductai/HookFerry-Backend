@@ -100,7 +100,7 @@ services:
       start_period: 30s
 
   rabbitmq:
-    image: rabbitmq:4.4.1-management-alpine@sha256:e5912b7339fb6562df504f7c3f82da41848890eb587f349980a3576a57c79f44
+    image: rabbitmq:4.4.1-management-alpine@sha256:e9c134e8b52728c318298028ece105cee663df795de370155869843fcdd04a1a
     restart: unless-stopped
     # The image's rabbitmq user. The broker and the healthcheck's docker exec then run as the same user, so whichever
     # creates /var/lib/rabbitmq/.erlang.cookie on a new volume, the other can read it (TD-41). A new named volume gets
@@ -297,7 +297,7 @@ services:
   # serves its page, and stops before the containers it routes to.
   edge:
     <<: *web
-    image: nginx:1.30.8-alpine@sha256:8eb04fe3b385090e9aa02961f77398ad09b6bf33ab07f6669a5bb7acce22c0d3
+    image: nginx:1.30.9-alpine@sha256:f4d899d80aace5e118306956588eb256be0a1bcac97058d98e4788cd1c9082d5
     command: ["nginx", "-c", "/etc/nginx/hookferry/edge.conf", "-g", "daemon off;"]
     mem_limit: ${HOOKFERRY_EDGE_MEMORY:-128m}
     # The dashboard listens on the published port inside the container too (M1-2): the image's start step writes its
@@ -343,7 +343,7 @@ services:
   # command shows it; the script refuses to start Redis without one.
   redis:
     profiles: [app]
-    image: redis:8.10.3-alpine@sha256:7958cfbb9d152f87dadfbc89f1b0b15938f0b81ff8982feb327476f4911935c3
+    image: redis:8.12.1-alpine@sha256:87c61606a75b9881ae72965b6c1e3a6d676294877cad108035812c34b06b7434
     restart: unless-stopped
     user: "999:1000" # the image's redis user
     read_only: true
