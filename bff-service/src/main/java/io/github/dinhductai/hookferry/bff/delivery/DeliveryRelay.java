@@ -33,8 +33,9 @@ import org.springframework.web.client.RestClient;
  * Relays a request on one of the BFF's Delivery routes to Delivery's query API, and streams the answer back.
  *
  * <p>Delivery gets a new request, never a copy of the client's: the same method, GET or HEAD; the URL the controller
- * built from the route; the client's {@code Accept}; and the request's correlation ID. Cookies, {@code Authorization},
- * {@code Forwarded}, {@code X-Forwarded-*}, hop-by-hop and all other headers stay behind. The client gets Delivery's
+ * built from the route; the client's {@code Accept}; the request's correlation ID; and, since M1-4, the operator's
+ * access token as {@code Authorization: Bearer}. The client's cookies, {@code Authorization}, {@code Forwarded},
+ * {@code X-Forwarded-*}, hop-by-hop and all other headers stay behind. The client gets Delivery's
  * status, {@code Content-Type}, {@code Content-Length} and body, and none of Delivery's other headers; the BFF's
  * filters add {@code X-Correlation-ID} and {@code Cache-Control: no-store}. Delivery's errors pass through unchanged.
  *
@@ -48,9 +49,9 @@ import org.springframework.web.client.RestClient;
  *       ({@link RelayAbortedException}). If the client goes away, the relay stops.
  * </ul>
  *
- * <p>Every relayed request logs one line: the route's name, the method, the status, the duration and the outcome, with
- * the correlation ID, and an error's class without its message. Never the path, the query string, a header or the
- * body.
+ * <p>Every relayed request logs one line: the route's name, the method, the status, the duration, the outcome and
+ * whether the token was refreshed for it, with the correlation ID, and an error's class without its message. Never the
+ * path, the query string, a header, a token or the body.
  */
 @Component
 public class DeliveryRelay implements DisposableBean {
@@ -89,10 +90,16 @@ public class DeliveryRelay implements DisposableBean {
      * @param route the route's name, for the log
      * @param pathAndQuery Delivery's path for the route, then the query string to pass on, if any; never the path the
      *     client sent
+     * @param token the operator's access token, for Delivery's {@code Authorization} header
      * @throws UpstreamFailedException if Delivery sent no status line
      * @throws RelayAbortedException if Delivery's body broke off after its status line was sent on
      */
-    void relay(String route, String pathAndQuery, HttpServletRequest request, HttpServletResponse response) {
+    void relay(
+            String route,
+            String pathAndQuery,
+            RelayTokens.RelayToken token,
+            HttpServletRequest request,
+            HttpServletResponse response) {
         long started = System.nanoTime();
         HttpMethod method = HttpMethod.valueOf(request.getMethod());
         Relayed relayed;
@@ -100,7 +107,7 @@ public class DeliveryRelay implements DisposableBean {
             relayed = restClient
                     .method(method)
                     .uri(URI.create(origin + pathAndQuery))
-                    .headers(headers -> passOn(request, headers))
+                    .headers(headers -> passOn(request, token, headers))
                     .exchange((ignored, upstream) -> stream(upstream, method, response));
         } catch (ResourceAccessException failure) {
             // Raised before the exchange function runs, or by it while reading the status line: either way, no
@@ -109,7 +116,7 @@ public class DeliveryRelay implements DisposableBean {
                     ? new Relayed(Outcome.TIMEOUT, HttpStatus.GATEWAY_TIMEOUT.value(), ioFailure(failure))
                     : new Relayed(Outcome.UNAVAILABLE, HttpStatus.BAD_GATEWAY.value(), ioFailure(failure));
         }
-        logRelayed(route, method, relayed, Duration.ofNanos(System.nanoTime() - started));
+        logRelayed(route, method, relayed, token.refreshed(), Duration.ofNanos(System.nanoTime() - started));
         switch (relayed.outcome()) {
             case UNAVAILABLE -> throw new UpstreamFailedException(Failure.UNAVAILABLE);
             case TIMEOUT -> throw new UpstreamFailedException(Failure.TIMEOUT);
@@ -120,8 +127,11 @@ public class DeliveryRelay implements DisposableBean {
         }
     }
 
-    /** The client's {@code Accept} and the request's correlation ID: nothing else of the client's request. */
-    private static void passOn(HttpServletRequest request, HttpHeaders headers) {
+    /**
+     * The client's {@code Accept}, the request's correlation ID and the operator's token: nothing else of the client's
+     * request.
+     */
+    private static void passOn(HttpServletRequest request, RelayTokens.RelayToken token, HttpHeaders headers) {
         for (Enumeration<String> accept = request.getHeaders(HttpHeaders.ACCEPT); accept.hasMoreElements(); ) {
             headers.add(HttpHeaders.ACCEPT, accept.nextElement());
         }
@@ -129,6 +139,7 @@ public class DeliveryRelay implements DisposableBean {
         if (correlationId != null) {
             headers.set(CorrelationIdFilter.HEADER, correlationId);
         }
+        headers.setBearerAuth(token.value());
     }
 
     /**
@@ -207,13 +218,15 @@ public class DeliveryRelay implements DisposableBean {
         }
     }
 
-    private static void logRelayed(String route, HttpMethod method, Relayed relayed, Duration duration) {
+    private static void logRelayed(
+            String route, HttpMethod method, Relayed relayed, boolean tokenRefreshed, Duration duration) {
         Level level = relayed.outcome().failed ? Level.WARN : Level.INFO;
         LoggingEventBuilder line = log.atLevel(level)
                 .addKeyValue("route", route)
                 .addKeyValue("httpMethod", method.name())
                 .addKeyValue("status", relayed.status())
                 .addKeyValue("durationMs", duration.toMillis())
+                .addKeyValue("tokenRefreshed", tokenRefreshed)
                 .addKeyValue(
                         "outcome",
                         relayed.outcome().name().toLowerCase(Locale.ROOT).replace('_', '-'));

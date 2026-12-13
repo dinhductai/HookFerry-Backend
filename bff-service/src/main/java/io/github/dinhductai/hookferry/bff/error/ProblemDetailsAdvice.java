@@ -1,7 +1,9 @@
 package io.github.dinhductai.hookferry.bff.error;
 
 import io.github.dinhductai.hookferry.bff.delivery.InvalidQueryStringException;
+import io.github.dinhductai.hookferry.bff.delivery.ProviderUnavailableException;
 import io.github.dinhductai.hookferry.bff.delivery.RelayAbortedException;
+import io.github.dinhductai.hookferry.bff.delivery.SessionEndedException;
 import io.github.dinhductai.hookferry.bff.delivery.UpstreamFailedException;
 import jakarta.servlet.http.HttpServletRequest;
 import org.jspecify.annotations.Nullable;
@@ -37,6 +39,22 @@ class ProblemDetailsAdvice extends ResponseEntityExceptionHandler {
                 HttpStatus.BAD_REQUEST,
                 "invalid-query-string",
                 "The query string must be percent-encoded as RFC 3986 requires.",
+                request);
+    }
+
+    /** Keycloak refused to refresh the session's tokens, and the BFF ended the session (M1-4): sign in again. */
+    @ExceptionHandler(SessionEndedException.class)
+    ResponseEntity<ProblemDetail> sessionEnded(SessionEndedException ended, HttpServletRequest request) {
+        return Problems.response(HttpStatus.UNAUTHORIZED, "unauthenticated", "Sign in to use the dashboard.", request);
+    }
+
+    /** Keycloak could not refresh the session's tokens (M1-4); the session is kept. Already logged. */
+    @ExceptionHandler(ProviderUnavailableException.class)
+    ResponseEntity<ProblemDetail> providerUnavailable(ProviderUnavailableException failed, HttpServletRequest request) {
+        return Problems.response(
+                HttpStatus.SERVICE_UNAVAILABLE,
+                "provider-unavailable",
+                "The sign-in provider is unavailable. Try again later.",
                 request);
     }
 
