@@ -15,9 +15,9 @@ from datetime import datetime, timezone
 from typing import Optional
 from urllib.parse import urlencode
 
-from .browser import sign_in
+from .browser import SignInError, sign_in
 from .checks_auth import DASHBOARD_PASSWORD_NAME, DASHBOARD_USER, expected_issuer, register_secret
-from .context import Context
+from .context import Abort, Context
 from .httpraw import request
 from .poll import WaitTimeout, wait_until
 from .secret_values import generate_token
@@ -158,7 +158,10 @@ def keycloak_down(ctx: Context, accept, delivered, wait_stopped, wait_health) ->
     password = ctx.redactor.secrets.get(DASHBOARD_PASSWORD_NAME)
     # A new session, so its token lasts 5 minutes, longer than the BFF's 60 seconds of refresh margin; its first
     # request has Delivery fetch Keycloak's keys, if it had not yet.
-    browser = sign_in(ctx.dashboard, DASHBOARD_USER, password).browser if password else None
+    try:
+        browser = sign_in(ctx.dashboard, DASHBOARD_USER, password).browser if password else None
+    except SignInError as error:
+        raise Abort(f"the dashboard user could not sign in before Keycloak was stopped: {error}") from error
     warm = browser.send("GET", DASHBOARD_EVENTS).status if browser else None
     ctx.docker.run(["stop", keycloak])
     try:

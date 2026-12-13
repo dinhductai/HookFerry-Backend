@@ -30,7 +30,7 @@ from .checks_tokens import (INGESTION_VIEW, TOKEN_PATH, UNAUTHENTICATED, claims_
                             service_token)
 from .context import Abort, Context
 from .httpraw import Response, request
-from .poll import ConditionBroken, holds_for, wait_until
+from .poll import ConditionBroken, WaitTimeout, holds_for, wait_until
 from .secret_values import generate_password
 
 ADMIN_NEW_PASSWORD_NAME = "KEYCLOAK_ADMIN_NEW_PASSWORD"
@@ -276,9 +276,15 @@ def run_dashboard_token_checks(ctx: Context) -> None:
     try:
         _admin_password(ctx)
     except (Abort, SignInError) as error:
-        ctx.report.check("R3", f"{ADMIN} completes the first sign-in on the admin port", False, str(error))
+        ctx.report.check("A6", f"{ADMIN} completes the first sign-in on the admin port, choosing a new password", False,
+                         str(error))
         return
-    with _roleless_user(ctx) as roleless_password:
-        check_delivery_tokens(ctx, roleless_password)
-        check_roleless_sign_in(ctx, roleless_password)
-    check_refresh_and_revocation(ctx)
+    ctx.report.check("A6", f"{ADMIN} completes the first sign-in on the admin port, choosing a new password", True)
+    try:
+        with _roleless_user(ctx) as roleless_password:
+            check_delivery_tokens(ctx, roleless_password)
+            check_roleless_sign_in(ctx, roleless_password)
+        check_refresh_and_revocation(ctx)
+    except (Abort, SignInError, WaitTimeout) as error:
+        # Reported, not raised: the later phases need no change these checks make, and each one is undone in a finally.
+        ctx.report.check("R6", "the operator's token checks could finish", False, f"{type(error).__name__}: {error}")
