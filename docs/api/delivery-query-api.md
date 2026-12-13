@@ -6,10 +6,12 @@ The OpenAPI 3.1 document at `/v3/api-docs` (JSON) and `/v3/api-docs.yaml` (YAML)
 
 ## Access
 
-- Run from the IDE: on Delivery's own port, `127.0.0.1:8093`.
+- Run from the IDE: on Delivery's own port, `127.0.0.1:8093`, with a token from a running Keycloak.
 - In containers (S13): only through the edge's dashboard listener, `127.0.0.1:8080` by default. The edge routes exactly `GET` and `HEAD` for `/api/delivery/events` and `/api/delivery/events/{eventId}` (one path segment), streams the answers, and refuses any `Host` but `localhost` and `127.0.0.1`. Delivery publishes no port.
-- **No authentication yet.** This is a Walking Skeleton limitation: these endpoints must not be reachable by anyone else before authentication and authorization arrive (M1-4: the BFF, with the role `hookferry-admin`). The edge's dashboard listener stays on loopback until then; on a VPS, use an SSH tunnel.
-- Through the edge, only the BFF reaches these two routes (M1-1, [ADR 0007](../adr/0007-the-bff-relays-the-dashboard-api-to-delivery.md)). `/v3/api-docs`, `/v3/api-docs.yaml` and every other Delivery path get the edge's or the BFF's `404`. Delivery is on Compose's `default` network only, where Management, Ingestion and the BFF can still reach it directly (TD-46).
+- **A Keycloak access token is required** (M1-4, [ADR 0010](../adr/0010-service-accounts-for-the-internal-api.md)): `Authorization: Bearer <token>`, never in a query or form parameter. Delivery checks it as an OAuth2 resource server: the signature against the realm's keys (fetched from `HOOKFERRY_JWK_SET_URI`, cached), the issuer `HOOKFERRY_ISSUER_URI` (the public one), the audience `hookferry-delivery`, and the expiry and not-before times with 30 seconds of skew. Then the realm role `hookferry-admin` from `realm_access.roles` is required; a scope grants nothing. The OpenAPI documents need the same.
+  - In practice the token is the operator's, which the BFF relays from the session (and refreshes) on every request it passes on. A service account's token names Management, never Delivery, and is refused.
+  - Only `GET /actuator/health` and its groups are open, and the RFC 9728 metadata at `/.well-known/oauth-protected-resource`, which Spring Security 7 serves to anyone (Delivery's own address and `bearer_methods_supported` only). Every other path is refused: `401` without a valid token, `403` with one. Within `/api/delivery/**` a caller with the role gets Spring MVC's own `404` and `405`; anyone else gets the refusal only.
+- Through the edge, only the BFF reaches these two routes (M1-1, [ADR 0007](../adr/0007-the-bff-relays-the-dashboard-api-to-delivery.md)). `/v3/api-docs`, `/v3/api-docs.yaml` and every other Delivery path get the edge's or the BFF's `404`. Delivery is on Compose's `default` network only, where Management, Ingestion and the BFF can still reach it directly, but none of them holds an operator's token but the BFF (TD-46, partly resolved).
 - Through the edge, another method gets the edge's `405` Problem Details with `Allow: GET, HEAD` before reaching Delivery, and every answer also carries the dashboard's security headers (`Content-Security-Policy` and others). Delivery's own answers, errors included, pass through unchanged. If Delivery is down, the edge answers `502` with the type `urn:hookferry:problem:upstream-unavailable`.
 - No CORS: a browser on another origin cannot read the answers.
 - Every answer, errors included, carries `Cache-Control: no-store` and an `X-Correlation-ID`. Requests that Tomcat refuses while parsing them, such as a path with an encoded slash or NUL or an unencoded `{`, get Tomcat's own HTML `400` without either.
@@ -103,10 +105,13 @@ RFC 9457 Problem Details, `application/problem+json`, with `type`, `title`, `sta
 
 | Status | `type` | When |
 | --- | --- | --- |
+| 401 | `urn:hookferry:problem:unauthenticated` | No token, or one that fails a check; with `WWW-Authenticate: Bearer` and no reason (the reason's type is logged at DEBUG, never the token) |
+| 403 | `urn:hookferry:problem:forbidden` | A valid token without the role `hookferry-admin`, or any token on a path outside the API |
+| 503 | `urn:hookferry:problem:token-keys-unavailable` | Keycloak's keys could not be fetched to check the token; logged as a warning. Retry later |
 | 400 | `urn:hookferry:problem:invalid-limit` | `limit` is malformed, empty, repeated or out of range |
 | 400 | `urn:hookferry:problem:invalid-event-id` | The event ID is not a UUID in its 8-4-4-4-12 form |
 | 404 | `urn:hookferry:problem:event-not-found` | No event with this ID is stored |
-| 404, 405, 406 | `urn:hookferry:problem:not-found`, `method-not-allowed`, `not-acceptable` | Another path, method or media type |
+| 404, 405, 406 | `urn:hookferry:problem:not-found`, `method-not-allowed`, `not-acceptable` | Another path under `/api/delivery/`, method or media type, for a caller with the role |
 | 503 | `urn:hookferry:problem:storage-unavailable` | Delivery's database cannot be reached or a statement times out |
 | 500 | `urn:hookferry:problem:internal-server-error` | Anything else, logged once without messages |
 
