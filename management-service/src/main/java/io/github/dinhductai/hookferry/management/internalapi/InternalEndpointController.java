@@ -23,7 +23,7 @@ class InternalEndpointController {
 
     @GetMapping("/ingestion/endpoints")
     EndpointList<IngestionEndpointView> ingestionEndpoints() {
-        return new EndpointList<>(views.ingestionViews());
+        return views.ingestionViews();
     }
 
     @GetMapping("/ingestion/endpoints/{endpointId}")
@@ -33,7 +33,7 @@ class InternalEndpointController {
 
     @GetMapping("/delivery/endpoints")
     EndpointList<DeliveryEndpointView> deliveryEndpoints() {
-        return new EndpointList<>(views.deliveryViews());
+        return views.deliveryViews();
     }
 
     @GetMapping("/delivery/endpoints/{endpointId}")

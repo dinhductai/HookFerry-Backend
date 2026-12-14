@@ -42,6 +42,7 @@ import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.system.CapturedOutput;
 import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.boot.test.web.server.LocalServerPort;
+import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.testcontainers.junit.jupiter.Container;
@@ -89,6 +90,9 @@ class InternalApiIntegrationTest {
 
     /** Ingestion's service-account token, with the scope config.read. */
     private final String token = TestTokens.serviceAccountToken();
+
+    @Autowired
+    JdbcClient jdbc;
 
     @Autowired
     private ProjectRepository projects;
@@ -148,6 +152,17 @@ class InternalApiIntegrationTest {
                 .contains("ACTIVE", "DELETED");
         assertThat(entry(response.body(), ACTIVE_ID)).containsExactlyEntriesOf(expectedDeliveryView());
         assertThat(response.body()).doesNotContain("ingestToken", INGEST_TOKEN, INGEST_TOKEN_SHA256);
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {INGESTION_LIST, DELIVERY_LIST})
+    void listsCarryTheDatabasesConfigurationEpoch(String list) throws Exception {
+        HttpResponse<String> response = get(list, bearer(token));
+
+        assertThat(JsonPath.<String>read(response.body(), "$.configurationEpoch"))
+                .isEqualTo(configurationEpoch());
+        assertThat(JsonPath.<List<String>>read(response.body(), "$.endpoints[*].configurationEpoch"))
+                .containsOnly(configurationEpoch());
     }
 
     @Test
@@ -385,7 +400,7 @@ class InternalApiIntegrationTest {
         assertThat(POSTGRES.getLogs()).doesNotContain(token, INGEST_TOKEN);
     }
 
-    private static Map<String, Object> expectedIngestionView() {
+    private Map<String, Object> expectedIngestionView() {
         return orderedMap(
                 "endpointId",
                 ACTIVE_ID.toString(),
@@ -396,10 +411,12 @@ class InternalApiIntegrationTest {
                 "sourceType",
                 "GENERIC",
                 "ingestTokenSha256",
-                INGEST_TOKEN_SHA256);
+                INGEST_TOKEN_SHA256,
+                "configurationEpoch",
+                configurationEpoch());
     }
 
-    private static Map<String, Object> expectedDeliveryView() {
+    private Map<String, Object> expectedDeliveryView() {
         return orderedMap(
                 "endpointId",
                 ACTIVE_ID.toString(),
@@ -412,7 +429,16 @@ class InternalApiIntegrationTest {
                 "status",
                 "ACTIVE",
                 "destinationUrl",
-                LeakCheck.ACTIVE_DESTINATION);
+                LeakCheck.ACTIVE_DESTINATION,
+                "configurationEpoch",
+                configurationEpoch());
+    }
+
+    /** The epoch the migration created with this database. */
+    private String configurationEpoch() {
+        return jdbc.sql("select epoch::text from configuration_epoch")
+                .query(String.class)
+                .single();
     }
 
     private static Map<String, Object> orderedMap(Object... keysAndValues) {
