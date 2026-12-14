@@ -1,0 +1,45 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:hookferry:message:endpoint.changed:1",
+  "title": "endpoint.changed, schema version 1",
+  "description": "Published by Management through its outbox for every change to an endpoint, to the exchange hookferry.config with the routing key endpoint.changed. A hint only: it holds no setting, token or secret. Consumers fetch the endpoint's settings from Management's internal API and apply them only if the version is newer. Within version 1, fields are only ever added, and consumers ignore fields they don't know.",
+  "type": "object",
+  "required": ["schemaVersion", "messageId", "messageType", "occurredAt", "correlationId", "endpointId",
+    "configVersion"],
+  "properties": {
+    "schemaVersion": {
+      "type": "integer",
+      "const": 1
+    },
+    "messageId": {
+      "description": "Broker Message ID: one per outbox record, the same on every re-publish. Also the AMQP message_id.",
+      "type": "string",
+      "format": "uuid"
+    },
+    "messageType": {
+      "type": "string",
+      "const": "endpoint.changed"
+    },
+    "occurredAt": {
+      "description": "When Management committed the change.",
+      "type": "string",
+      "format": "date-time"
+    },
+    "correlationId": {
+      "description": "The admin request's correlation ID, also sent as the AMQP header x-correlation-id.",
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{1,64}$"
+    },
+    "endpointId": {
+      "description": "The endpoint that changed.",
+      "type": "string",
+      "format": "uuid"
+    },
+    "configVersion": {
+      "description": "The endpoint's config_version after the change.",
+      "type": "integer",
+      "minimum": 1
+    }
+  },
+  "additionalProperties": true
+}
