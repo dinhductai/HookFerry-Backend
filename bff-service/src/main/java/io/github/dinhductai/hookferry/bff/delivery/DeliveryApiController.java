@@ -1,5 +1,8 @@
 package io.github.dinhductai.hookferry.bff.delivery;
 
+import io.github.dinhductai.hookferry.bff.relay.ApiRelay;
+import io.github.dinhductai.hookferry.bff.relay.RelayTokens;
+import jakarta.annotation.PreDestroy;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import java.util.regex.Pattern;
@@ -33,12 +36,19 @@ class DeliveryApiController {
     /** A {@code %} that does not start an escape of two hexadecimal digits. */
     private static final Pattern BROKEN_ESCAPE = Pattern.compile("%(?![0-9A-Fa-f]{2})");
 
-    private final DeliveryRelay relay;
+    private final ApiRelay relay;
     private final RelayTokens tokens;
 
-    DeliveryApiController(DeliveryRelay relay, RelayTokens tokens) {
-        this.relay = relay;
+    DeliveryApiController(DeliveryApiProperties properties, RelayTokens tokens) {
+        this.relay = new ApiRelay(
+                "Delivery", properties.origin(), properties.connectTimeout(), properties.responseTimeout());
         this.tokens = tokens;
+    }
+
+    /** Aborts a request still in flight, so shutdown does not wait for Delivery. */
+    @PreDestroy
+    void stop() {
+        relay.destroy();
     }
 
     @RequestMapping(
@@ -46,7 +56,7 @@ class DeliveryApiController {
             method = {RequestMethod.GET, RequestMethod.HEAD})
     void events(HttpServletRequest request, HttpServletResponse response) {
         String pathAndQuery = EVENTS_PATH + queryToPassOn(request.getQueryString());
-        relay.relay("delivery-events", pathAndQuery, tokens.accessToken(request, response), request, response);
+        relay.relay("delivery-events", pathAndQuery, tokens.accessToken(request, response), null, request, response);
     }
 
     @RequestMapping(
@@ -57,6 +67,7 @@ class DeliveryApiController {
                 "delivery-event",
                 EVENTS_PATH + "/" + eventId,
                 tokens.accessToken(request, response),
+                null,
                 request,
                 response);
     }

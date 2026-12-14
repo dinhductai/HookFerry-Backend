@@ -1,7 +1,7 @@
-package io.github.dinhductai.hookferry.bff.delivery;
+package io.github.dinhductai.hookferry.bff.relay;
 
 import io.github.dinhductai.hookferry.bff.correlation.CorrelationIdFilter;
-import io.github.dinhductai.hookferry.bff.delivery.UpstreamFailedException.Failure;
+import io.github.dinhductai.hookferry.bff.relay.UpstreamFailedException.Failure;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import java.io.IOException;
@@ -12,6 +12,7 @@ import java.net.http.HttpClient;
 import java.net.http.HttpTimeoutException;
 import java.time.Duration;
 import java.util.Enumeration;
+import java.util.List;
 import java.util.Locale;
 import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
@@ -25,19 +26,21 @@ import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.client.ClientHttpResponse;
 import org.springframework.http.client.JdkClientHttpRequestFactory;
-import org.springframework.stereotype.Component;
 import org.springframework.web.client.ResourceAccessException;
 import org.springframework.web.client.RestClient;
 
 /**
- * Relays a request on one of the BFF's Delivery routes to Delivery's query API, and streams the answer back.
+ * Relays a request on one of the BFF's routes to a service's API, Delivery's query API or, since M1-5, Management's
+ * admin API, and streams the answer back. One instance per service.
  *
- * <p>Delivery gets a new request, never a copy of the client's: the same method, GET or HEAD; the URL the controller
- * built from the route; the client's {@code Accept}; the request's correlation ID; and, since M1-4, the operator's
- * access token as {@code Authorization: Bearer}. The client's cookies, {@code Authorization}, {@code Forwarded},
- * {@code X-Forwarded-*}, hop-by-hop and all other headers stay behind. The client gets Delivery's
- * status, {@code Content-Type}, {@code Content-Length} and body, and none of Delivery's other headers; the BFF's
- * filters add {@code X-Correlation-ID} and {@code Cache-Control: no-store}. Delivery's errors pass through unchanged.
+ * <p>The service gets a new request, never a copy of the client's: the same method; the URL the controller built from
+ * the route; the client's {@code Accept}; for a change, the body the controller read, its {@code Content-Type} and the
+ * client's {@code If-Match}; the request's correlation ID; and, since M1-4, the operator's access token as
+ * {@code Authorization: Bearer}. The client's cookies, {@code Authorization}, {@code Forwarded}, {@code X-Forwarded-*},
+ * hop-by-hop and all other headers stay behind. The client gets the service's status, {@code Content-Type},
+ * {@code Content-Length}, {@code ETag}, {@code Location} and body, and none of its other headers; the BFF's filters add
+ * {@code X-Correlation-ID} and {@code Cache-Control: no-store}. The service's errors pass through unchanged. Below,
+ * "Delivery" stands for whichever service the instance relays to.
  *
  * <p>The body is copied as it arrives, never held whole. Delivery's status and headers are sent on as soon as they
  * arrive, as the edge does, so a failure is answered only if it comes before them:
@@ -53,26 +56,33 @@ import org.springframework.web.client.RestClient;
  * whether the token was refreshed for it, with the correlation ID, and an error's class without its message. Never the
  * path, the query string, a header, a token or the body.
  */
-@Component
-public class DeliveryRelay implements DisposableBean {
+public class ApiRelay implements DisposableBean {
 
-    private static final Logger log = LoggerFactory.getLogger(DeliveryRelay.class);
+    private static final Logger log = LoggerFactory.getLogger(ApiRelay.class);
 
     private static final int BUFFER_SIZE = 8192;
 
     /** Deep enough for any real cause chain, and an end to one that loops. */
     private static final int MAX_CAUSES = 16;
 
+    private final String upstream;
     private final String origin;
     private final HttpClient httpClient;
     private final RestClient restClient;
 
-    public DeliveryRelay(DeliveryApiProperties properties) {
-        this.origin = properties.origin();
+    /**
+     * @param upstream the service's name, for the log and the BFF's own errors: {@code Delivery} or {@code Management}
+     * @param origin the service's {@code scheme://host:port}
+     * @param connectTimeout the longest wait for the connection
+     * @param responseTimeout the longest wait for the whole answer, body included
+     */
+    public ApiRelay(String upstream, String origin, Duration connectTimeout, Duration responseTimeout) {
+        this.upstream = upstream;
+        this.origin = origin;
         this.httpClient = HttpClient.newBuilder()
                 // HTTP/1.1 only: the JDK would otherwise offer Delivery an h2c upgrade on every plain-HTTP call.
                 .version(HttpClient.Version.HTTP_1_1)
-                .connectTimeout(properties.connectTimeout())
+                .connectTimeout(connectTimeout)
                 .followRedirects(HttpClient.Redirect.NEVER)
                 .build();
         JdkClientHttpRequestFactory requestFactory = new JdkClientHttpRequestFactory(httpClient);
@@ -80,7 +90,7 @@ public class DeliveryRelay implements DisposableBean {
         // Content-Length. The relay passes the body on as Delivery sends it, and asks for no encoding.
         requestFactory.enableCompression(false);
         // Spring applies it to the whole exchange: the status line, and then the body, which it closes on expiry.
-        requestFactory.setReadTimeout(properties.responseTimeout());
+        requestFactory.setReadTimeout(responseTimeout);
         this.restClient = RestClient.builder().requestFactory(requestFactory).build();
     }
 
@@ -91,24 +101,29 @@ public class DeliveryRelay implements DisposableBean {
      * @param pathAndQuery Delivery's path for the route, then the query string to pass on, if any; never the path the
      *     client sent
      * @param token the operator's access token, for Delivery's {@code Authorization} header
+     * @param body the request body the controller read and checked, or {@code null} for none
      * @throws UpstreamFailedException if Delivery sent no status line
      * @throws RelayAbortedException if Delivery's body broke off after its status line was sent on
      */
-    void relay(
+    public void relay(
             String route,
             String pathAndQuery,
             RelayTokens.RelayToken token,
+            byte @Nullable [] body,
             HttpServletRequest request,
             HttpServletResponse response) {
         long started = System.nanoTime();
         HttpMethod method = HttpMethod.valueOf(request.getMethod());
         Relayed relayed;
         try {
-            relayed = restClient
+            RestClient.RequestBodySpec spec = restClient
                     .method(method)
                     .uri(URI.create(origin + pathAndQuery))
-                    .headers(headers -> passOn(request, token, headers))
-                    .exchange((ignored, upstream) -> stream(upstream, method, response));
+                    .headers(headers -> passOn(request, token, body != null, headers));
+            if (body != null) {
+                spec = spec.body(body);
+            }
+            relayed = spec.exchange((ignored, answer) -> stream(answer, method, response));
         } catch (ResourceAccessException failure) {
             // Raised before the exchange function runs, or by it while reading the status line: either way, no
             // status line arrived. The function itself catches every later failure.
@@ -118,8 +133,8 @@ public class DeliveryRelay implements DisposableBean {
         }
         logRelayed(route, method, relayed, token.refreshed(), Duration.ofNanos(System.nanoTime() - started));
         switch (relayed.outcome()) {
-            case UNAVAILABLE -> throw new UpstreamFailedException(Failure.UNAVAILABLE);
-            case TIMEOUT -> throw new UpstreamFailedException(Failure.TIMEOUT);
+            case UNAVAILABLE -> throw new UpstreamFailedException(upstream, Failure.UNAVAILABLE);
+            case TIMEOUT -> throw new UpstreamFailedException(upstream, Failure.TIMEOUT);
             case BROKEN_OFF -> throw new RelayAbortedException();
             case COMPLETED, CLIENT_GONE -> {
                 // Answered, or no one left to answer.
@@ -128,12 +143,20 @@ public class DeliveryRelay implements DisposableBean {
     }
 
     /**
-     * The client's {@code Accept}, the request's correlation ID and the operator's token: nothing else of the client's
-     * request.
+     * The client's {@code Accept} and {@code If-Match}, the body's {@code Content-Type}, the request's correlation ID
+     * and the operator's token: nothing else of the client's request.
      */
-    private static void passOn(HttpServletRequest request, RelayTokens.RelayToken token, HttpHeaders headers) {
+    private static void passOn(
+            HttpServletRequest request, RelayTokens.RelayToken token, boolean hasBody, HttpHeaders headers) {
         for (Enumeration<String> accept = request.getHeaders(HttpHeaders.ACCEPT); accept.hasMoreElements(); ) {
             headers.add(HttpHeaders.ACCEPT, accept.nextElement());
+        }
+        for (Enumeration<String> ifMatch = request.getHeaders(HttpHeaders.IF_MATCH); ifMatch.hasMoreElements(); ) {
+            headers.add(HttpHeaders.IF_MATCH, ifMatch.nextElement());
+        }
+        String contentType = request.getContentType();
+        if (hasBody && contentType != null) {
+            headers.set(HttpHeaders.CONTENT_TYPE, contentType);
         }
         String correlationId = MDC.get(CorrelationIdFilter.MDC_KEY);
         if (correlationId != null) {
@@ -159,6 +182,12 @@ public class DeliveryRelay implements DisposableBean {
         long contentLength = headers.getContentLength();
         if (contentLength >= 0) {
             response.setContentLengthLong(contentLength);
+        }
+        for (String name : List.of(HttpHeaders.ETAG, HttpHeaders.LOCATION)) {
+            String value = headers.getFirst(name);
+            if (value != null) {
+                response.setHeader(name, value);
+            }
         }
         OutputStream client;
         try {
@@ -218,7 +247,7 @@ public class DeliveryRelay implements DisposableBean {
         }
     }
 
-    private static void logRelayed(
+    private void logRelayed(
             String route, HttpMethod method, Relayed relayed, boolean tokenRefreshed, Duration duration) {
         Level level = relayed.outcome().failed ? Level.WARN : Level.INFO;
         LoggingEventBuilder line = log.atLevel(level)
@@ -233,7 +262,7 @@ public class DeliveryRelay implements DisposableBean {
         if (relayed.errorType() != null) {
             line = line.addKeyValue("errorType", relayed.errorType());
         }
-        line.log("Relayed to Delivery");
+        line.log("Relayed to " + upstream);
     }
 
     private static boolean isTimeout(Throwable failure) {
