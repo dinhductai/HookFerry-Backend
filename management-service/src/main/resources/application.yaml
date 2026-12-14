@@ -38,6 +38,10 @@ hookferry:
     issuer-uri: ${HOOKFERRY_ISSUER_URI:http://hookferry.localhost:8080/auth/realms/hookferry}
     # The realm's signing keys, at Keycloak's address on the Compose network; fetched at the first token.
     jwk-set-uri: ${HOOKFERRY_JWK_SET_URI:http://keycloak:8080/auth/realms/hookferry/protocol/openid-connect/certs}
+  admin:
+    # The skeleton's allow-list, the same as Delivery's: a destination is saved only to one of these hosts (M1-5),
+    # and Delivery checks it again before every attempt. M1-6 replaces it with the SSRF guard.
+    allowed-destination-hosts: ${HOOKFERRY_DELIVERY_ALLOWED_HOSTS:localhost}
   dev-seed:
     # Off unless HOOKFERRY_DEV_SEED_ENABLED=true; then the token and destination are required.
     enabled: ${HOOKFERRY_DEV_SEED_ENABLED:false}

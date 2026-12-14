@@ -31,7 +31,8 @@ _BROKER_CLIENT = {"SPRING_RABBITMQ_HOST", "RABBITMQ_DEFAULT_USER", "RABBITMQ_DEF
 EXPECTED_VARIABLES = {
     "management-service": _SERVICE_COMMON | {"MANAGEMENT_DB_PASSWORD", "HOOKFERRY_DEV_SEED_ENABLED",
                                              "HOOKFERRY_DEV_SEED_TOKEN", "HOOKFERRY_DEV_SEED_DESTINATION",
-                                             "HOOKFERRY_ISSUER_URI", "HOOKFERRY_JWK_SET_URI"},
+                                             "HOOKFERRY_ISSUER_URI", "HOOKFERRY_JWK_SET_URI",
+                                             "HOOKFERRY_DELIVERY_ALLOWED_HOSTS"},
     "ingestion-service": _SERVICE_COMMON | _BROKER_CLIENT | {"INGESTION_DB_PASSWORD",
                                                              "SERVER_TOMCAT_REMOTEIP_INTERNAL_PROXIES",
                                                              "HOOKFERRY_INGESTION_CLIENT_SECRET"},

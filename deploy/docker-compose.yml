@@ -135,6 +135,8 @@ services:
       dockerfile: management-service/Dockerfile
     mem_limit: ${HOOKFERRY_MANAGEMENT_MEMORY:-512m}
     environment:
+      # The admin API saves a destination only to a host Delivery allows too (M1-5).
+      HOOKFERRY_DELIVERY_ALLOWED_HOSTS: ${HOOKFERRY_DELIVERY_ALLOWED_HOSTS:-localhost}
       SERVER_ADDRESS: 0.0.0.0
       SERVER_PORT: "8080"
       SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/hookferry_management
