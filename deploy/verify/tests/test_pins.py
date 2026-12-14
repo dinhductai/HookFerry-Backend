@@ -68,6 +68,7 @@ class ConsistencyTest(unittest.TestCase):
         self.assertEqual(sorted(p.file for p in problems), [
             "delivery-service/src/test/java/io/github/dinhductai/hookferry/delivery/TestBroker.java",
             "ingestion-service/src/test/java/io/github/dinhductai/hookferry/ingestion/TestBroker.java",
+            "management-service/src/test/java/io/github/dinhductai/hookferry/management/TestBroker.java",
         ])
 
     def test_an_unpinned_image_and_diverging_service_dockerfiles_are_problems(self):
