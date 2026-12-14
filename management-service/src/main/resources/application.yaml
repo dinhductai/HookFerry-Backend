@@ -44,6 +44,14 @@ management:
       # broker must not turn its health DOWN; waiting notifications stay in change_outbox.
       enabled: false
 
+springdoc:
+  # The OpenAPI description of the admin API only, at /v3/api-docs (JSON) and /v3/api-docs.yaml, for the operator's
+  # token like the API itself (M1-5). There is no Swagger UI. The internal API keeps its Markdown contract.
+  api-docs:
+    enabled: true
+  paths-to-match: /api/management/**
+  writer-with-order-by-keys: true
+
 logging:
   structured:
     format:

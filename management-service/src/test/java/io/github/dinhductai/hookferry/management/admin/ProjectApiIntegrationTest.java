@@ -11,6 +11,7 @@ import io.github.dinhductai.hookferry.management.endpoint.EndpointSettings;
 import io.github.dinhductai.hookferry.management.endpoint.EndpointStatus;
 import io.github.dinhductai.hookferry.management.endpoint.SourceType;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Test;
@@ -155,5 +156,27 @@ class ProjectApiIntegrationTest {
         AdminApi.Answer created = api().send("POST", "/api/management/projects", null, "{\"name\":\"" + name + "\"}");
         assertThat(created.status()).isEqualTo(201);
         return JsonPath.read(created.body(), "$.id");
+    }
+
+    @Test
+    void describesTheAdminApiInOpenApiForTheOperator() throws Exception {
+        AdminApi.Answer document = new AdminApi(port).send("GET", "/v3/api-docs", null, null);
+
+        assertThat(document.status()).isEqualTo(200);
+        assertThat((String) JsonPath.read(document.body(), "$.openapi")).isEqualTo("3.1.0");
+        Map<String, Object> paths = JsonPath.read(document.body(), "$.paths");
+        assertThat(paths.keySet())
+                .containsExactlyInAnyOrder(
+                        "/api/management/projects",
+                        "/api/management/projects/{projectId}",
+                        "/api/management/projects/{projectId}/endpoints",
+                        "/api/management/endpoints/{endpointId}",
+                        "/api/management/endpoints/{endpointId}/disable",
+                        "/api/management/endpoints/{endpointId}/enable",
+                        "/api/management/endpoints/{endpointId}/rotate-token");
+        List<String> required = JsonPath.read(document.body(), "$.components.schemas.EndpointView.required");
+        assertThat(required)
+                .containsExactlyInAnyOrder(
+                        "id", "projectId", "name", "sourceType", "status", "ingestToken", "destinationUrl", "version");
     }
 }
