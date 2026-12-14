@@ -271,10 +271,26 @@ SHELL_RECHECKS_ON_VISIBLE = re.compile(r"""addEventListener\(\s*["'`]visibilityc
 OPERATIONS_CANCELS_ON_REFUSAL = re.compile(r"""cancelQueries\([^)]*revert:\s*(?:!1|false)""")
 
 
+# A chunk names another as assets/x.js, or ./x.js beside itself.
+SCRIPT_NAME = re.compile(r"(?:assets/|\./)([A-Za-z0-9_.-]+\.js)")
+MAX_SCRIPTS = 200
+
+
 def scripts_of(page, html_or_entry: str, prefix: str) -> str:
-    """The code of every script a page or a remote entry names, under `prefix`."""
-    names = sorted(set(re.findall(r"assets/[A-Za-z0-9_.-]+\.js", html_or_entry)))
-    return "".join(page(prefix + name).body.decode("utf-8", "replace") for name in names)
+    """The code of every script a page or a remote entry reaches under `prefix`, following the scripts each script
+    names, since a Mini App's own code sits a chunk or two behind its remote entry. At most 200 scripts."""
+    seen: set[str] = set()
+    pending = sorted({"assets/" + name for name in SCRIPT_NAME.findall(html_or_entry)})
+    code = []
+    while pending and len(seen) < MAX_SCRIPTS:
+        name = pending.pop()
+        if name in seen:
+            continue
+        seen.add(name)
+        script = page(prefix + name).body.decode("utf-8", "replace")
+        code.append(script)
+        pending.extend(sorted({"assets/" + found for found in SCRIPT_NAME.findall(script)} - seen))
+    return "".join(code)
 
 
 def check_session_scoped_data(ctx: Context) -> None:
