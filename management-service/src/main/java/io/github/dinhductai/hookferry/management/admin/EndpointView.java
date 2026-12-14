@@ -11,7 +11,7 @@ import java.util.UUID;
  *
  * @param version the endpoint's config_version, also its ETag
  */
-record EndpointView(
+public record EndpointView(
         UUID id,
         UUID projectId,
         String name,
