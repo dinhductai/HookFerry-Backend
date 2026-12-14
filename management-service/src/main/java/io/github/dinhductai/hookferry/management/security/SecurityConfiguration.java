@@ -15,8 +15,10 @@ import org.springframework.security.web.authentication.AuthenticationEntryPointF
 
 /**
  * Stateless and deny-by-default: every path needs a rule below, and anything else is refused, with 401 without
- * credentials and 403 with them. The only credential is a Keycloak service-account token (M1-4): Ingestion's and
- * Delivery's, with the scope {@code config.read}.
+ * credentials and 403 with them. Two Keycloak tokens are accepted ({@link TokenAuthorities}): a service account's
+ * (Ingestion's and Delivery's, M1-4), with the scope {@code config.read}, for the internal API; and the operator's,
+ * relayed by the BFF, with the realm role {@code hookferry-admin}, for the admin API and its OpenAPI description
+ * (M1-5).
  */
 @Configuration(proxyBeanMethods = false)
 class SecurityConfiguration {
@@ -30,6 +32,14 @@ class SecurityConfiguration {
 
     /** The authority Spring Security makes of the token's scope {@code config.read}. */
     static final String CONFIG_READ = "SCOPE_config.read";
+
+    /** The realm role every dashboard API needs. */
+    static final String ADMIN_ROLE = "hookferry-admin";
+
+    /** The admin API, which the BFF relays under the same path, and its OpenAPI description. */
+    private static final String[] ADMIN_API = {
+        "/api/management/**", "/v3/api-docs", "/v3/api-docs.yaml", "/v3/api-docs/**"
+    };
 
     @Bean
     JwtDecoder jwtDecoder(TokenProperties tokens) {
@@ -50,7 +60,7 @@ class SecurityConfiguration {
                 // A Bearer token in the Authorization header only, never in a query or form parameter. A token that
                 // fails a check is answered like no token: 401, without saying which check failed.
                 .oauth2ResourceServer(resourceServer -> resourceServer
-                        .jwt(jwt -> {})
+                        .jwt(jwt -> jwt.jwtAuthenticationConverter(TokenAuthorities.authentication()))
                         .authenticationEntryPoint(problemDetails)
                         .accessDeniedHandler(problemDetails)
                         .withObjectPostProcessor(answerFailuresWith(problemDetails)))
@@ -64,6 +74,8 @@ class SecurityConfiguration {
                         .permitAll()
                         .requestMatchers(HttpMethod.GET, INTERNAL_API)
                         .hasAuthority(CONFIG_READ)
+                        .requestMatchers(ADMIN_API)
+                        .hasRole(ADMIN_ROLE)
                         .anyRequest()
                         .denyAll());
         return http.build();
