@@ -41,7 +41,7 @@ EXPECTED_VARIABLES = {
                                                             "HOOKFERRY_DELIVERY_CLIENT_SECRET", "HOOKFERRY_ISSUER_URI",
                                                             "HOOKFERRY_JWK_SET_URI"},
     # No database or broker: where Delivery is, and since M1-3 its sign-in through Keycloak and its sessions in Redis.
-    "bff-service": {"SERVER_ADDRESS", "SERVER_PORT", "HOOKFERRY_DELIVERY_URL", "HOOKFERRY_ISSUER_URI",
+    "bff-service": {"SERVER_ADDRESS", "SERVER_PORT", "HOOKFERRY_DELIVERY_URL", "HOOKFERRY_MANAGEMENT_URL", "HOOKFERRY_ISSUER_URI",
                     "HOOKFERRY_DASHBOARD_URL", "HOOKFERRY_BFF_CLIENT_SECRET", "HOOKFERRY_REDIS_HOST", "REDIS_PASSWORD",
                     "HOOKFERRY_SESSION_IDLE_TIMEOUT", "HOOKFERRY_SESSION_ABSOLUTE_TIMEOUT", "HOOKFERRY_COOKIE_SECURE"},
     # Redis (M1-3): its password only, under the name redis-cli reads.

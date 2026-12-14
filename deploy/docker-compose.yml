@@ -248,6 +248,8 @@ services:
       dockerfile: bff-service/Dockerfile
     mem_limit: ${HOOKFERRY_BFF_MEMORY:-512m}
     environment:
+      # Management's admin API, relayed at /api/management/** (M1-5).
+      HOOKFERRY_MANAGEMENT_URL: http://management-service:8080
       SERVER_ADDRESS: 0.0.0.0
       SERVER_PORT: "8080"
       HOOKFERRY_DELIVERY_URL: http://delivery-service:8080

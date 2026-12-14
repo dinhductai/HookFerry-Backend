@@ -1,6 +1,7 @@
 package io.github.dinhductai.hookferry.bff.error;
 
 import io.github.dinhductai.hookferry.bff.delivery.InvalidQueryStringException;
+import io.github.dinhductai.hookferry.bff.management.BodyTooLargeException;
 import io.github.dinhductai.hookferry.bff.relay.ProviderUnavailableException;
 import io.github.dinhductai.hookferry.bff.relay.RelayAbortedException;
 import io.github.dinhductai.hookferry.bff.relay.SessionEndedException;
@@ -40,6 +41,13 @@ class ProblemDetailsAdvice extends ResponseEntityExceptionHandler {
                 "invalid-query-string",
                 "The query string must be percent-encoded as RFC 3986 requires.",
                 request);
+    }
+
+    /** A body to relay to Management is over the BFF's limit (M1-5). */
+    @ExceptionHandler(BodyTooLargeException.class)
+    ResponseEntity<ProblemDetail> bodyTooLarge(BodyTooLargeException tooLarge, HttpServletRequest request) {
+        return Problems.response(
+                HttpStatus.CONTENT_TOO_LARGE, "payload-too-large", "The request body is too large.", request);
     }
 
     /** Keycloak refused to refresh the session's tokens, and the BFF ended the session (M1-4): sign in again. */
