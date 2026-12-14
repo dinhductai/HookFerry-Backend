@@ -261,8 +261,55 @@ def check_shell_sign_in(ctx: Context) -> None:
     ctx.report.check("L10", "the Shell no longer passes the placeholder session", scripts and not PLACEHOLDER_SESSION.search(code))
 
 
+# --------------------------------------------------------------------------------------------------------------------
+# R8: protected data stays within the session (HookFerry-Frontend M1-4)
+
+
+# The Shell asks the BFF again when the tab is shown, and Operations aborts its requests after a 401 or 403, keeping
+# the state it set. Both survive minification: event and method names are strings or properties.
+SHELL_RECHECKS_ON_VISIBLE = re.compile(r"""addEventListener\(\s*["'`]visibilitychange["'`]""")
+OPERATIONS_CANCELS_ON_REFUSAL = re.compile(r"""cancelQueries\([^)]*revert:\s*(?:!1|false)""")
+
+
+# A chunk names another as assets/x.js, or ./x.js beside itself.
+SCRIPT_NAME = re.compile(r"(?:assets/|\./)([A-Za-z0-9_.-]+\.js)")
+MAX_SCRIPTS = 200
+
+
+def scripts_of(page, html_or_entry: str, prefix: str) -> str:
+    """The code of every script a page or a remote entry reaches under `prefix`, following the scripts each script
+    names, since a Mini App's own code sits a chunk or two behind its remote entry. At most 200 scripts."""
+    seen: set[str] = set()
+    pending = sorted({"assets/" + name for name in SCRIPT_NAME.findall(html_or_entry)})
+    code = []
+    while pending and len(seen) < MAX_SCRIPTS:
+        name = pending.pop()
+        if name in seen:
+            continue
+        seen.add(name)
+        script = page(prefix + name).body.decode("utf-8", "replace")
+        code.append(script)
+        pending.extend(sorted({"assets/" + found for found in SCRIPT_NAME.findall(script)} - seen))
+    return "".join(code)
+
+
+def check_session_scoped_data(ctx: Context) -> None:
+    """The pinned frontend's builds hold the M1-4 behaviour; what it does is covered by its Vitest tests."""
+    def page(target: str):
+        return request(ctx.dashboard, "GET", target, host=f"{ISSUER_HOST}:{ctx.dashboard}")
+
+    shell = scripts_of(page, page("/").body.decode("utf-8", "replace"), "/")
+    operations = scripts_of(page, page("/apps/operations/remoteEntry.js").body.decode("utf-8", "replace"),
+                            "/apps/operations/")
+    ctx.report.check("R8", "the Shell checks the session again when the tab is shown",
+                     bool(SHELL_RECHECKS_ON_VISIBLE.search(shell)), f"{len(shell)} characters of script")
+    ctx.report.check("R8", "Operations aborts its requests in flight after a 401 or 403",
+                     bool(OPERATIONS_CANCELS_ON_REFUSAL.search(operations)), f"{len(operations)} characters of script")
+
+
 def run_login_checks(ctx: Context, state_dir: Path) -> None:
     check_shell_sign_in(ctx)
+    check_session_scoped_data(ctx)
     check_unauthenticated(ctx)
     browser = check_sign_in(ctx)
     check_csrf_and_sign_out(ctx, browser)
