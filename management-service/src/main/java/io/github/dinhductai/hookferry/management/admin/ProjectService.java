@@ -3,6 +3,7 @@ package io.github.dinhductai.hookferry.management.admin;
 import io.github.dinhductai.hookferry.management.endpoint.EndpointRepository;
 import io.github.dinhductai.hookferry.management.endpoint.Project;
 import io.github.dinhductai.hookferry.management.endpoint.ProjectRepository;
+import io.github.dinhductai.hookferry.management.notification.ChangeOutbox;
 import java.util.List;
 import java.util.UUID;
 import org.jspecify.annotations.Nullable;
@@ -15,10 +16,12 @@ public class ProjectService {
 
     private final ProjectRepository projects;
     private final EndpointRepository endpoints;
+    private final ChangeOutbox changes;
 
-    public ProjectService(ProjectRepository projects, EndpointRepository endpoints) {
+    public ProjectService(ProjectRepository projects, EndpointRepository endpoints, ChangeOutbox changes) {
         this.projects = projects;
         this.endpoints = endpoints;
+        this.changes = changes;
     }
 
     @Transactional(readOnly = true)
@@ -51,7 +54,7 @@ public class ProjectService {
         if (projects.markDeleted(id, expectedVersion).isEmpty()) {
             throw refusal(id);
         }
-        endpoints.markAllDeletedInProject(id);
+        endpoints.markAllDeletedInProject(id).forEach(changes::record);
     }
 
     /** Why a conditional change found no row: the project is gone (404), or at another version (412). */

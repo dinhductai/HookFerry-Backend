@@ -18,6 +18,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.web.server.LocalServerPort;
+import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.testcontainers.junit.jupiter.Container;
@@ -54,6 +55,9 @@ class EndpointApiIntegrationTest {
 
     @Autowired
     EndpointRepository endpoints;
+
+    @Autowired
+    JdbcClient jdbc;
 
     private String projectId;
 
@@ -184,6 +188,39 @@ class EndpointApiIntegrationTest {
             assertThat(endpoint.status()).isEqualTo(EndpointStatus.DELETED);
             assertThat(endpoint.configVersion()).isEqualTo(2);
         });
+    }
+
+    @Test
+    void everyChangeRecordsANotificationWithTheNewVersion() throws Exception {
+        String id = idOf(create("Orders", DESTINATION));
+        String path = "/api/management/endpoints/" + id;
+        api().send("POST", path + "/disable", "\"1\"", null);
+        api().send("POST", path + "/rotate-token", "\"2\"", null);
+        api().send("DELETE", path, "\"3\"", null);
+
+        List<String> notifications = jdbc.sql("""
+                        select config_version || ' ' || (correlation_id <> '') || ' ' || (last_error is null)
+                        from change_outbox where endpoint_id = :id order by config_version
+                        """)
+                .param("id", UUID.fromString(id))
+                .query(String.class)
+                .list();
+
+        assertThat(notifications).containsExactly("1 true true", "2 true true", "3 true true", "4 true true");
+    }
+
+    @Test
+    void aRefusedChangeRecordsNoNotification() throws Exception {
+        String id = idOf(create("Orders", DESTINATION));
+
+        api().send("PATCH", "/api/management/endpoints/" + id, "\"1\"", "{\"destinationUrl\":\"ftp://localhost/\"}");
+        api().send("POST", "/api/management/endpoints/" + id + "/disable", "\"7\"", null);
+
+        assertThat(jdbc.sql("select count(*) from change_outbox where endpoint_id = :id")
+                        .param("id", UUID.fromString(id))
+                        .query(Long.class)
+                        .single())
+                .isEqualTo(1);
     }
 
     @Test

@@ -78,7 +78,7 @@ class EndpointRepositoryIntegrationTest {
         assertThat(jdbc.sql("select version from flyway_schema_history where success")
                         .query(String.class)
                         .list())
-                .containsExactly("1", "2");
+                .containsExactly("1", "2", "3");
     }
 
     @Test

@@ -6,6 +6,7 @@ import io.github.dinhductai.hookferry.management.endpoint.EndpointSettings;
 import io.github.dinhductai.hookferry.management.endpoint.EndpointStatus;
 import io.github.dinhductai.hookferry.management.endpoint.ProjectRepository;
 import io.github.dinhductai.hookferry.management.endpoint.SourceType;
+import io.github.dinhductai.hookferry.management.notification.ChangeOutbox;
 import java.util.List;
 import java.util.UUID;
 import java.util.function.UnaryOperator;
@@ -14,8 +15,9 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 /**
- * The admin API's endpoint operations (FR-6, FR-7). Every change checks the version the caller read and raises the
- * endpoint's config_version, so the services' copies apply it (architecture: configuration changes, B3). A deleted
+ * The admin API's endpoint operations (FR-6, FR-7). Every change checks the version the caller read, raises the
+ * endpoint's config_version and records an {@code endpoint.changed} notification in the same transaction, so the
+ * services' copies apply it within about a second, or at their next reconciliation (architecture: B3). A deleted
  * endpoint is a tombstone: the API no longer shows or changes it.
  */
 @Service
@@ -23,11 +25,17 @@ public class EndpointService {
 
     private final EndpointRepository endpoints;
     private final ProjectRepository projects;
+    private final ChangeOutbox changes;
     private final Destinations destinations;
 
-    public EndpointService(EndpointRepository endpoints, ProjectRepository projects, AdminProperties properties) {
+    public EndpointService(
+            EndpointRepository endpoints,
+            ProjectRepository projects,
+            ChangeOutbox changes,
+            AdminProperties properties) {
         this.endpoints = endpoints;
         this.projects = projects;
+        this.changes = changes;
         this.destinations = new Destinations(properties.allowedDestinationHosts());
     }
 
@@ -50,14 +58,16 @@ public class EndpointService {
         String validName = Names.require(name);
         String validDestination = destinations.require(destinationUrl);
         requireProject(projectId);
-        return EndpointView.of(endpoints.insert(new EndpointSettings(
+        Endpoint created = endpoints.insert(new EndpointSettings(
                 UUID.randomUUID(),
                 projectId,
                 validName,
                 SourceType.GENERIC,
                 EndpointStatus.ACTIVE,
                 IngestTokens.next(),
-                validDestination)));
+                validDestination));
+        changes.record(created);
+        return EndpointView.of(created);
     }
 
     /** Changes the name, the destination, or both; a value left out stays as it is. */
@@ -112,11 +122,12 @@ public class EndpointService {
             throw RequestRefusedException.versionMismatch();
         }
         EndpointSettings next = changed.apply(settingsOf(current));
-        return endpoints
+        Endpoint stored = endpoints
                 .update(next, expectedVersion)
-                .map(EndpointView::of)
                 // Changed between the read and the conditional update.
                 .orElseThrow(RequestRefusedException::versionMismatch);
+        changes.record(stored);
+        return EndpointView.of(stored);
     }
 
     private Endpoint live(UUID id) {
