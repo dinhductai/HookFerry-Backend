@@ -71,11 +71,14 @@ class EndpointRepositoryIntegrationTest {
                         "endpoint.updated_at timestamp with time zone NO",
                         "project.id uuid NO",
                         "project.name character varying NO",
-                        "project.created_at timestamp with time zone NO");
+                        "project.created_at timestamp with time zone NO",
+                        "project.version bigint NO",
+                        "project.deleted boolean NO",
+                        "project.updated_at timestamp with time zone NO");
         assertThat(jdbc.sql("select version from flyway_schema_history where success")
                         .query(String.class)
                         .list())
-                .containsExactly("1");
+                .containsExactly("1", "2");
     }
 
     @Test
