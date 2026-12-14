@@ -3,6 +3,14 @@
 spring:
   profiles:
     active: test
+  rabbitmq:
+    # Nothing listens on the discard port, so no test reaches a RabbitMQ running on this machine. Tests that publish
+    # point these at their own Testcontainers RabbitMQ. The login is a fixed dummy, not a secret.
+    host: 127.0.0.1
+    port: 9
+    username: test-only-user
+    password: test-only-password-not-a-secret
+    virtual-host: test-only-vhost
 
 hookferry:
   tokens:
@@ -10,3 +18,6 @@ hookferry:
     # nothing listens here.
     issuer-uri: http://issuer.test/auth/realms/hookferry
     jwk-set-uri: http://127.0.0.1:9/auth/realms/hookferry/protocol/openid-connect/certs
+  notifications:
+    # Tests run each relay run themselves.
+    scheduled: false
