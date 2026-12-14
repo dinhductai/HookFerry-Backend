@@ -2,8 +2,10 @@ package io.github.dinhductai.hookferry.delivery.web;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import com.github.tomakehurst.wiremock.WireMockServer;
 import com.jayway.jsonpath.JsonPath;
 import io.github.dinhductai.hookferry.delivery.TestDatabase;
+import io.github.dinhductai.hookferry.delivery.TestTokens;
 import io.github.dinhductai.hookferry.delivery.correlation.CorrelationIdFilter;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -13,6 +15,7 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
+import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -37,9 +40,17 @@ class RequestTargetLoggingIntegrationTest {
     @Container
     static final PostgreSQLContainer POSTGRES = TestDatabase.newContainer();
 
+    static final WireMockServer KEYS = TestTokens.startKeyServer();
+
+    @AfterAll
+    static void stopKeys() {
+        KEYS.stop();
+    }
+
     @DynamicPropertySource
-    static void dataSource(DynamicPropertyRegistry registry) {
+    static void dataSourceAndKeys(DynamicPropertyRegistry registry) {
         TestDatabase.registerDataSource(POSTGRES, registry);
+        TestTokens.register(KEYS, registry);
     }
 
     private static final String PATH_MARKER = "test-only-secret-path-marker";
@@ -56,6 +67,7 @@ class RequestTargetLoggingIntegrationTest {
                     HttpRequest.newBuilder(
                                     URI.create("http://127.0.0.1:" + port + "/api/delivery/" + PATH_MARKER + "/events"))
                             .header(CorrelationIdFilter.HEADER, "target-log-1")
+                            .header("Authorization", "Bearer " + TestTokens.operatorToken())
                             .build(),
                     HttpResponse.BodyHandlers.ofString());
         }

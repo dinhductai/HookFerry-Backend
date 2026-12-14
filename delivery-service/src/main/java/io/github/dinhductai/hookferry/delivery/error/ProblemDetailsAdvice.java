@@ -14,6 +14,9 @@ import org.springframework.http.HttpStatus;
 import org.springframework.http.HttpStatusCode;
 import org.springframework.http.ProblemDetail;
 import org.springframework.http.ResponseEntity;
+import org.springframework.security.access.AccessDeniedException;
+import org.springframework.security.authentication.AuthenticationServiceException;
+import org.springframework.security.core.AuthenticationException;
 import org.springframework.transaction.CannotCreateTransactionException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
@@ -50,6 +53,44 @@ class ProblemDetailsAdvice extends ResponseEntityExceptionHandler {
                         "The event ID must be a UUID in its 8-4-4-4-12 hexadecimal form.",
                         request);
         };
+    }
+
+    /**
+     * No token, or one that failed a check (M1-4). The answer never says which check, and the log keeps only the
+     * exception's type, at DEBUG: never the token, whose claims an exception message can quote.
+     */
+    @ExceptionHandler(AuthenticationException.class)
+    ResponseEntity<ProblemDetail> unauthenticated(AuthenticationException refused, HttpServletRequest request) {
+        log.atDebug().addKeyValue("reason", refused.getClass().getSimpleName()).log("Request not authenticated");
+        ResponseEntity<ProblemDetail> problem = Problems.response(
+                HttpStatus.UNAUTHORIZED, "unauthenticated", "A valid dashboard token is required.", request);
+        HttpHeaders headers = new HttpHeaders();
+        headers.putAll(problem.getHeaders());
+        headers.set(HttpHeaders.WWW_AUTHENTICATE, "Bearer");
+        return new ResponseEntity<>(problem.getBody(), headers, problem.getStatusCode());
+    }
+
+    /**
+     * The token could not be checked at all: Keycloak's keys could not be fetched, and none were cached. Logged as a
+     * warning with the exception's type only; its message names Keycloak's internal address.
+     */
+    @ExceptionHandler(AuthenticationServiceException.class)
+    ResponseEntity<ProblemDetail> tokenKeysUnavailable(
+            AuthenticationServiceException failure, HttpServletRequest request) {
+        log.atWarn()
+                .addKeyValue("reason", failure.getClass().getSimpleName())
+                .log("Token not checked: Keycloak's signing keys are unavailable");
+        return Problems.response(
+                HttpStatus.SERVICE_UNAVAILABLE,
+                "token-keys-unavailable",
+                "The token cannot be checked right now. Retry later.",
+                request);
+    }
+
+    /** A valid token without the role {@code hookferry-admin}, or a path no token opens. */
+    @ExceptionHandler(AccessDeniedException.class)
+    ResponseEntity<ProblemDetail> forbidden(AccessDeniedException denied, HttpServletRequest request) {
+        return Problems.response(HttpStatus.FORBIDDEN, "forbidden", "This request is not allowed.", request);
     }
 
     @ExceptionHandler(EventNotFoundException.class)

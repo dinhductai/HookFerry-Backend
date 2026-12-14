@@ -45,6 +45,11 @@ public final class TestKeycloak {
     public static final String TOKEN_PATH = REALM_PATH + "/protocol/openid-connect/token";
     public static final String LOGOUT_PATH = REALM_PATH + "/protocol/openid-connect/logout";
 
+    /** The access token every sign-in gets; the BFF relays it to Delivery (M1-4). */
+    public static final String ACCESS_TOKEN = "test-access-token";
+
+    public static final List<String> ADMIN_ROLES = List.of("hookferry-admin", "default-roles-hookferry");
+
     private static final WireMockServer SERVER =
             new WireMockServer(wireMockConfig().dynamicPort());
     private static final RSAKey KEY = newKey();
@@ -103,18 +108,32 @@ public final class TestKeycloak {
     }
 
     public static Browser browser(int bffPort) throws IOException, InterruptedException {
-        String session = signIn(bffPort);
+        return browser(bffPort, 300, ADMIN_ROLES);
+    }
+
+    /**
+     * A browser signed in with an access token that expires in {@code expiresIn} seconds, and these realm roles in the
+     * ID token (M1-4).
+     */
+    public static Browser browser(int bffPort, int expiresIn, List<String> roles)
+            throws IOException, InterruptedException {
+        String session = signIn(bffPort, "/", expiresIn, roles).sessionCookie();
         String csrf =
                 cookie(send(bffPort, "/api/session", session), "XSRF-TOKEN").orElseThrow();
         return new Browser(session + "; " + csrf, csrf.substring("XSRF-TOKEN=".length()));
     }
 
     public static SignedIn signIn(int bffPort, String returnTo) throws IOException, InterruptedException {
+        return signIn(bffPort, returnTo, 300, ADMIN_ROLES);
+    }
+
+    private static SignedIn signIn(int bffPort, String returnTo, int expiresIn, List<String> roles)
+            throws IOException, InterruptedException {
         HttpResponse<String> login = send(bffPort, "/api/auth/login?returnTo=" + returnTo, null);
         String anonymous = cookie(login, "HOOKFERRY_SESSION").orElseThrow();
         Map<String, String> query =
                 query(URI.create(login.headers().firstValue("Location").orElseThrow()));
-        stubTokens(query.get("nonce"), "test-refresh-token");
+        stubTokens(query.get("nonce"), "test-refresh-token", expiresIn, roles);
         HttpResponse<String> callback =
                 send(bffPort, "/api/auth/callback?code=test-code&state=" + encode(query.get("state")), anonymous);
         String session = cookie(callback, "HOOKFERRY_SESSION").orElseThrow();
@@ -123,12 +142,16 @@ public final class TestKeycloak {
 
     /** The token endpoint's next answer: an ID token for {@value #USERNAME} with the given nonce. */
     public static void stubTokens(String nonce, String refreshToken) {
+        stubTokens(nonce, refreshToken, 300, ADMIN_ROLES);
+    }
+
+    private static void stubTokens(String nonce, String refreshToken, int expiresIn, List<String> roles) {
         Map<String, Object> tokens = new LinkedHashMap<>();
-        tokens.put("access_token", "test-access-token");
+        tokens.put("access_token", ACCESS_TOKEN);
         tokens.put("token_type", "Bearer");
-        tokens.put("expires_in", 300);
+        tokens.put("expires_in", expiresIn);
         tokens.put("refresh_token", refreshToken);
-        tokens.put("id_token", idToken(nonce));
+        tokens.put("id_token", idToken(nonce, roles));
         tokens.put("scope", "openid profile");
         StringBuilder json = new StringBuilder("{");
         tokens.forEach((name, value) -> json.append('"')
@@ -143,7 +166,7 @@ public final class TestKeycloak {
                         .withBody(json.toString())));
     }
 
-    private static String idToken(String nonce) {
+    private static String idToken(String nonce, List<String> roles) {
         Instant now = Instant.now();
         JWTClaimsSet claims = new JWTClaimsSet.Builder()
                 .issuer(issuer())
@@ -154,7 +177,7 @@ public final class TestKeycloak {
                 .claim("nonce", nonce)
                 .claim("azp", "hookferry-bff")
                 .claim("preferred_username", USERNAME)
-                .claim("realm_access", Map.of("roles", List.of("hookferry-admin", "default-roles-hookferry")))
+                .claim("realm_access", Map.of("roles", roles))
                 .build();
         SignedJWT jwt = new SignedJWT(
                 new JWSHeader.Builder(JWSAlgorithm.RS256).keyID(KEY.getKeyID()).build(), claims);

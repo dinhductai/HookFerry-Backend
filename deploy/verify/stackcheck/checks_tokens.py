@@ -1,5 +1,5 @@
 """Service-account tokens (R1, R2, R4, R7; M1-4): Ingestion and Delivery call Management's internal API with their
-Keycloak tokens, and the shared internal token is gone.
+Keycloak tokens, and the shared internal token is gone. The operator's tokens are checked in checks_dashboard_tokens.
 
 Tokens are asked for on Keycloak's admin port, as the services ask on the Compose network; each one is registered as a
 secret at once, so it is redacted, refused in any argument and scanned for in every log. Management publishes no port:
@@ -15,8 +15,9 @@ from datetime import datetime, timezone
 from typing import Optional
 from urllib.parse import urlencode
 
+from .browser import SignInError, sign_in
 from .checks_auth import DASHBOARD_PASSWORD_NAME, DASHBOARD_USER, expected_issuer, register_secret
-from .context import Context
+from .context import Abort, Context
 from .httpraw import request
 from .poll import WaitTimeout, wait_until
 from .secret_values import generate_token
@@ -25,6 +26,7 @@ TOKEN_PATH = "/auth/realms/hookferry/protocol/openid-connect/token"
 INGESTION_VIEW = "/internal/v1/ingestion/endpoints"
 DELIVERY_VIEW = "/internal/v1/delivery/endpoints"
 UNAUTHENTICATED = "urn:hookferry:problem:unauthenticated"
+DASHBOARD_EVENTS = "/api/delivery/events?limit=1"
 TOKEN_SERVICES = ("ingestion", "delivery")
 _STATUS = re.compile(r"^HTTP/1\.1 (\d{3}) ")
 _PROBLEM_TYPE = re.compile(r'"type":"([^"]+)"')
@@ -76,7 +78,13 @@ def user_token(ctx: Context) -> Optional[str]:
 
 def management_get(ctx: Context, target: str, authorization: Optional[str]) -> tuple[Optional[int], Optional[str]]:
     """A GET to Management from inside Ingestion's container, on the default network."""
-    address = ctx.address(ctx.stack.container("management-service"))
+    return internal_get(ctx, "management-service", target, authorization)
+
+
+def internal_get(ctx: Context, service: str, target: str,
+                 authorization: Optional[str]) -> tuple[Optional[int], Optional[str]]:
+    """A GET to a service that publishes no port, from inside Ingestion's container, on the default network."""
+    address = ctx.address(ctx.stack.container(service))
     lines = [f"GET {target} HTTP/1.1", f"Host: {address}:8080", "Connection: close"]
     if authorization is not None:
         lines.append(f"Authorization: {authorization}")
@@ -142,13 +150,28 @@ def _logged(ctx: Context, service: str, since: str, text: str, timeout_seconds: 
 
 
 def keycloak_down(ctx: Context, accept, delivered, wait_stopped, wait_health) -> None:
-    """R7: Keycloak stopped, and the three services restarted without it, so no token or key is cached. Webhooks are
-    still accepted and delivered from the configuration copies; the sync logs its token failure and recovers once
-    Keycloak is back."""
+    """R7: Keycloak stopped. First the dashboard: a session whose access token is still valid keeps reading the API,
+    since Delivery checks the token with the keys it already has (M1-4). Then the three services restarted without
+    Keycloak, so no token or key is cached. Webhooks are still accepted and delivered from the configuration copies;
+    the sync logs its token failure and recovers once Keycloak is back."""
     keycloak = ctx.stack.container("keycloak")
+    password = ctx.redactor.secrets.get(DASHBOARD_PASSWORD_NAME)
+    # A new session, so its token lasts 5 minutes, longer than the BFF's 60 seconds of refresh margin; its first
+    # request has Delivery fetch Keycloak's keys, if it had not yet.
+    try:
+        browser = sign_in(ctx.dashboard, DASHBOARD_USER, password).browser if password else None
+    except SignInError as error:
+        raise Abort(f"the dashboard user could not sign in before Keycloak was stopped: {error}") from error
+    warm = browser.send("GET", DASHBOARD_EVENTS).status if browser else None
     ctx.docker.run(["stop", keycloak])
     try:
         wait_stopped(ctx, "keycloak")
+        if browser is None:
+            ctx.report.info("R7: the login checks did not run, so the dashboard without Keycloak is not checked")
+        else:
+            during = browser.send("GET", DASHBOARD_EVENTS, correlation_id=ctx.correlation_id("R7-dashboard")).status
+            ctx.report.check("R7", "Keycloak stopped: the dashboard API keeps answering a session whose token is still "
+                                   "valid", warm == 200 and during == 200, f"before {warm}, during {during}")
         restarted = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         services = ("management-service", "ingestion-service", "delivery-service")
         for service in services:

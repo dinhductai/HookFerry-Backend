@@ -14,7 +14,7 @@ spring:
         logServerErrorDetail: false
 
 server:
-  # No authentication until M1-4, so listen on loopback only.
+  # Loopback for runs on this machine, as a second fence besides the token checks (M1-4).
   # Containers override this with SERVER_ADDRESS=0.0.0.0 (S13).
   address: 127.0.0.1
   port: 8091

@@ -2,6 +2,7 @@ package io.github.dinhductai.hookferry.delivery;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import com.github.tomakehurst.wiremock.WireMockServer;
 import com.jayway.jsonpath.JsonPath;
 import io.github.dinhductai.hookferry.delivery.config.ConfigReplicaProperties;
 import io.github.dinhductai.hookferry.delivery.config.ManagementClientProperties;
@@ -13,6 +14,7 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.time.Duration;
 import java.util.List;
+import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -31,9 +33,17 @@ class DeliveryServiceSmokeTest {
     @Container
     static final PostgreSQLContainer POSTGRES = TestDatabase.newContainer();
 
+    static final WireMockServer KEYS = TestTokens.startKeyServer();
+
+    @AfterAll
+    static void stopKeys() {
+        KEYS.stop();
+    }
+
     @DynamicPropertySource
-    static void dataSource(DynamicPropertyRegistry registry) {
+    static void dataSourceAndKeys(DynamicPropertyRegistry registry) {
         TestDatabase.registerDataSource(POSTGRES, registry);
+        TestTokens.register(KEYS, registry);
     }
 
     @LocalServerPort
@@ -70,9 +80,11 @@ class DeliveryServiceSmokeTest {
 
         assertThat(document.statusCode()).isEqualTo(200);
         assertThat(JsonPath.<String>read(document.body(), "$.openapi")).startsWith("3.");
-        for (String ui : List.of("/swagger-ui.html", "/swagger-ui/index.html", "/v3/api-docs/swagger-config")) {
-            assertThat(get(ui).statusCode()).as(ui).isEqualTo(404);
+        // No Swagger UI: refused outside the API's paths (M1-4), and not found within them.
+        for (String ui : List.of("/swagger-ui.html", "/swagger-ui/index.html")) {
+            assertThat(get(ui).statusCode()).as(ui).isEqualTo(403);
         }
+        assertThat(get("/v3/api-docs/swagger-config").statusCode()).isEqualTo(404);
     }
 
     @Test
@@ -99,6 +111,7 @@ class DeliveryServiceSmokeTest {
         try (HttpClient client = HttpClient.newHttpClient()) {
             return client.send(
                     HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + path))
+                            .header("Authorization", "Bearer " + TestTokens.operatorToken())
                             .build(),
                     HttpResponse.BodyHandlers.ofString());
         }

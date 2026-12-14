@@ -4,13 +4,19 @@ import io.github.dinhductai.hookferry.bff.error.ProblemWriter;
 import io.github.dinhductai.hookferry.bff.session.AbsoluteTimeoutFilter;
 import io.github.dinhductai.hookferry.bff.session.SessionStoreFailureFilter;
 import java.time.Clock;
+import java.util.function.Supplier;
+import org.jspecify.annotations.Nullable;
 import org.springframework.boot.security.autoconfigure.web.servlet.SecurityFilterProperties;
 import org.springframework.boot.web.servlet.FilterRegistrationBean;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
+import org.springframework.security.authorization.AuthorizationDecision;
+import org.springframework.security.authorization.AuthorizationResult;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
+import org.springframework.security.core.Authentication;
+import org.springframework.security.oauth2.client.authentication.OAuth2AuthenticationToken;
 import org.springframework.security.oauth2.client.registration.ClientRegistration;
 import org.springframework.security.oauth2.client.registration.ClientRegistrationRepository;
 import org.springframework.security.oauth2.client.registration.InMemoryClientRegistrationRepository;
@@ -18,7 +24,9 @@ import org.springframework.security.oauth2.client.web.HttpSessionOAuth2Authorize
 import org.springframework.security.oauth2.client.web.OAuth2AuthorizedClientRepository;
 import org.springframework.security.oauth2.core.AuthorizationGrantType;
 import org.springframework.security.oauth2.core.ClientAuthenticationMethod;
+import org.springframework.security.oauth2.core.oidc.user.OidcUser;
 import org.springframework.security.web.SecurityFilterChain;
+import org.springframework.security.web.access.intercept.RequestAuthorizationContext;
 import org.springframework.security.web.csrf.CsrfException;
 import org.springframework.security.web.savedrequest.NullRequestCache;
 import org.springframework.session.web.http.SessionRepositoryFilter;
@@ -29,7 +37,9 @@ import org.springframework.session.web.http.SessionRepositoryFilter;
  * Keycloak session too.
  *
  * <p>Deny by default: every path but the session view, the health endpoints and the error page needs a session, and an
- * unauthenticated request gets a 401 Problem Details, never a redirect. Roles are checked from M1-4.
+ * unauthenticated request gets a 401 Problem Details, never a redirect. Since M1-4 the Delivery routes also need the
+ * realm role {@code hookferry-admin}, from the ID token's roles: without it the answer is 403, and Delivery is never
+ * called. Delivery checks the role again, in the access token the BFF relays.
  *
  * <p>The BFF's own paths are all under {@code /api/}, the only prefix the edge sends to it:
  * {@code GET /api/auth/login}, {@code GET /api/auth/callback}, {@code GET /api/session} and
@@ -40,6 +50,9 @@ class SecurityConfiguration {
 
     static final String CALLBACK_PATH = "/api/auth/callback";
     static final String LOGOUT_PATH = "/api/auth/logout";
+
+    /** The realm role the dashboard's data needs (M1-4). */
+    static final String ADMIN_ROLE = "hookferry-admin";
 
     @Bean
     SecurityFilterChain securityFilterChain(
@@ -53,6 +66,8 @@ class SecurityConfiguration {
                         .permitAll()
                         .requestMatchers("/actuator/health", "/actuator/health/**", "/error")
                         .permitAll()
+                        .requestMatchers("/api/delivery/**")
+                        .access(SecurityConfiguration::requireAdminRole)
                         .anyRequest()
                         .authenticated())
                 .oauth2Login(login -> login.loginPage(LoginRequestResolver.LOGIN_PATH)
@@ -90,6 +105,17 @@ class SecurityConfiguration {
                             }
                         }));
         return http.build();
+    }
+
+    /**
+     * The operator's realm roles, as {@code /api/session} shows them, must include {@code hookferry-admin}. Anyone not
+     * signed in is refused too, and then gets the 401 of the entry point.
+     */
+    private static AuthorizationResult requireAdminRole(
+            Supplier<? extends @Nullable Authentication> authentication, RequestAuthorizationContext request) {
+        return new AuthorizationDecision(authentication.get() instanceof OAuth2AuthenticationToken signedIn
+                && signedIn.getPrincipal() instanceof OidcUser user
+                && SessionController.realmRoles(user).contains(ADMIN_ROLE));
     }
 
     /**

@@ -124,7 +124,9 @@ class DeliveryRelayIntegrationTest {
         LoggedRequest received = onlyRequestToDelivery();
         assertThat(received.getMethod().getName()).isEqualTo("GET");
         assertThat(received.getUrl()).isEqualTo(EVENTS + "?limit=5&test-only-query-marker=1");
-        assertThat(headerNames(received)).isEqualTo(Set.of("accept", "x-correlation-id"));
+        // The client's Authorization never reaches Delivery: the session's access token does (M1-4).
+        assertThat(headerNames(received)).isEqualTo(Set.of("accept", "x-correlation-id", "authorization"));
+        assertThat(received.getHeader("Authorization")).isEqualTo("Bearer " + TestKeycloak.ACCESS_TOKEN);
         assertThat(received.getHeader("Accept")).isEqualTo("application/json");
         assertThat(received.getHeader(CorrelationIdFilter.HEADER)).isEqualTo("relay-1");
 
@@ -137,7 +139,8 @@ class DeliveryRelayIntegrationTest {
                 .doesNotContain("test-only-query-marker")
                 .doesNotContain("test-only-body-marker")
                 .doesNotContain("test-only-cookie")
-                .doesNotContain("test-only-token");
+                .doesNotContain("test-only-token")
+                .doesNotContain(TestKeycloak.ACCESS_TOKEN);
     }
 
     @Test

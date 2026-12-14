@@ -155,9 +155,11 @@ def check_correlation_trace(ctx: Context, accepted: Accepted) -> None:
                      stored == cid and detail.get("correlationId") == cid)
 
 
-def _relayed_by_bff(ctx: Context, correlation_id: str) -> list[tuple]:
+def relayed_by_bff(ctx: Context, correlation_id: str) -> list[tuple]:
+    """(route, status, outcome, tokenRefreshed) of each request the BFF logged as relayed to Delivery."""
     stdout, _ = ctx.stack.logs("bff-service")
-    return [(entry.get("route"), entry.get("status"), entry.get("outcome")) for entry in _json_lines(stdout)
+    return [(entry.get("route"), entry.get("status"), entry.get("outcome"), entry.get("tokenRefreshed"))
+            for entry in _json_lines(stdout)
             if entry.get("correlationId") == correlation_id and entry.get("message") == "Relayed to Delivery"]
 
 
@@ -177,9 +179,11 @@ def check_query_routes(ctx: Context, accepted: Accepted) -> None:
                           lambda: [entry.get("route") for entry in _json_lines(ctx.stack.logs("edge")[0])
                                    if entry.get("correlation_id") == cid], 30)
         ctx.report.check("T2", f"{route}: the edge logged it once, as route api", edge == ["api"], edge)
-        relayed = wait_until(f"the BFF's line for {route}", lambda: _relayed_by_bff(ctx, cid), 30)
-        ctx.report.check("T2", f"{route}: the BFF logged it once, relayed to Delivery: 200, completed",
-                         relayed == [(route, 200, "completed")], relayed)
+        relayed = wait_until(f"the BFF's line for {route}", lambda: relayed_by_bff(ctx, cid), 30)
+        ctx.report.check("T2", f"{route}: the BFF logged it once, relayed to Delivery with the operator's token: 200, "
+                               "completed, and whether it refreshed the token first (M1-4)",
+                         len(relayed) == 1 and relayed[0][:3] == (route, 200, "completed")
+                         and isinstance(relayed[0][3], bool), relayed)
 
 
 def run_flow_checks(ctx: Context) -> Optional[Accepted]:

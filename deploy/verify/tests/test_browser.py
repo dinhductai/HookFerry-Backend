@@ -33,6 +33,16 @@ class RedirectTest(unittest.TestCase):
             with self.subTest(location=location), self.assertRaises(SignInError):
                 browser.target_of(location)
 
+    def test_on_the_admin_port_follows_only_127_0_0_1(self):
+        browser = Browser(32180, host_name="127.0.0.1")
+
+        self.assertEqual(browser.host, "127.0.0.1:32180")
+        self.assertEqual(browser.target_of("http://127.0.0.1:32180/auth/admin/master/console/?code=x"),
+                         "/auth/admin/master/console/?code=x")
+        for location in ("http://hookferry.localhost:32180/auth/x", "http://localhost:32180/auth/x"):
+            with self.subTest(location=location), self.assertRaises(SignInError):
+                browser.target_of(location)
+
     def test_reads_keycloaks_form_action_unescaped(self):
         page = response(body=b'<form id="kc-form-login" action="http://hookferry.localhost:32100/auth/realms/'
                              b'hookferry/login-actions/authenticate?session_code=a&amp;tab_id=b" method="post">')

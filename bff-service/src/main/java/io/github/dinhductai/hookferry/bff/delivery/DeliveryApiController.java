@@ -12,7 +12,9 @@ import org.springframework.web.bind.annotation.RestController;
 /**
  * The BFF's two routes, relayed to Delivery's query API: the newest events, and one event. GET and HEAD only. Spring
  * MVC answers any other path with 404 and any other method with 405, or OPTIONS with the allowed methods, and none of
- * them reaches Delivery. No login until M1-3.
+ * them reaches Delivery. Since M1-3 they need a session, and since M1-4 the realm role {@code hookferry-admin}
+ * (SecurityConfiguration); each relayed request carries the session's access token, refreshed when it is about to
+ * expire ({@link RelayTokens}).
  *
  * <p>Delivery's URL is built here from the route, never from the path the client sent: an encoded or non-canonical
  * spelling that Spring MVC matches, such as {@code /api/delivery/%65vents} or {@code /api;x=y/delivery/events}, still
@@ -32,23 +34,31 @@ class DeliveryApiController {
     private static final Pattern BROKEN_ESCAPE = Pattern.compile("%(?![0-9A-Fa-f]{2})");
 
     private final DeliveryRelay relay;
+    private final RelayTokens tokens;
 
-    DeliveryApiController(DeliveryRelay relay) {
+    DeliveryApiController(DeliveryRelay relay, RelayTokens tokens) {
         this.relay = relay;
+        this.tokens = tokens;
     }
 
     @RequestMapping(
             path = EVENTS_PATH,
             method = {RequestMethod.GET, RequestMethod.HEAD})
     void events(HttpServletRequest request, HttpServletResponse response) {
-        relay.relay("delivery-events", EVENTS_PATH + queryToPassOn(request.getQueryString()), request, response);
+        String pathAndQuery = EVENTS_PATH + queryToPassOn(request.getQueryString());
+        relay.relay("delivery-events", pathAndQuery, tokens.accessToken(request, response), request, response);
     }
 
     @RequestMapping(
             path = EVENTS_PATH + "/{eventId:[0-9A-Za-z-]+}",
             method = {RequestMethod.GET, RequestMethod.HEAD})
     void event(@PathVariable String eventId, HttpServletRequest request, HttpServletResponse response) {
-        relay.relay("delivery-event", EVENTS_PATH + "/" + eventId, request, response);
+        relay.relay(
+                "delivery-event",
+                EVENTS_PATH + "/" + eventId,
+                tokens.accessToken(request, response),
+                request,
+                response);
     }
 
     /**

@@ -1,4 +1,4 @@
-# 0010. The services check Keycloak tokens; Ingestion and Delivery call Management with service-account tokens
+# 0010. The services check Keycloak tokens; Ingestion and Delivery call Management with service-account tokens, and the BFF relays the operator's
 
 - **Status:** Proposed
 - **Date:** 2026-12-06
@@ -15,6 +15,8 @@ Facts checked while building it, on 6 Dec 2026 with Spring Boot 4.2.0 (Spring Se
 - Spring Security 7 adds a filter that serves the RFC 9728 metadata at `/.well-known/oauth-protected-resource` to every resource server. It is public, holds only the resource's URL and supported bearer methods, and cannot be turned off; a test pins what it shows.
 - By default, a failure to fetch the key set (`AuthenticationServiceException`) is rethrown and ends as a 500 from the container's error page. The bearer filter's failure handler can answer it instead.
 - Spring's client-credentials support parses Keycloak's error body for a 400 only; a 401 or 503 from the token endpoint becomes `invalid_token_response` with the response as the cause.
+- (Pull request B, 13 Dec 2026.) Spring's refresh-token provider refreshes a token that expires within its clock skew, and its default failure handler removes the authorized client from the session on `invalid_grant`; a refresh Keycloak cannot answer at all also ends as a `ClientAuthorizationException`, with `invalid_token_response`. Keycloak answers `invalid_grant` to a refresh once the user's Keycloak sessions have ended.
+- (Pull request B.) The `hookferry-bff` client's access tokens carry the audiences `hookferry-delivery` and `hookferry-management` and, through the `roles` scope with the client's scope limited to `hookferry-admin`, that one realm role in `realm_access.roles` when the user has it; never `config.read`.
 - `spring-boot-starter-security-oauth2-client` would apply Boot's web security to Ingestion, whose webhook path must keep its own rules.
 
 ## Decision
@@ -30,7 +32,13 @@ Facts checked while building it, on 6 Dec 2026 with Spring Boot 4.2.0 (Spring Se
 
 **One stack.** Every service now needs Keycloak, so Keycloak, its database step and Redis move into the `app` profile and the `auth` profile is removed. The services wait for Keycloak to start, for ordering only (`required: false`, no health condition): they start and run while it is down.
 
-**Second step (pull request B):** Delivery becomes a resource server for its query API (audience `hookferry-delivery`, realm role `hookferry-admin`), and the BFF relays the session's access token, refreshes it before it expires, and checks the role itself first. A refresh Keycloak cannot answer gives 503 `provider-unavailable` and keeps the session; a refused one ends it with 401.
+**Delivery is a resource server for its query API** (pull request B), built as Management's is: keys from `HOOKFERRY_JWK_SET_URI`, never discovery, the issuer `HOOKFERRY_ISSUER_URI`, 30 s of skew, and the same 401, 403 and 503 answers. A token must name the audience `hookferry-delivery`, and `/api/delivery/**` and the OpenAPI documents then need the realm role `hookferry-admin`, mapped from `realm_access.roles` to `ROLE_hookferry-admin`; a scope grants no authority. Only health and the RFC 9728 metadata are open; everything else is denied. A caller with the role gets Spring MVC's own 404 and 405 within the API's paths, so the operator sees why a request failed, while anyone else learns nothing of which paths exist.
+
+**The BFF relays the operator's access token** (pull request B) as `Authorization: Bearer` on every request it passes to Delivery, taken from the session's authorized client through `DefaultOAuth2AuthorizedClientManager`:
+- It refreshes the token with the session's refresh token when it expires within 60 s, through a JDK HTTP client with 2 s and 5 s timeouts and no redirects, and saves the new tokens to the session, so to Redis. The relay's log line says `tokenRefreshed: true` or `false`; no line holds a token.
+- Keycloak refuses the refresh (`invalid_grant`: the user's Keycloak sessions ended or expired): the BFF ends its own session and answers 401 `unauthenticated`, so the Shell shows its sign-in page, and `/api/session` answers 401 too.
+- Keycloak cannot be reached or answers with anything else: 503 `provider-unavailable`, and the session is kept; the next request tries again.
+- Before any of this, the BFF checks the role `hookferry-admin` in the session's ID-token roles and answers 403 `forbidden` without calling Delivery, so a user without the role never makes Delivery check a token. Delivery's own 401 or 403 is relayed as it is.
 
 ## Alternatives considered
 
@@ -41,6 +49,9 @@ Facts checked while building it, on 6 Dec 2026 with Spring Boot 4.2.0 (Spring Se
 | The OAuth2 client starter in Ingestion and Delivery | Configuration in properties | Boot's web security would lock Ingestion's webhook path and Delivery's API | The library alone does what is needed |
 | Keep the `auth` profile opt-in | Smaller stack for some runs | `app` alone could sync no configuration and serve no dashboard | Q1: one stack |
 | Answer 401 when the key set cannot be fetched | Spring's default intent | Tells a valid caller its token is bad; the default actually gives 500 | 503 says retry, which is true |
+| The BFF relays without refreshing; the Shell signs in again at expiry | No refresh code | A 5-minute token would end every dashboard visit after 5 minutes | The session lasts 30 minutes idle; the token must keep up |
+| End the session on any failed refresh | One rule | A Keycloak restart would sign every operator out | Only Keycloak's refusal ends the session; an outage gives 503 |
+| Only Delivery checks the role | One check | Every request of a user without the role reaches Delivery | The BFF already holds the roles; checking both is defence in depth |
 
 ## Consequences
 
@@ -53,9 +64,12 @@ Facts checked while building it, on 6 Dec 2026 with Spring Boot 4.2.0 (Spring Se
   - Keycloak is part of every install, at about 500 MiB.
   - Configuration changes stop reaching the replicas while Keycloak is down.
   - An existing `deploy/.env` needs two new secrets and `install.sh` run again; the README's upgrade note says so.
-- **Risks and follow-ups:** pull request B (Delivery, the BFF's relay and refresh), the frontend's session-scoped data, TLS between the services (M1-8), JSON sessions moved to M1-12 (TD-69).
+  - With Keycloak down, the dashboard keeps working only until the session's access token is within 60 s of expiry (at most 5 minutes), and Delivery restarted meanwhile cannot fetch keys: both answer 503 until Keycloak is back.
+  - An operator whose Keycloak sessions an administrator ends keeps the dashboard until the BFF next refreshes, at most about 4 minutes: Delivery checks the token's signature and time, not Keycloak's session.
+- **Risks and follow-ups:** the frontend's session-scoped data, TLS between the services (M1-8), JSON sessions moved to M1-12 (TD-69).
 
 ## Verification
 
 - Integration tests: Management against a WireMock key set, with tokens signed by a key made for the run: wrong issuer, audience, key, algorithm, expiry and not-before, a missing scope, the old shared token, and the key set down. Ingestion and Delivery against a WireMock Keycloak: the grant and its credentials, reuse, a new token after a refusal, Keycloak refusing or down, webhooks accepted meanwhile.
-- The stack run (`deploy/verify`): R1 no container gets the shared token; R2 the secrets and token lifespan Keycloak holds; R4 real tokens from Keycloak and Management's answers to them; R7 Keycloak stopped and the services restarted.
+- Integration tests (pull request B): Delivery against a WireMock key set, with the same bad tokens plus a service account's, tokens without the role or without `realm_access`, and every path without a rule. The BFF against a WireMock Keycloak and Delivery: the token relayed, refreshed once and kept, a refused refresh ending the session, Keycloak down or answering 503 keeping it, and a user without the role refused before Delivery.
+- The stack run (`deploy/verify`): R1 no container gets the shared token; R2 the secrets and token lifespan Keycloak holds; R3 real tokens at Delivery from inside Compose's network: none, a service account's and a user's without the role refused, the operator's answered; R4 real tokens from Keycloak and Management's answers to them, the operator's refused with 403; R5 a user without the role signs in and the BFF refuses it without calling Delivery; R6 with 30-second tokens the dashboard keeps working through refreshes, and after an administrator ends the user's Keycloak sessions the next request and `/api/session` get 401; R7 Keycloak stopped: the dashboard keeps answering while the token is valid, then the services restarted. R3, R5 and R6 change the disposable stack only for their duration: a temporary user, the BFF client's password grant (so the run can ask for tokens as the BFF's client), and the 30-second lifespan; the run completes the administrator's first sign-in on the admin port to make these changes.

@@ -2,14 +2,17 @@ package io.github.dinhductai.hookferry.delivery.web;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import com.github.tomakehurst.wiremock.WireMockServer;
 import com.jayway.jsonpath.JsonPath;
 import io.github.dinhductai.hookferry.delivery.TestDatabase;
+import io.github.dinhductai.hookferry.delivery.TestTokens;
 import io.github.dinhductai.hookferry.delivery.correlation.CorrelationIdFilter;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.util.List;
+import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
@@ -29,9 +32,17 @@ class ErrorResponsesIntegrationTest {
     @Container
     static final PostgreSQLContainer POSTGRES = TestDatabase.newContainer();
 
+    static final WireMockServer KEYS = TestTokens.startKeyServer();
+
+    @AfterAll
+    static void stopKeys() {
+        KEYS.stop();
+    }
+
     @DynamicPropertySource
-    static void dataSource(DynamicPropertyRegistry registry) {
+    static void dataSourceAndKeys(DynamicPropertyRegistry registry) {
         TestDatabase.registerDataSource(POSTGRES, registry);
+        TestTokens.register(KEYS, registry);
     }
 
     @LocalServerPort
@@ -39,7 +50,7 @@ class ErrorResponsesIntegrationTest {
 
     @Test
     void answersAnUnknownPathWithAProblemThatRepeatsNothingOfIt() throws Exception {
-        HttpResponse<String> response = get("/test-only-unknown/path-marker", "errors-1");
+        HttpResponse<String> response = get("/api/delivery/test-only-unknown/path-marker", "errors-1");
 
         assertThat(response.statusCode()).isEqualTo(404);
         assertThat(response.headers().firstValue("Content-Type")).hasValue("application/problem+json");
@@ -47,6 +58,18 @@ class ErrorResponsesIntegrationTest {
         assertThat(JsonPath.<String>read(response.body(), "$.type")).isEqualTo("urn:hookferry:problem:not-found");
         assertThat(JsonPath.<String>read(response.body(), "$.instance")).isEqualTo("/");
         assertThat(JsonPath.<String>read(response.body(), "$.correlationId")).isEqualTo("errors-1");
+        assertThat(response.body()).doesNotContain("path-marker").doesNotContain("test-only-unknown");
+    }
+
+    /** Outside the API's paths no token opens anything (M1-4): a refusal, which repeats nothing of the path either. */
+    @Test
+    void refusesAPathOutsideTheApiEvenWithAToken() throws Exception {
+        HttpResponse<String> response = get("/test-only-unknown/path-marker", "errors-5");
+
+        assertThat(response.statusCode()).isEqualTo(403);
+        assertThat(response.headers().firstValue("Content-Type")).hasValue("application/problem+json");
+        assertThat(JsonPath.<String>read(response.body(), "$.type")).isEqualTo("urn:hookferry:problem:forbidden");
+        assertThat(JsonPath.<String>read(response.body(), "$.correlationId")).isEqualTo("errors-5");
         assertThat(response.body()).doesNotContain("path-marker").doesNotContain("test-only-unknown");
     }
 
@@ -63,7 +86,8 @@ class ErrorResponsesIntegrationTest {
     void answersTheErrorPageItselfWithAProblem() throws Exception {
         HttpResponse<String> response = get("/error", "errors-3");
 
-        assertThat(response.statusCode()).isEqualTo(500);
+        // Only the container's own forwards reach the error page (M1-4): a request for it is refused like any path.
+        assertThat(response.statusCode()).isEqualTo(403);
         assertThat(response.headers().firstValue("Content-Type")).hasValue("application/problem+json");
         assertThat(JsonPath.<String>read(response.body(), "$.correlationId")).isEqualTo("errors-3");
     }
@@ -91,6 +115,7 @@ class ErrorResponsesIntegrationTest {
             return client.send(
                     HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + path))
                             .header(CorrelationIdFilter.HEADER, correlationId)
+                            .header("Authorization", "Bearer " + TestTokens.operatorToken())
                             .build(),
                     HttpResponse.BodyHandlers.ofString());
         }

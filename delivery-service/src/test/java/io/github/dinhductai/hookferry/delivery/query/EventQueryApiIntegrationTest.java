@@ -2,7 +2,9 @@ package io.github.dinhductai.hookferry.delivery.query;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import com.github.tomakehurst.wiremock.WireMockServer;
 import io.github.dinhductai.hookferry.delivery.TestDatabase;
+import io.github.dinhductai.hookferry.delivery.TestTokens;
 import io.github.dinhductai.hookferry.delivery.correlation.CorrelationIdFilter;
 import java.net.URI;
 import java.net.http.HttpClient;
@@ -18,6 +20,7 @@ import java.util.List;
 import java.util.Random;
 import java.util.Set;
 import java.util.UUID;
+import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -47,9 +50,17 @@ class EventQueryApiIntegrationTest {
     @Container
     static final PostgreSQLContainer POSTGRES = TestDatabase.newContainer();
 
+    static final WireMockServer KEYS = TestTokens.startKeyServer();
+
+    @AfterAll
+    static void stopKeys() {
+        KEYS.stop();
+    }
+
     @DynamicPropertySource
-    static void dataSource(DynamicPropertyRegistry registry) {
+    static void dataSourceAndKeys(DynamicPropertyRegistry registry) {
         TestDatabase.registerDataSource(POSTGRES, registry);
+        TestTokens.register(KEYS, registry);
     }
 
     private static final JsonMapper JSON = JsonMapper.builder().build();
@@ -620,9 +631,15 @@ class EventQueryApiIntegrationTest {
         return URI.create("http://127.0.0.1:" + port + path);
     }
 
+    /** Sends the request with the operator's token (M1-4), unless it carries an Authorization header itself. */
     private static HttpResponse<String> send(HttpRequest request) throws Exception {
+        HttpRequest authorized = request.headers().firstValue("Authorization").isPresent()
+                ? request
+                : HttpRequest.newBuilder(request, (name, value) -> true)
+                        .header("Authorization", "Bearer " + TestTokens.operatorToken())
+                        .build();
         try (HttpClient client = HttpClient.newHttpClient()) {
-            return client.send(request, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+            return client.send(authorized, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
         }
     }
 }
