@@ -77,7 +77,10 @@ class ChangeRelayIntegrationTest {
                 Channel channel = connection.createChannel()) {
             channel.queueDeclare(QUEUE, false, true, true, null);
             channel.queueBind(QUEUE, Messaging.CONFIG_EXCHANGE, Messaging.ENDPOINT_MESSAGES_BINDING_KEY);
-            jdbc.sql("update change_outbox set next_attempt_at = now()").update();
+            // A fixed past time, not now(): the database's clock runs in Docker's VM and may be ahead of the JVM's,
+            // which the relay compares against.
+            jdbc.sql("update change_outbox set next_attempt_at = timestamptz '2000-01-01 00:00:00Z'")
+                    .update();
 
             ChangeRelay.RelayRun routed = relay.runOnce();
 
