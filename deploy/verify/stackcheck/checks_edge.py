@@ -20,7 +20,7 @@ CSP_DASHBOARD = ("default-src 'none'; script-src 'self'; style-src 'self'; img-s
 CSP_WEBHOOK = "default-src 'none'; frame-ancestors 'none'"
 IMMUTABLE = "public, max-age=31536000, immutable"
 MIB = 1048576
-ROUTES = {"webhook", "api", "auth-login", "session", "operations", "shell", "auth", "auth-resources", "refused"}
+ROUTES = {"webhook", "api", "auth-login", "session", "operations", "management", "shell", "auth", "auth-resources", "refused"}
 PAGE_HOST = "hookferry.localhost"  # pages answer only for this name; localhost and 127.0.0.1 are sent to it (M1-3)
 # What the Nginx image's own entrypoint prints on stdout before Nginx starts, such as "/docker-entrypoint.sh: Launching
 # /docker-entrypoint.d/30-tune-worker-processes.sh": fixed text, not requests.
@@ -388,40 +388,46 @@ class EdgeChecks:
         bad = [f"{asset} {r.status} {r.all('cache-control')}" for asset in assets[:3]
                if (r := self.page(asset)).status != 200 or r.all("cache-control") != [IMMUTABLE]]
         self.report.check("E6", "the Shell's hashed assets: 200, immutable", assets and not bad, bad or len(assets))
-        for path in ("/operations/events", f"/operations/events/{ANY_EVENT_ID}"):
+        for path in ("/operations/events", f"/operations/events/{ANY_EVENT_ID}", "/management",
+                     f"/management/projects/{ANY_EVENT_ID}"):
             response = self.page(path)
             self.report.check("E6", f"deep link {path.split('/')[2] if path.count('/') > 2 else path}: the Shell's page",
                               response.status == 200 and response.body.decode("utf-8", "replace") == html)
-        chunks_response = self.page("/apps/operations/remoteEntry.js")
-        chunks = sorted(set(re.findall(r"assets/[A-Za-z0-9_.-]+\.(?:js|css)", chunks_response.body.decode("utf-8", "replace"))))
-        bad = [f"{chunk} {r.status}" for chunk in chunks[:3]
-               if (r := self.page("/apps/operations/" + chunk)).status != 200
-               or r.all("cache-control") != [IMMUTABLE]]
-        self.report.check("E6", "Operations' lazy chunks: 200, immutable", chunks and not bad, bad or len(chunks))
-        response = self.page("/apps/operations/assets/missing-0000.js")
-        self.report.check("E6", "a missing Operations chunk: 404, not cached",
-                          response.status == 404 and response.all("cache-control") == ["no-store"], response.status)
+        for remote, owner in (("operations", "Operations'"), ("management", "Management's")):
+            chunks_response = self.page(f"/apps/{remote}/remoteEntry.js")
+            chunks = sorted(set(re.findall(r"assets/[A-Za-z0-9_.-]+\.(?:js|css)",
+                                           chunks_response.body.decode("utf-8", "replace"))))
+            bad = [f"{chunk} {r.status}" for chunk in chunks[:3]
+                   if (r := self.page(f"/apps/{remote}/" + chunk)).status != 200
+                   or r.all("cache-control") != [IMMUTABLE]]
+            self.report.check("E6", f"{owner} lazy chunks: 200, immutable", chunks and not bad, bad or len(chunks))
+            response = self.page(f"/apps/{remote}/assets/missing-0000.js")
+            self.report.check("E6", f"a missing {remote} chunk: 404, not cached",
+                              response.status == 404 and response.all("cache-control") == ["no-store"], response.status)
 
         bad = []
         api_targets = ("/api/delivery/events", f"/api/delivery/events/{ANY_EVENT_ID}")
         for method in ("POST", "PUT", "DELETE", "PATCH", "OPTIONS"):
-            for target in (*api_targets, "/", "/apps/operations/remoteEntry.js", "/operations/events"):
+            for target in (*api_targets, "/", "/apps/operations/remoteEntry.js", "/apps/management/remoteEntry.js",
+                           "/operations/events", "/management"):
                 response = request(self.dash, method, target, body=b"{}" if method != "OPTIONS" else None)
-                if target in api_targets and method == "POST":
-                    # POST reaches the BFF (sign-out, M1-3), whose CSRF protection refuses it without the token.
+                if target in api_targets and method in ("POST", "PATCH", "DELETE"):
+                    # These reach the BFF (sign-out, M1-3; Management's changes, M1-5), whose CSRF protection refuses
+                    # them without the token.
                     problems = self.bff_problem(response, 403, "csrf-token-invalid")
                 else:
-                    allow = "GET, HEAD, POST" if target in api_targets else "GET, HEAD"
+                    allow = "GET, HEAD, POST, PATCH, DELETE" if target in api_targets else "GET, HEAD"
                     problems = self.problem(response, 405, "method-not-allowed", "dashboard", allow=allow)
                 if problems:
                     bad.append(f"{method} {target}: {'; '.join(problems)}")
-        self.report.check("E5", "other methods on every dashboard route: 405, Allow: GET, HEAD (and POST for /api/); "
-                                "POST on /api/ refused by the BFF's CSRF protection", not bad, bad)
+        self.report.check("E5", "other methods on every dashboard route: 405, Allow: GET, HEAD (and POST, PATCH, DELETE "
+                                "for /api/); POST, PATCH and DELETE on /api/ refused by the BFF's CSRF protection",
+                          not bad, bad)
 
         reserved = ["/api", "/internal", "/internal/config/endpoints", "/actuator",
                     "/actuator/health", "/v3/api-docs", f"/hooks/{self.token}", "/error", "/apps", "/apps/x",
-                    "/apps/operations", "/apps/management/remoteEntry.js", "/API/delivery/events", "/Internal/x",
-                    "/ACTUATOR/health", "/Apps/operations/remoteEntry.js"]
+                    "/apps/operations", "/apps/management", "/API/delivery/events", "/Internal/x",
+                    "/ACTUATOR/health", "/Apps/operations/remoteEntry.js", "/Apps/management/remoteEntry.js"]
         bad = []
         for target in reserved:
             for method in ("GET", "POST"):
