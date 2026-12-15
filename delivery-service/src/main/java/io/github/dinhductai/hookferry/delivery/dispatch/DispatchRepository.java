@@ -1,5 +1,6 @@
 package io.github.dinhductai.hookferry.delivery.dispatch;
 
+import io.github.dinhductai.hookferry.delivery.run.CancelReason;
 import java.time.OffsetDateTime;
 import java.util.List;
 import java.util.Optional;
@@ -36,6 +37,11 @@ class DispatchRepository {
 
     private static final String DEFER = """
             update delivery_run set next_attempt_at = :nextAttemptAt
+            where run_id = :runId and status = 'QUEUED'
+            """;
+
+    private static final String CANCEL = """
+            update delivery_run set status = 'CANCELLED', cancel_reason = :reason, finished_at = :finishedAt
             where run_id = :runId and status = 'QUEUED'
             """;
 
@@ -131,6 +137,16 @@ class DispatchRepository {
                         .param("nextAttemptAt", nextAttemptAt)
                         .update(),
                 "defer");
+    }
+
+    void cancel(UUID runId, CancelReason reason, OffsetDateTime finishedAt) {
+        requireOne(
+                jdbc.sql(CANCEL)
+                        .param("runId", runId)
+                        .param("reason", reason.name())
+                        .param("finishedAt", finishedAt)
+                        .update(),
+                "cancel");
     }
 
     /** @return the new attempt's number */

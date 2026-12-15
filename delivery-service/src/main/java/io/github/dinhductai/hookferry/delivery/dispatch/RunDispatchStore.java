@@ -1,9 +1,12 @@
 package io.github.dinhductai.hookferry.delivery.dispatch;
 
 import io.github.dinhductai.hookferry.delivery.config.EndpointReplicaRepository;
+import io.github.dinhductai.hookferry.delivery.config.EndpointReplicaRepository.Routing;
+import io.github.dinhductai.hookferry.delivery.config.EndpointStatus;
 import io.github.dinhductai.hookferry.delivery.dispatch.DispatchRepository.DueRun;
 import io.github.dinhductai.hookferry.delivery.dispatch.DispatchRepository.EventContent;
 import io.github.dinhductai.hookferry.delivery.dispatch.DispatchRepository.ExpiredRun;
+import io.github.dinhductai.hookferry.delivery.run.CancelReason;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.OffsetDateTime;
@@ -11,6 +14,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
+import org.jspecify.annotations.Nullable;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -59,13 +63,20 @@ public class RunDispatchStore {
         }
         DueRun run = due.get();
         String destination = run.destinationUrl();
+        Optional<Routing> routing = replica.findRouting(run.endpointId());
+        // M1-5: the replica's writer cancels these runs too; this catches a change applied after the run was created
+        // from an older replica row, or one that commits while the run is being selected.
+        CancelReason cancel = cancelReason(destination, routing);
+        if (cancel != null) {
+            runs.cancel(run.runId(), cancel, now);
+            return new Claim.Cancelled(run.runId(), run.eventId(), run.correlationId(), cancel);
+        }
         if (destination == null) {
-            Optional<String> resolved = replica.findDestinationUrl(run.endpointId());
-            if (resolved.isEmpty()) {
+            if (routing.isEmpty()) {
                 runs.defer(run.runId(), now.plus(missingDestinationDelay));
                 return new Claim.Deferred(run.runId(), run.eventId(), run.correlationId(), missingDestinationDelay);
             }
-            destination = resolved.get();
+            destination = routing.get().destinationUrl();
             runs.setDestination(run.runId(), destination);
         }
         int attemptNumber = runs.startAttempt(run.runId(), now.plus(lease));
@@ -80,6 +91,24 @@ public class RunDispatchStore {
                 run.correlationId(),
                 content.headers(),
                 content.body()));
+    }
+
+    /**
+     * Why the run must not be sent, or {@code null} if it may: its endpoint is no longer ACTIVE, or its destination is
+     * no longer the endpoint's. A run the replica knows nothing of keeps its own destination, if it has one.
+     */
+    private static @Nullable CancelReason cancelReason(@Nullable String destination, Optional<Routing> routing) {
+        if (routing.isEmpty()) {
+            return null;
+        }
+        Routing endpoint = routing.get();
+        if (endpoint.status() != EndpointStatus.ACTIVE) {
+            return CancelReason.forStatus(endpoint.status());
+        }
+        if (destination != null && !destination.equals(endpoint.destinationUrl())) {
+            return CancelReason.DESTINATION_CHANGED;
+        }
+        return null;
     }
 
     /**
@@ -117,13 +146,16 @@ public class RunDispatchStore {
     }
 
     /** What {@link #claimNext} found. */
-    public sealed interface Claim permits Claim.None, Claim.Deferred, Claim.Started {
+    public sealed interface Claim permits Claim.None, Claim.Deferred, Claim.Cancelled, Claim.Started {
 
         /** No run is due. */
         record None() implements Claim {}
 
         /** A due run still has no destination; it waits, with no attempt counted. */
         record Deferred(UUID runId, UUID eventId, String correlationId, Duration retryIn) implements Claim {}
+
+        /** A due run was cancelled instead, since its endpoint changed (M1-5); nothing is sent. */
+        record Cancelled(UUID runId, UUID eventId, String correlationId, CancelReason reason) implements Claim {}
 
         /** An attempt was started and committed; send it, then record it. */
         record Started(ClaimedAttempt attempt) implements Claim {}

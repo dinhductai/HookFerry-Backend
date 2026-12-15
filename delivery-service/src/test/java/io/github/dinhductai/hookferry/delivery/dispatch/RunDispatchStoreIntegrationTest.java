@@ -12,6 +12,7 @@ import io.github.dinhductai.hookferry.delivery.dispatch.RunDispatchStore.Recorde
 import io.github.dinhductai.hookferry.delivery.dispatch.TestRuns.AttemptRow;
 import io.github.dinhductai.hookferry.delivery.dispatch.TestRuns.RunRow;
 import io.github.dinhductai.hookferry.delivery.event.EventRepository;
+import io.github.dinhductai.hookferry.delivery.run.CancelReason;
 import io.github.dinhductai.hookferry.delivery.run.DeliveryRunRepository;
 import java.time.Duration;
 import java.time.Instant;
@@ -27,9 +28,12 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.springframework.aop.support.AopUtils;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -457,11 +461,50 @@ class RunDispatchStoreIntegrationTest {
     }
 
     @Test
-    void keepsADestinationSnapshotWhateverTheReplicaHoldsNow() {
-        TestEvents.replicate(jdbc, TestEvents.ENDPOINT, "ACTIVE", REPLICA_DESTINATION);
+    void sendsToTheSnapshotWhileTheReplicaHoldsTheSameDestination() {
+        TestEvents.replicate(jdbc, TestEvents.ENDPOINT, "ACTIVE", DESTINATION);
         queue(DESTINATION, NOW.minusSeconds(1));
 
         assertThat(started(store.claimNext()).destinationUrl()).isEqualTo(DESTINATION);
+    }
+
+    @Test
+    void cancelsARunWhoseDestinationIsNoLongerTheEndpoints() {
+        TestEvents.replicate(jdbc, TestEvents.ENDPOINT, "ACTIVE", REPLICA_DESTINATION);
+        UUID runId = queue(DESTINATION, NOW.minusSeconds(1));
+
+        Claim claim = store.claimNext();
+
+        assertThat(claim).isInstanceOf(Claim.Cancelled.class);
+        assertThat(((Claim.Cancelled) claim).reason()).isEqualTo(CancelReason.DESTINATION_CHANGED);
+        assertThat(TestRuns.run(jdbc, runId))
+                .isEqualTo(new RunRow("CANCELLED", 0, null, NOW.minusSeconds(1), NOW, DESTINATION));
+        assertThat(cancelReason(runId)).isEqualTo("DESTINATION_CHANGED");
+        assertThat(TestRuns.attempts(jdbc, runId)).isEmpty();
+        assertThat(claim.toString()).doesNotContain("test-only-hook", "test-only-replica");
+    }
+
+    @ParameterizedTest
+    @CsvSource({"DISABLED, ENDPOINT_DISABLED", "DELETED, ENDPOINT_DELETED"})
+    void cancelsARunWhoseEndpointIsNoLongerActive(String status, String reason) {
+        TestEvents.replicate(jdbc, TestEvents.ENDPOINT, status, DESTINATION);
+        UUID withSnapshot = queue(DESTINATION, NOW.minusSeconds(2));
+        UUID withoutSnapshot = queue(null, NOW.minusSeconds(1));
+
+        assertThat(store.claimNext()).isInstanceOf(Claim.Cancelled.class);
+        assertThat(store.claimNext()).isInstanceOf(Claim.Cancelled.class);
+        assertThat(store.claimNext()).isEqualTo(new Claim.None());
+
+        assertThat(cancelReason(withSnapshot)).isEqualTo(reason);
+        assertThat(cancelReason(withoutSnapshot)).isEqualTo(reason);
+        assertThat(TestRuns.run(jdbc, withoutSnapshot).destinationUrl()).isNull();
+    }
+
+    private String cancelReason(UUID runId) {
+        return jdbc.sql("select cancel_reason from delivery_run where run_id = :runId")
+                .param("runId", runId)
+                .query(String.class)
+                .single();
     }
 
     @Test
@@ -471,7 +514,7 @@ class RunDispatchStoreIntegrationTest {
         assertThat(started(store.claimNext()).toString()).doesNotContain("test-only-hook", "token");
     }
 
-    private UUID queue(String destination, Instant createdAt) {
+    private UUID queue(@Nullable String destination, Instant createdAt) {
         return TestRuns.queue(
                 events,
                 runs,
