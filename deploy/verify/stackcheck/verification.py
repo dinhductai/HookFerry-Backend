@@ -11,7 +11,7 @@ import tempfile
 from pathlib import Path
 from typing import Optional
 
-from . import (checks_auth, checks_dashboard_tokens, checks_edge, checks_flow, checks_infra, checks_login, checks_outages, checks_persistence,
+from . import (checks_auth, checks_dashboard_tokens, checks_edge, checks_flow, checks_infra, checks_login, checks_management, checks_outages, checks_persistence,
                checks_tokens)
 from .context import Abort, Context
 from .docker import Docker, DockerError, SecretInArgument
@@ -181,6 +181,7 @@ class Verification:
             "flow": lambda: checks_flow.run_flow_checks(self.ctx),
             "edge": lambda: checks_edge.run_edge_checks(self.ctx),
             "outages": lambda: checks_outages.run_outage_checks(self.ctx),
+            "management": lambda: checks_management.run_management_checks(self.ctx),
             "persistence": lambda: checks_persistence.check_persistence(self.ctx),
         }
         aborted = None
