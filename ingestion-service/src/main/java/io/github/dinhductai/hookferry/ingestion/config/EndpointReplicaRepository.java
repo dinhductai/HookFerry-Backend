@@ -85,9 +85,16 @@ public class EndpointReplicaRepository {
         return statement.update();
     }
 
-    /** The configuration epoch the replica was built from, if it has seen one. */
-    public Optional<UUID> findEpoch() {
-        return jdbc.sql("select epoch from config_epoch").query(UUID.class).optional();
+    /**
+     * The configuration epoch the replica was built from, if it has seen one, locked until the transaction ends: a
+     * reconciliation that replaces the replica waits for single changes in flight, and they wait for it.
+     *
+     * @param exclusive {@code true} to replace the replica, {@code false} to apply a single change
+     */
+    public Optional<UUID> lockEpoch(boolean exclusive) {
+        return jdbc.sql("select epoch from config_epoch for " + (exclusive ? "update" : "share"))
+                .query(UUID.class)
+                .optional();
     }
 
     public void saveEpoch(UUID epoch, OffsetDateTime recordedAt) {

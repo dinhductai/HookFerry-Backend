@@ -25,8 +25,8 @@ class IngestionViewValidatorTest {
         var answer = new IngestionEndpointList(
                 null,
                 List.of(
-                        new IngestionEndpointView(ID, 3L, "DELETED", "GENERIC", HASH),
-                        new IngestionEndpointView(OTHER_ID, 1L, "ACTIVE", "GENERIC", OTHER_HASH)));
+                        new IngestionEndpointView(ID, 3L, "DELETED", "GENERIC", HASH, null),
+                        new IngestionEndpointView(OTHER_ID, 1L, "ACTIVE", "GENERIC", OTHER_HASH, null)));
 
         List<ReplicatedEndpoint> endpoints = IngestionViewValidator.validate(answer);
 
@@ -53,7 +53,7 @@ class IngestionViewValidatorTest {
     void rejectsTheWholeAnswerWithoutQuotingTheValue(
             String expectedMessage, IngestionEndpointView invalid, String offendingValue) {
         var answer = new IngestionEndpointList(
-                null, List.of(new IngestionEndpointView(OTHER_ID, 1L, "ACTIVE", "GENERIC", OTHER_HASH), invalid));
+                null, List.of(new IngestionEndpointView(OTHER_ID, 1L, "ACTIVE", "GENERIC", OTHER_HASH, null), invalid));
 
         assertThatThrownBy(() -> IngestionViewValidator.validate(answer))
                 .isInstanceOf(InvalidConfigurationException.class)
@@ -142,6 +142,6 @@ class IngestionViewValidatorTest {
 
     private static IngestionEndpointView view(
             String endpointId, Long configVersion, String status, String sourceType, String ingestTokenSha256) {
-        return new IngestionEndpointView(endpointId, configVersion, status, sourceType, ingestTokenSha256);
+        return new IngestionEndpointView(endpointId, configVersion, status, sourceType, ingestTokenSha256, null);
     }
 }

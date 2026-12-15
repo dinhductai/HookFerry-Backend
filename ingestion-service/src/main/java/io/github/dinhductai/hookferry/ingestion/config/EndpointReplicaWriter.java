@@ -61,7 +61,7 @@ public class EndpointReplicaWriter {
         }
         // One time for the whole answer: when its versions were applied, not when Management was last asked.
         OffsetDateTime appliedAt = OffsetDateTime.ofInstant(clock.instant(), ZoneOffset.UTC);
-        UUID held = epoch == null ? null : replica.findEpoch().orElse(null);
+        UUID held = epoch == null ? null : replica.lockEpoch(true).orElse(null);
         // The first epoch a replica sees is adopted as it is: the replica was built from the same database.
         boolean replace = held != null && !held.equals(epoch);
         int applied = 0;
@@ -89,5 +89,37 @@ public class EndpointReplicaWriter {
             replica.saveEpoch(epoch, appliedAt);
         }
         return applied;
+    }
+
+    /** What {@link #applyOne} did. */
+    public enum SingleOutcome {
+        /** The endpoint was inserted or updated. */
+        APPLIED,
+        /** The replica already held this version or a newer one. */
+        UNCHANGED,
+        /** The view comes from another configuration epoch: only a whole list can be applied. */
+        OTHER_EPOCH
+    }
+
+    /**
+     * Stores one endpoint, as fetched after an {@code endpoint.changed} message, if its config_version is higher than
+     * the stored one and it comes from the epoch the replica was built from. A replica that holds no epoch yet compares
+     * versions only; the next reconciliation records the epoch.
+     *
+     * @param epoch the view's configuration epoch, or {@code null} if it has none
+     * @throws ReplicaConflictException if its ingest token hash is held by another endpoint in the replica
+     */
+    @Transactional
+    public SingleOutcome applyOne(@Nullable UUID epoch, ReplicatedEndpoint endpoint) {
+        UUID held = replica.lockEpoch(false).orElse(null);
+        if (held != null && epoch != null && !held.equals(epoch)) {
+            return SingleOutcome.OTHER_EPOCH;
+        }
+        if (replica.isIngestTokenHashHeldByAnotherEndpoint(endpoint.endpointId(), endpoint.ingestTokenSha256())) {
+            throw new ReplicaConflictException("the ingest token hash of endpoint " + endpoint.endpointId()
+                    + " is held by another endpoint in the replica");
+        }
+        OffsetDateTime appliedAt = OffsetDateTime.ofInstant(clock.instant(), ZoneOffset.UTC);
+        return replica.upsertIfNewer(endpoint, appliedAt) ? SingleOutcome.APPLIED : SingleOutcome.UNCHANGED;
     }
 }
