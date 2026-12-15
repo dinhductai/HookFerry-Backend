@@ -499,11 +499,11 @@ In PowerShell, run the same `docker compose` commands and use `curl.exe`. The `.
 
 ## Run everything in containers
 
-The `app` profile runs the three services, the BFF (M1-1), the Shell, Operations, an Nginx edge in front of them (S13), Keycloak (M1-2) and Redis (M1-3): since M1-4 they are one stack, and the `auth` profile is gone. The decision, its trade-offs and the evidence are in [ADR 0005](docs/adr/0005-containers-and-the-nginx-edge.md); the BFF's place in front of Delivery is proposed in [ADR 0007](docs/adr/0007-the-bff-relays-the-dashboard-api-to-delivery.md).
+The `app` profile runs the three services, the BFF (M1-1), the Shell, Operations, Management's UI (M1-5), an Nginx edge in front of them (S13), Keycloak (M1-2) and Redis (M1-3): since M1-4 they are one stack, and the `auth` profile is gone. The decision, its trade-offs and the evidence are in [ADR 0005](docs/adr/0005-containers-and-the-nginx-edge.md); the BFF's place in front of Delivery is proposed in [ADR 0007](docs/adr/0007-the-bff-relays-the-dashboard-api-to-delivery.md).
 
 **Requirements:**
 - Docker Engine 25 or later with Docker Compose 2.20.2 or later: the health checks use `start_interval`, which Compose reads from 2.20.2 on. On Linux, use Engine 28 or later: Docker's 28.0 release notes say earlier versions let other hosts on the local network reach ports published on `127.0.0.1`. Checked with Docker Desktop on Windows (Engine 28.3.0, Compose 2.38.1), and on Linux by CI's `stack` job (S14).
-- The Shell and Operations images, built in [HookFerry-Frontend](https://github.com/dinhductai/HookFerry-Frontend) (its README) from its S13 revision or later: `hookferry-shell:local` and `hookferry-operations:local`. Compose never pulls or builds them (`pull_policy: never`), and a missing image stops it with an error. Images built before S13 (S11, S12) also run, but they write every request line, query string included, to Nginx's default access log; what this section says about logs holds only for S13 images. Compose cannot tell which revision an image was built from.
+- The Shell, Operations and Management UI images, built in [HookFerry-Frontend](https://github.com/dinhductai/HookFerry-Frontend) (its README) from its S13 revision or later (Management's UI from M1-5, `970cc25`): `hookferry-shell:local`, `hookferry-operations:local` and `hookferry-management-ui:local` (`hookferry-management` is the Management service). Compose never pulls or builds them (`pull_policy: never`), and a missing image stops it with an error. Images built before S13 (S11, S12) also run, but they write every request line, query string included, to Nginx's default access log; what this section says about logs holds only for S13 images. Compose cannot tell which revision an image was built from.
 - Port 8080 free. The S11 spike stack uses it: stop it with `docker compose -p hookferry-spike down`, which needs no Compose file (HookFerry-Frontend removed `spike/` in S13).
 
 ```bash
@@ -537,9 +537,9 @@ sed -n 's#^HOOKFERRY_DEV_SEED_TOKEN=\(.*\)#url = "http://127.0.0.1:8081/hooks/\1
 - A webhook is sent to Ingestion once and never retried by the edge. A 504 does not mean it was not stored: Ingestion may still commit it (TD-23), and the provider's retry then stores it twice.
 
 **8080, the dashboard,** only for `Host` `localhost`, `127.0.0.1` or `hookferry.localhost` (any port; another `Host` gets 404, against DNS rebinding), and only `GET` and `HEAD` (405 with `Allow: GET, HEAD` otherwise):
-- every `/api/…` path goes to the BFF, streamed (M1-1), with `POST` allowed as well (M1-3; 405 with `Allow: GET, HEAD, POST` otherwise). The BFF checks the session and the CSRF token, relays its two routes to Delivery, and answers any other path with its own 404 ([BFF](#bff-sign-in-sessions-and-pass-through-to-delivery));
+- every `/api/…` path goes to the BFF, streamed (M1-1), with `POST` (M1-3), `PATCH` and `DELETE` (M1-5) allowed as well (405 with `Allow: GET, HEAD, POST, PATCH, DELETE` otherwise). The BFF checks the session and the CSRF token, relays its routes to Delivery and Management, and answers any other path with its own 404 ([BFF](#bff-sign-in-sessions-and-pass-through-to-delivery));
 - a page (not `/api/`, `/auth/` or `/apps/`) opened as `localhost` or `127.0.0.1` is redirected (302) to `hookferry.localhost`, path and query kept: the session cookie and Keycloak's issuer belong to that name (M1-3). `/api/` answers on all three;
-- `/apps/operations/…` goes to Operations, with the prefix removed;
+- `/apps/operations/…` goes to Operations and `/apps/management/…` to Management's UI (M1-5), with the prefix removed;
 - `/auth/realms/hookferry/…` goes to Keycloak (M1-2), with `POST` allowed as well (405 with `Allow: GET, HEAD, POST` otherwise), and `/auth/resources/…` too; every other `/auth` path gets 404, Keycloak's admin console, master realm, health and metrics included ([Keycloak](#keycloak));
 - `/api` itself, `/api/…` in any other letter case, and every `/internal`, `/actuator`, `/v3`, `/hooks`, `/error` and `/apps` path, in any letter case, get 404;
 - everything else goes to the Shell, deep links included.
