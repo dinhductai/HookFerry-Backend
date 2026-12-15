@@ -1,5 +1,7 @@
 package io.github.dinhductai.hookferry.delivery.config;
 
+import io.github.dinhductai.hookferry.delivery.run.CancelReason;
+import io.github.dinhductai.hookferry.delivery.run.DeliveryRunRepository;
 import java.time.Clock;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
@@ -22,6 +24,11 @@ import org.springframework.transaction.annotation.Transactional;
  * built from, only higher versions are applied. When it differs, Management's database was reset or restored and its
  * versions may have started again: every endpoint of the answer is stored whatever its version, and every endpoint
  * the answer no longer has becomes a DELETED tombstone.
+ *
+ * <p>Every endpoint stored also settles its QUEUED runs in the same transaction (M1-5): all of them are cancelled if
+ * the endpoint is no longer ACTIVE, and those whose destination is not the endpoint's destination now are cancelled if
+ * it is. A run IN_PROGRESS keeps its lease and finishes its attempt; one with no destination yet takes the new one when
+ * it is claimed.
  */
 @Service
 public class EndpointReplicaWriter {
@@ -29,10 +36,12 @@ public class EndpointReplicaWriter {
     private static final Logger log = LoggerFactory.getLogger(EndpointReplicaWriter.class);
 
     private final EndpointReplicaRepository replica;
+    private final DeliveryRunRepository runs;
     private final Clock clock;
 
-    public EndpointReplicaWriter(EndpointReplicaRepository replica, Clock clock) {
+    public EndpointReplicaWriter(EndpointReplicaRepository replica, DeliveryRunRepository runs, Clock clock) {
         this.replica = replica;
+        this.runs = runs;
         this.clock = clock;
     }
 
@@ -52,19 +61,25 @@ public class EndpointReplicaWriter {
         // The first epoch a replica sees is adopted as it is: the replica was built from the same database.
         boolean replace = held != null && !held.equals(epoch);
         int applied = 0;
+        int cancelled = 0;
         Set<UUID> listed = new HashSet<>();
         for (ReplicatedEndpoint endpoint : endpoints) {
             listed.add(endpoint.endpointId());
             if (replace) {
                 replica.upsert(endpoint, appliedAt);
                 applied++;
+                cancelled += cancelRuns(endpoint, appliedAt);
             } else if (replica.upsertIfNewer(endpoint, appliedAt)) {
                 applied++;
+                cancelled += cancelRuns(endpoint, appliedAt);
             }
         }
         if (replace) {
             List<UUID> tombstoned = replica.markDeletedExcept(listed, appliedAt);
             applied += tombstoned.size();
+            for (UUID endpointId : tombstoned) {
+                cancelled += runs.cancelQueuedRuns(endpointId, CancelReason.ENDPOINT_DELETED, appliedAt);
+            }
             log.atWarn()
                     .addKeyValue("previousEpoch", held)
                     .addKeyValue("configurationEpoch", epoch)
@@ -75,6 +90,7 @@ public class EndpointReplicaWriter {
         if (epoch != null && !epoch.equals(held)) {
             replica.saveEpoch(epoch, appliedAt);
         }
+        logCancelled(cancelled);
         return applied;
     }
 
@@ -102,6 +118,24 @@ public class EndpointReplicaWriter {
             return SingleOutcome.OTHER_EPOCH;
         }
         OffsetDateTime appliedAt = OffsetDateTime.ofInstant(clock.instant(), ZoneOffset.UTC);
-        return replica.upsertIfNewer(endpoint, appliedAt) ? SingleOutcome.APPLIED : SingleOutcome.UNCHANGED;
+        if (!replica.upsertIfNewer(endpoint, appliedAt)) {
+            return SingleOutcome.UNCHANGED;
+        }
+        logCancelled(cancelRuns(endpoint, appliedAt));
+        return SingleOutcome.APPLIED;
+    }
+
+    /** @return how many QUEUED runs of the endpoint were cancelled */
+    private int cancelRuns(ReplicatedEndpoint endpoint, OffsetDateTime at) {
+        if (endpoint.status() == EndpointStatus.ACTIVE) {
+            return runs.cancelQueuedRunsToOtherDestination(endpoint.endpointId(), endpoint.destinationUrl(), at);
+        }
+        return runs.cancelQueuedRuns(endpoint.endpointId(), CancelReason.forStatus(endpoint.status()), at);
+    }
+
+    private static void logCancelled(int cancelled) {
+        if (cancelled > 0) {
+            log.atInfo().addKeyValue("cancelledRuns", cancelled).log("Queued runs cancelled by endpoint changes");
+        }
     }
 }

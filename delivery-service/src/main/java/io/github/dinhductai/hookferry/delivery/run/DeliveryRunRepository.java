@@ -6,7 +6,10 @@ import org.jspecify.annotations.Nullable;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Repository;
 
-/** Delivery runs. S7 only creates initial runs; the dispatcher (S8) claims and finishes them. */
+/**
+ * Delivery runs. S7 creates initial runs; the dispatcher (S8) claims and finishes them; a change to an endpoint
+ * cancels its QUEUED runs (M1-5).
+ */
 @Repository
 public class DeliveryRunRepository {
 
@@ -15,6 +18,24 @@ public class DeliveryRunRepository {
             insert into delivery_run (run_id, event_id, kind, status, destination_url, next_attempt_at, created_at)
             values (:runId, :eventId, 'INITIAL', 'QUEUED', :destinationUrl, :createdAt, :createdAt)
             """;
+
+    private static final String INSERT_INITIAL_CANCELLED = """
+            insert into delivery_run (run_id, event_id, kind, status, cancel_reason, next_attempt_at, created_at,
+                                      finished_at)
+            values (:runId, :eventId, 'INITIAL', 'CANCELLED', :reason, :createdAt, :createdAt, :createdAt)
+            """;
+
+    // Only QUEUED runs: one IN_PROGRESS keeps its lease and finishes against its own destination.
+    private static final String CANCEL_QUEUED = """
+            update delivery_run r
+            set status = 'CANCELLED', cancel_reason = :reason, finished_at = :finishedAt
+            from event e
+            where e.event_id = r.event_id and e.endpoint_id = :endpointId and r.status = 'QUEUED'
+            """;
+
+    // A run without a snapshot yet takes the new destination when it is claimed, so it is not cancelled.
+    private static final String CANCEL_QUEUED_TO_OTHER_DESTINATION =
+            CANCEL_QUEUED + " and r.destination_url is not null and r.destination_url <> :destinationUrl";
 
     private final JdbcClient jdbc;
 
@@ -35,6 +56,47 @@ public class DeliveryRunRepository {
                 .param("eventId", eventId)
                 .param("destinationUrl", destinationUrl)
                 .param("createdAt", createdAt)
+                .update();
+    }
+
+    /**
+     * Creates the event's initial run already CANCELLED, finished at once with no attempt: its endpoint is disabled
+     * or deleted. Call it inside the transaction that stores the event.
+     */
+    public void insertInitialCancelled(UUID runId, UUID eventId, CancelReason reason, OffsetDateTime createdAt) {
+        jdbc.sql(INSERT_INITIAL_CANCELLED)
+                .param("runId", runId)
+                .param("eventId", eventId)
+                .param("reason", reason.name())
+                .param("createdAt", createdAt)
+                .update();
+    }
+
+    /**
+     * Cancels every QUEUED run of the endpoint.
+     *
+     * @return how many runs were cancelled
+     */
+    public int cancelQueuedRuns(UUID endpointId, CancelReason reason, OffsetDateTime finishedAt) {
+        return jdbc.sql(CANCEL_QUEUED)
+                .param("reason", reason.name())
+                .param("finishedAt", finishedAt)
+                .param("endpointId", endpointId)
+                .update();
+    }
+
+    /**
+     * Cancels every QUEUED run of the endpoint whose destination is not this one, as DESTINATION_CHANGED.
+     *
+     * @param destinationUrl the endpoint's destination now; never logged
+     * @return how many runs were cancelled
+     */
+    public int cancelQueuedRunsToOtherDestination(UUID endpointId, String destinationUrl, OffsetDateTime finishedAt) {
+        return jdbc.sql(CANCEL_QUEUED_TO_OTHER_DESTINATION)
+                .param("reason", CancelReason.DESTINATION_CHANGED.name())
+                .param("finishedAt", finishedAt)
+                .param("endpointId", endpointId)
+                .param("destinationUrl", destinationUrl)
                 .update();
     }
 }
