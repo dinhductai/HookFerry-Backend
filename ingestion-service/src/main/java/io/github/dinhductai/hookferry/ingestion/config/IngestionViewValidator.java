@@ -60,6 +60,16 @@ final class IngestionViewValidator {
         return endpoints;
     }
 
+    /**
+     * The answer's configuration epoch (TD-18), or {@code null} if Management sent none, as one older than M1-5 does.
+     *
+     * @throws InvalidConfigurationException if it is not a UUID
+     */
+    static @Nullable UUID epoch(IngestionEndpointList answer) {
+        String epoch = answer.configurationEpoch();
+        return epoch == null ? null : requireUuid(epoch, "configurationEpoch");
+    }
+
     private static ReplicatedEndpoint validate(IngestionEndpointView view, String at) {
         return new ReplicatedEndpoint(
                 requireUuid(view.endpointId(), at + "endpointId"),

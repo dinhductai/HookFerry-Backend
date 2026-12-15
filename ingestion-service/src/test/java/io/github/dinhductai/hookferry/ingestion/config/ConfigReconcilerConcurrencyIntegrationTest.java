@@ -41,8 +41,9 @@ class ConfigReconcilerConcurrencyIntegrationTest {
         TestDatabase.registerDataSource(POSTGRES, registry);
     }
 
-    private static final IngestionEndpointList ONE_ENDPOINT =
-            new IngestionEndpointList(List.of(new IngestionEndpointView(
+    private static final IngestionEndpointList ONE_ENDPOINT = new IngestionEndpointList(
+            null,
+            List.of(new IngestionEndpointView(
                     "1a000000-0000-4000-8000-000000000001", 1L, "ACTIVE", "GENERIC", sha256Hex("test-only-token-a"))));
 
     private final JdbcClient jdbc = TestDatabase.jdbcClient(POSTGRES);

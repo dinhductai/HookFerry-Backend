@@ -22,9 +22,11 @@ class IngestionViewValidatorTest {
 
     @Test
     void mapsEveryFieldAndDecodesTheHashToItsThirtyTwoBytes() {
-        var answer = new IngestionEndpointList(List.of(
-                new IngestionEndpointView(ID, 3L, "DELETED", "GENERIC", HASH),
-                new IngestionEndpointView(OTHER_ID, 1L, "ACTIVE", "GENERIC", OTHER_HASH)));
+        var answer = new IngestionEndpointList(
+                null,
+                List.of(
+                        new IngestionEndpointView(ID, 3L, "DELETED", "GENERIC", HASH),
+                        new IngestionEndpointView(OTHER_ID, 1L, "ACTIVE", "GENERIC", OTHER_HASH)));
 
         List<ReplicatedEndpoint> endpoints = IngestionViewValidator.validate(answer);
 
@@ -42,7 +44,7 @@ class IngestionViewValidatorTest {
 
     @Test
     void acceptsAnEmptyList() {
-        assertThat(IngestionViewValidator.validate(new IngestionEndpointList(List.of())))
+        assertThat(IngestionViewValidator.validate(new IngestionEndpointList(null, List.of())))
                 .isEmpty();
     }
 
@@ -51,7 +53,7 @@ class IngestionViewValidatorTest {
     void rejectsTheWholeAnswerWithoutQuotingTheValue(
             String expectedMessage, IngestionEndpointView invalid, String offendingValue) {
         var answer = new IngestionEndpointList(
-                List.of(new IngestionEndpointView(OTHER_ID, 1L, "ACTIVE", "GENERIC", OTHER_HASH), invalid));
+                null, List.of(new IngestionEndpointView(OTHER_ID, 1L, "ACTIVE", "GENERIC", OTHER_HASH), invalid));
 
         assertThatThrownBy(() -> IngestionViewValidator.validate(answer))
                 .isInstanceOf(InvalidConfigurationException.class)
@@ -117,7 +119,7 @@ class IngestionViewValidatorTest {
 
     @Test
     void rejectsANullEndpoint() {
-        var answer = new IngestionEndpointList(Arrays.asList(view(ID, 1L, "ACTIVE", "GENERIC", HASH), null));
+        var answer = new IngestionEndpointList(null, Arrays.asList(view(ID, 1L, "ACTIVE", "GENERIC", HASH), null));
 
         assertThatThrownBy(() -> IngestionViewValidator.validate(answer))
                 .isInstanceOf(InvalidConfigurationException.class)
@@ -126,7 +128,7 @@ class IngestionViewValidatorTest {
 
     @Test
     void rejectsAnAnswerWithoutAList() {
-        assertThatThrownBy(() -> IngestionViewValidator.validate(new IngestionEndpointList(null)))
+        assertThatThrownBy(() -> IngestionViewValidator.validate(new IngestionEndpointList(null, null)))
                 .isInstanceOf(InvalidConfigurationException.class)
                 .hasMessage("the answer has no endpoints list");
         assertThatThrownBy(() -> IngestionViewValidator.validate(null))
