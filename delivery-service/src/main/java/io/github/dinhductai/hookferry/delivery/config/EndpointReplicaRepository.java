@@ -105,19 +105,34 @@ public class EndpointReplicaRepository {
     }
 
     /**
-     * Turns every endpoint that is not in {@code keep} into a DELETED tombstone: Management no longer has it.
+     * Turns every endpoint that is not in {@code keep} into a DELETED tombstone: Management no longer has it. For a
+     * replica rebuilt from a new configuration epoch only, so every tombstone, old or new, gets config_version 0: its
+     * version counted in the old epoch, and an endpoint Management lists again in the new one (the development seed,
+     * written once its database exists; a restored backup) must win at any version of that epoch.
      *
      * @return the endpoints that changed
      */
     public List<UUID> markDeletedExcept(Set<UUID> keep, OffsetDateTime syncedAt) {
         String others = keep.isEmpty() ? "" : " and endpoint_id not in (:keep)";
-        JdbcClient.StatementSpec statement = jdbc.sql("update endpoint_replica set status = 'DELETED', synced_at ="
-                        + " :syncedAt where status <> 'DELETED'" + others + " returning endpoint_id")
-                .param("syncedAt", syncedAt);
-        if (!keep.isEmpty()) {
-            statement = statement.param("keep", keep);
-        }
-        return statement.query(UUID.class).list();
+        tombstoneStatement(
+                        "update endpoint_replica set config_version = 0, synced_at = :syncedAt"
+                                + " where status = 'DELETED' and config_version <> 0" + others,
+                        keep,
+                        syncedAt)
+                .update();
+        return tombstoneStatement(
+                        "update endpoint_replica set status = 'DELETED', config_version = 0,"
+                                + " synced_at = :syncedAt where status <> 'DELETED'" + others
+                                + " returning endpoint_id",
+                        keep,
+                        syncedAt)
+                .query(UUID.class)
+                .list();
+    }
+
+    private JdbcClient.StatementSpec tombstoneStatement(String sql, Set<UUID> keep, OffsetDateTime syncedAt) {
+        JdbcClient.StatementSpec statement = jdbc.sql(sql).param("syncedAt", syncedAt);
+        return keep.isEmpty() ? statement : statement.param("keep", keep);
     }
 
     /**
