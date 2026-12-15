@@ -3,6 +3,7 @@ package io.github.dinhductai.hookferry.delivery.config;
 import io.github.dinhductai.hookferry.delivery.correlation.CorrelationIdFilter;
 import java.net.http.HttpClient;
 import java.util.List;
+import java.util.UUID;
 import org.jspecify.annotations.Nullable;
 import org.springframework.beans.factory.DisposableBean;
 import org.springframework.http.HttpStatus;
@@ -12,6 +13,7 @@ import org.springframework.http.client.JdkClientHttpRequestFactory;
 import org.springframework.http.converter.json.JacksonJsonHttpMessageConverter;
 import org.springframework.security.oauth2.core.OAuth2AuthorizationException;
 import org.springframework.stereotype.Component;
+import org.springframework.web.client.HttpClientErrorException;
 import org.springframework.web.client.RestClient;
 import org.springframework.web.client.RestClientException;
 import tools.jackson.core.StreamReadFeature;
@@ -101,6 +103,25 @@ public class ManagementConfigClient implements DisposableBean {
                     throw new UnexpectedStatusException(response.getStatusCode().value());
                 })
                 .body(DeliveryEndpointList.class);
+    }
+
+    /**
+     * Fetches one endpoint, whatever its status. Call it outside any transaction. The same failures as
+     * {@link #fetchDeliveryEndpoints}; Management answers 404 with an {@link HttpClientErrorException.NotFound} when
+     * no endpoint has this ID.
+     *
+     * @return the answer as read, unchecked; {@code null} if it had no body
+     */
+    public @Nullable DeliveryEndpointView fetchDeliveryEndpoint(UUID endpointId, String correlationId) {
+        return restClient
+                .get()
+                .uri(DELIVERY_ENDPOINTS_PATH + "/{endpointId}", endpointId)
+                .header(CorrelationIdFilter.HEADER, correlationId)
+                .retrieve()
+                .onStatus(ManagementConfigClient::isUnexpectedSuccess, (request, response) -> {
+                    throw new UnexpectedStatusException(response.getStatusCode().value());
+                })
+                .body(DeliveryEndpointView.class);
     }
 
     private static boolean isUnexpectedSuccess(HttpStatusCode status) {

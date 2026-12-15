@@ -56,6 +56,38 @@ final class DeliveryViewValidator {
         return endpoints;
     }
 
+    /**
+     * Checks a single view, as Management answers {@code GET /internal/v1/delivery/endpoints/{endpointId}}.
+     *
+     * @throws InvalidConfigurationException if anything in it is missing, malformed or unsupported
+     */
+    static ReplicatedEndpoint validateOne(@Nullable DeliveryEndpointView view) {
+        if (view == null) {
+            throw new InvalidConfigurationException("the answer has no body");
+        }
+        return validate(view, "");
+    }
+
+    /**
+     * A single view's configuration epoch, or {@code null} if Management sent none.
+     *
+     * @throws InvalidConfigurationException if it is not a UUID
+     */
+    static @Nullable UUID epoch(DeliveryEndpointView view) {
+        String epoch = view.configurationEpoch();
+        return epoch == null ? null : requireUuid(epoch, "configurationEpoch");
+    }
+
+    /**
+     * The answer's configuration epoch (TD-18), or {@code null} if Management sent none, as one older than M1-5 does.
+     *
+     * @throws InvalidConfigurationException if it is not a UUID
+     */
+    static @Nullable UUID epoch(DeliveryEndpointList answer) {
+        String epoch = answer.configurationEpoch();
+        return epoch == null ? null : requireUuid(epoch, "configurationEpoch");
+    }
+
     private static ReplicatedEndpoint validate(DeliveryEndpointView view, String at) {
         return new ReplicatedEndpoint(
                 requireUuid(view.endpointId(), at + "endpointId"),

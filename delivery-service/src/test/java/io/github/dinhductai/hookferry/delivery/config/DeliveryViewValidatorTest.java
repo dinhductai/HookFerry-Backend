@@ -21,9 +21,11 @@ class DeliveryViewValidatorTest {
 
     @Test
     void mapsEveryFieldAndNeverPrintsTheDestination() {
-        var answer = new DeliveryEndpointList(List.of(
-                new DeliveryEndpointView(ID, PROJECT, "Orders", 3L, "DELETED", DESTINATION),
-                new DeliveryEndpointView(OTHER_ID, PROJECT, "", 1L, "ACTIVE", DESTINATION)));
+        var answer = new DeliveryEndpointList(
+                null,
+                List.of(
+                        new DeliveryEndpointView(ID, PROJECT, "Orders", 3L, "DELETED", DESTINATION, null),
+                        new DeliveryEndpointView(OTHER_ID, PROJECT, "", 1L, "ACTIVE", DESTINATION, null)));
 
         List<ReplicatedEndpoint> endpoints = DeliveryViewValidator.validate(answer);
 
@@ -52,7 +54,7 @@ class DeliveryViewValidatorTest {
         String hundredEmoji = "🚀".repeat(100);
 
         List<ReplicatedEndpoint> endpoints = DeliveryViewValidator.validate(new DeliveryEndpointList(
-                List.of(new DeliveryEndpointView(ID, PROJECT, hundredEmoji, 1L, "ACTIVE", DESTINATION))));
+                null, List.of(new DeliveryEndpointView(ID, PROJECT, hundredEmoji, 1L, "ACTIVE", DESTINATION, null))));
 
         assertThat(endpoints.getFirst().name()).isEqualTo(hundredEmoji);
     }
@@ -62,7 +64,10 @@ class DeliveryViewValidatorTest {
     void rejectsTheWholeAnswerWithoutQuotingTheValue(
             String expectedMessage, DeliveryEndpointView invalid, String offendingValue) {
         var answer = new DeliveryEndpointList(
-                List.of(new DeliveryEndpointView(OTHER_ID, PROJECT, "Other", 1L, "ACTIVE", DESTINATION), invalid));
+                null,
+                List.of(
+                        new DeliveryEndpointView(OTHER_ID, PROJECT, "Other", 1L, "ACTIVE", DESTINATION, null),
+                        invalid));
 
         assertThatThrownBy(() -> DeliveryViewValidator.validate(answer))
                 .isInstanceOf(InvalidConfigurationException.class)
@@ -113,9 +118,9 @@ class DeliveryViewValidatorTest {
     @Test
     void rejectsANullEndpointOrAnAnswerWithoutAList() {
         assertThatThrownBy(() -> DeliveryViewValidator.validate(new DeliveryEndpointList(
-                        Arrays.asList(view(ID, PROJECT, "N", 1L, "ACTIVE", DESTINATION), null))))
+                        null, Arrays.asList(view(ID, PROJECT, "N", 1L, "ACTIVE", DESTINATION), null))))
                 .hasMessage("endpoints[1] is null");
-        assertThatThrownBy(() -> DeliveryViewValidator.validate(new DeliveryEndpointList(null)))
+        assertThatThrownBy(() -> DeliveryViewValidator.validate(new DeliveryEndpointList(null, null)))
                 .hasMessage("the answer has no endpoints list");
         assertThatThrownBy(() -> DeliveryViewValidator.validate(null)).hasMessage("the answer has no body");
     }
@@ -126,6 +131,6 @@ class DeliveryViewValidatorTest {
 
     private static DeliveryEndpointView view(
             String endpointId, String projectId, String name, Long configVersion, String status, String destination) {
-        return new DeliveryEndpointView(endpointId, projectId, name, configVersion, status, destination);
+        return new DeliveryEndpointView(endpointId, projectId, name, configVersion, status, destination, null);
     }
 }

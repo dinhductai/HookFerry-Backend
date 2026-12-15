@@ -41,13 +41,16 @@ class ConfigReconcilerConcurrencyIntegrationTest {
         TestDatabase.registerDataSource(POSTGRES, registry);
     }
 
-    private static final DeliveryEndpointList ONE_ENDPOINT = new DeliveryEndpointList(List.of(new DeliveryEndpointView(
-            "1a000000-0000-4000-8000-000000000001",
-            DeliveryAnswers.PROJECT.toString(),
-            "N",
-            1L,
-            "ACTIVE",
-            destination("a"))));
+    private static final DeliveryEndpointList ONE_ENDPOINT = new DeliveryEndpointList(
+            null,
+            List.of(new DeliveryEndpointView(
+                    "1a000000-0000-4000-8000-000000000001",
+                    DeliveryAnswers.PROJECT.toString(),
+                    "N",
+                    1L,
+                    "ACTIVE",
+                    destination("a"),
+                    null)));
 
     private final JdbcClient jdbc = TestDatabase.jdbcClient(POSTGRES);
 
