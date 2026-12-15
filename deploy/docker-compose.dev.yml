@@ -46,6 +46,8 @@ services:
       HOOKFERRY_DEV_SEED_ENABLED: "true"
       HOOKFERRY_DEV_SEED_TOKEN: ${HOOKFERRY_DEV_SEED_TOKEN:?set HOOKFERRY_DEV_SEED_TOKEN in deploy/.env}
       HOOKFERRY_DEV_SEED_DESTINATION: http://test-destination:8080/hook
+      # The admin API saves a destination only to a host Delivery allows (M1-5): the same list as Delivery's below.
+      HOOKFERRY_DELIVERY_ALLOWED_HOSTS: test-destination
 
   delivery-service:
     environment:
