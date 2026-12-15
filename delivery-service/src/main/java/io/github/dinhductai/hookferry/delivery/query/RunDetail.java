@@ -18,8 +18,13 @@ public record RunDetail(
         @Schema(description = "INITIAL; later milestones add other kinds")
         String kind,
 
-        @Schema(allowableValues = {"QUEUED", "IN_PROGRESS", "SUCCEEDED", "FAILED"})
+        @Schema(allowableValues = {"QUEUED", "IN_PROGRESS", "SUCCEEDED", "FAILED", "CANCELLED"})
         String status,
+
+        @Schema(
+                description = "Why the run was cancelled before it was sent (M1-5); null unless CANCELLED",
+                allowableValues = {"ENDPOINT_DISABLED", "ENDPOINT_DELETED", "DESTINATION_CHANGED"})
+        @Nullable String cancelReason,
 
         @Schema(description = "Attempts started so far, interrupted ones included")
         int attemptCount,

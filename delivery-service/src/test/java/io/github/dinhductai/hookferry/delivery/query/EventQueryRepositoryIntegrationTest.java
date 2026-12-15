@@ -146,7 +146,12 @@ class EventQueryRepositoryIntegrationTest {
 
         assertThat(summary.latestRun())
                 .isEqualTo(new LatestRun(
-                        replayB, "REPLAY", "IN_PROGRESS", 2, new LastAttempt(2, T0.plusSeconds(70), null, null, null)));
+                        replayB,
+                        "REPLAY",
+                        "IN_PROGRESS",
+                        null,
+                        2,
+                        new LastAttempt(2, T0.plusSeconds(70), null, null, null)));
     }
 
     @Test
