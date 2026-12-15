@@ -14,6 +14,7 @@ import org.junit.jupiter.api.Test;
 import org.springframework.amqp.rabbit.core.RabbitTemplate;
 import org.springframework.amqp.rabbit.listener.SimpleMessageListenerContainer;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.test.context.DynamicPropertyRegistry;
@@ -53,7 +54,7 @@ class ConsumerLifecycleIntegrationTest {
     private RabbitTemplate rabbit;
 
     @Autowired
-    private SimpleMessageListenerContainer consumer;
+    @Qualifier("eventAcceptedContainer") private SimpleMessageListenerContainer consumer;
 
     /** Runs before the service starts: the container is up, RabbitMQ inside it is not. */
     @BeforeAll
