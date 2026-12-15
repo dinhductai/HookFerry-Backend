@@ -19,8 +19,13 @@ import org.springframework.core.env.Environment;
 class RequiredSecrets {
 
     /** Each required property, and the environment variable that sets it. */
-    private static final List<Map.Entry<String, String>> REQUIRED =
-            List.of(Map.entry("spring.datasource.password", "MANAGEMENT_DB_PASSWORD"));
+    private static final List<Map.Entry<String, String>> REQUIRED = List.of(
+            Map.entry("spring.datasource.password", "MANAGEMENT_DB_PASSWORD"),
+            // The endpoint.changed relay's broker login (M1-5). The user and virtual host are no secrets, but Spring's
+            // defaults (guest, "/") would let the service start and then fail every publish.
+            Map.entry("spring.rabbitmq.username", "RABBITMQ_DEFAULT_USER"),
+            Map.entry("spring.rabbitmq.password", "RABBITMQ_DEFAULT_PASS"),
+            Map.entry("spring.rabbitmq.virtual-host", "RABBITMQ_DEFAULT_VHOST"));
 
     @Bean
     static BeanFactoryPostProcessor requiredSecretsCheck(Environment environment) {

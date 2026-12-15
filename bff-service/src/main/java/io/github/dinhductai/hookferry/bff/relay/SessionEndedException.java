@@ -1,4 +1,4 @@
-package io.github.dinhductai.hookferry.bff.delivery;
+package io.github.dinhductai.hookferry.bff.relay;
 
 /**
  * Keycloak refused to refresh the session's tokens, or the session held none (M1-4): the BFF has ended the session,

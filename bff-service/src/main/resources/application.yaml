@@ -76,6 +76,11 @@ hookferry:
     dashboard-url: ${HOOKFERRY_DASHBOARD_URL:http://hookferry.localhost:8080}
     absolute-timeout: ${HOOKFERRY_SESSION_ABSOLUTE_TIMEOUT:8h}
     logout-timeout: 5s
+  management:
+    # Management's admin API (M1-5), for runs on this machine; containers set HOOKFERRY_MANAGEMENT_URL.
+    url: ${HOOKFERRY_MANAGEMENT_URL:http://127.0.0.1:8091}
+    connect-timeout: 2s
+    response-timeout: 30s
   delivery:
     # Delivery's query API, for runs on this machine; containers set HOOKFERRY_DELIVERY_URL (M1-1).
     url: ${HOOKFERRY_DELIVERY_URL:http://127.0.0.1:8093}

@@ -21,6 +21,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.Date;
 import java.util.List;
+import java.util.Map;
 import org.springframework.test.context.DynamicPropertyRegistry;
 
 /**
@@ -70,6 +71,26 @@ public final class TestTokens {
                 .claim("azp", "hookferry-ingestion")
                 .claim("typ", "Bearer")
                 .claim("scope", "config.read")
+                .issueTime(Date.from(now))
+                .expirationTime(Date.from(now.plus(Duration.ofMinutes(5))));
+    }
+
+    /** The operator's access token, as the BFF relays it: both services' audiences and the realm role. */
+    public static String operatorToken() {
+        return sign(operatorClaims().build());
+    }
+
+    /** The claims of the operator's access token, for a test to change one of them. */
+    public static JWTClaimsSet.Builder operatorClaims() {
+        Instant now = Instant.now();
+        return new JWTClaimsSet.Builder()
+                .issuer(ISSUER)
+                .audience(List.of("hookferry-delivery", "hookferry-management"))
+                .subject("00000000-0000-4000-8000-00000000000b")
+                .claim("azp", "hookferry-bff")
+                .claim("typ", "Bearer")
+                .claim("scope", "openid")
+                .claim("realm_access", Map.of("roles", List.of("default-roles-hookferry", "hookferry-admin")))
                 .issueTime(Date.from(now))
                 .expirationTime(Date.from(now.plus(Duration.ofMinutes(5))));
     }

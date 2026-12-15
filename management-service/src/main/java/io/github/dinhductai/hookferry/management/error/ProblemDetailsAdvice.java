@@ -1,5 +1,6 @@
 package io.github.dinhductai.hookferry.management.error;
 
+import io.github.dinhductai.hookferry.management.admin.RequestRefusedException;
 import io.github.dinhductai.hookferry.management.endpoint.EndpointNotFoundException;
 import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
@@ -30,6 +31,13 @@ class ProblemDetailsAdvice extends ResponseEntityExceptionHandler {
     @ExceptionHandler(EndpointNotFoundException.class)
     ProblemDetail endpointNotFound(EndpointNotFoundException exception) {
         return Problems.of(HttpStatus.NOT_FOUND, "endpoint-not-found", "No endpoint has this ID.");
+    }
+
+    /** An admin API request the caller can fix: its own status, code and detail. */
+    @ExceptionHandler(RequestRefusedException.class)
+    ResponseEntity<ProblemDetail> refused(RequestRefusedException exception) {
+        return ResponseEntity.status(exception.status())
+                .body(Problems.of(exception.status(), exception.code(), exception.getMessage()));
     }
 
     /**

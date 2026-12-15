@@ -24,6 +24,21 @@ public final class Messaging {
     /** Where {@link #DELIVERY_EVENTS_QUEUE} dead-letters to: classic, durable, read only by people. */
     public static final String DELIVERY_EVENTS_DEAD_LETTER_QUEUE = "delivery.events.dlq";
 
+    /**
+     * Topic exchange for configuration messages, durable (M1-5). Management publishes {@code endpoint.changed} to it;
+     * Management, Ingestion and Delivery all declare it, with the same properties, so any may start first.
+     */
+    public static final String CONFIG_EXCHANGE = "hookferry.config";
+
+    /** Ingestion's queue for configuration messages: classic and durable. Ingestion declares it and its binding. */
+    public static final String INGESTION_CONFIG_QUEUE = "ingestion.config";
+
+    /** Delivery's queue for configuration messages: classic and durable. Delivery declares it and its binding. */
+    public static final String DELIVERY_CONFIG_QUEUE = "delivery.config";
+
+    /** The binding key of both configuration queues on {@link #CONFIG_EXCHANGE}: every endpoint message. */
+    public static final String ENDPOINT_MESSAGES_BINDING_KEY = "endpoint.*";
+
     /** The content_type property of every message: its body is UTF-8 JSON. */
     public static final String CONTENT_TYPE = "application/json";
 

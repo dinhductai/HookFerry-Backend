@@ -1,6 +1,8 @@
-package io.github.dinhductai.hookferry.bff.delivery;
+package io.github.dinhductai.hookferry.bff.relay;
 
-/** Delivery sent no status line: it could not be reached, or did not answer in time. Answered with 502 or 504. */
+/**
+ * A relayed service sent no status line: it could not be reached, or did not answer in time. Answered with 502 or 504.
+ */
 public final class UpstreamFailedException extends RuntimeException {
 
     /** What went wrong, for the answer's status and type. */
@@ -11,13 +13,20 @@ public final class UpstreamFailedException extends RuntimeException {
         TIMEOUT
     }
 
+    private final String upstream;
     private final Failure failure;
 
-    UpstreamFailedException(Failure failure) {
+    UpstreamFailedException(String upstream, Failure failure) {
         // A fixed message, no cause and no stack trace: the relay has logged the failure, and its cause can quote
-        // Delivery's address.
-        super("Delivery sent no answer: " + failure, null, false, false);
+        // the service's address.
+        super(upstream + " sent no answer: " + failure, null, false, false);
+        this.upstream = upstream;
         this.failure = failure;
+    }
+
+    /** The service's name, {@code Delivery} or {@code Management}. */
+    public String upstream() {
+        return upstream;
     }
 
     public Failure failure() {

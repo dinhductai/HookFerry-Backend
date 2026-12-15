@@ -135,10 +135,17 @@ services:
       dockerfile: management-service/Dockerfile
     mem_limit: ${HOOKFERRY_MANAGEMENT_MEMORY:-512m}
     environment:
+      # The admin API saves a destination only to a host Delivery allows too (M1-5).
+      HOOKFERRY_DELIVERY_ALLOWED_HOSTS: ${HOOKFERRY_DELIVERY_ALLOWED_HOSTS:-localhost}
       SERVER_ADDRESS: 0.0.0.0
       SERVER_PORT: "8080"
       SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/hookferry_management
       MANAGEMENT_DB_PASSWORD: ${MANAGEMENT_DB_PASSWORD:?set MANAGEMENT_DB_PASSWORD in deploy/.env}
+      # The endpoint.changed relay (M1-5). Management starts without RabbitMQ; its notifications wait in its outbox.
+      SPRING_RABBITMQ_HOST: rabbitmq
+      RABBITMQ_DEFAULT_USER: ${RABBITMQ_DEFAULT_USER:?set RABBITMQ_DEFAULT_USER in deploy/.env}
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_DEFAULT_PASS:?set RABBITMQ_DEFAULT_PASS in deploy/.env}
+      RABBITMQ_DEFAULT_VHOST: ${RABBITMQ_DEFAULT_VHOST:?set RABBITMQ_DEFAULT_VHOST in deploy/.env}
       # Service-account tokens (M1-4): the issuer they must name, the public one, and the realm's keys, fetched from
       # Keycloak on the default network.
       HOOKFERRY_ISSUER_URI: http://hookferry.localhost:${HOOKFERRY_DASHBOARD_PORT:-8080}/auth/realms/hookferry
@@ -241,6 +248,8 @@ services:
       dockerfile: bff-service/Dockerfile
     mem_limit: ${HOOKFERRY_BFF_MEMORY:-512m}
     environment:
+      # Management's admin API, relayed at /api/management/** (M1-5).
+      HOOKFERRY_MANAGEMENT_URL: http://management-service:8080
       SERVER_ADDRESS: 0.0.0.0
       SERVER_PORT: "8080"
       HOOKFERRY_DELIVERY_URL: http://delivery-service:8080

@@ -2,7 +2,6 @@ package io.github.dinhductai.hookferry.management.internalapi;
 
 import io.github.dinhductai.hookferry.management.endpoint.EndpointNotFoundException;
 import io.github.dinhductai.hookferry.management.endpoint.EndpointRepository;
-import java.util.List;
 import java.util.UUID;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -13,30 +12,42 @@ import org.springframework.transaction.annotation.Transactional;
 public class EndpointViewService {
 
     private final EndpointRepository endpoints;
+    private final ConfigurationEpoch epoch;
 
-    public EndpointViewService(EndpointRepository endpoints) {
+    EndpointViewService(EndpointRepository endpoints, ConfigurationEpoch epoch) {
         this.endpoints = endpoints;
+        this.epoch = epoch;
     }
 
-    public List<IngestionEndpointView> ingestionViews() {
-        return endpoints.findAll().stream().map(IngestionEndpointView::of).toList();
+    public EndpointList<IngestionEndpointView> ingestionViews() {
+        UUID current = epoch.current();
+        return new EndpointList<>(
+                current,
+                endpoints.findAll().stream()
+                        .map(endpoint -> IngestionEndpointView.of(endpoint, current))
+                        .toList());
     }
 
     public IngestionEndpointView ingestionView(UUID endpointId) {
         return endpoints
                 .findById(endpointId)
-                .map(IngestionEndpointView::of)
+                .map(endpoint -> IngestionEndpointView.of(endpoint, epoch.current()))
                 .orElseThrow(() -> new EndpointNotFoundException(endpointId));
     }
 
-    public List<DeliveryEndpointView> deliveryViews() {
-        return endpoints.findAll().stream().map(DeliveryEndpointView::of).toList();
+    public EndpointList<DeliveryEndpointView> deliveryViews() {
+        UUID current = epoch.current();
+        return new EndpointList<>(
+                current,
+                endpoints.findAll().stream()
+                        .map(endpoint -> DeliveryEndpointView.of(endpoint, current))
+                        .toList());
     }
 
     public DeliveryEndpointView deliveryView(UUID endpointId) {
         return endpoints
                 .findById(endpointId)
-                .map(DeliveryEndpointView::of)
+                .map(endpoint -> DeliveryEndpointView.of(endpoint, epoch.current()))
                 .orElseThrow(() -> new EndpointNotFoundException(endpointId));
     }
 }

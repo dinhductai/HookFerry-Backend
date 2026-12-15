@@ -1,4 +1,4 @@
-package io.github.dinhductai.hookferry.bff.delivery;
+package io.github.dinhductai.hookferry.bff.relay;
 
 import io.github.dinhductai.hookferry.bff.auth.AuthProperties;
 import jakarta.servlet.http.HttpServletRequest;
@@ -31,7 +31,7 @@ import org.springframework.web.client.RestClient;
 /**
  * The operator's access token for a relayed request (M1-4): the one in the session, refreshed with the session's
  * refresh token when it expires within 60 seconds (Spring's clock skew), and the refreshed tokens saved back to the
- * session, so to Redis. The token never leaves the BFF but towards Delivery.
+ * session, so to Redis. The token never leaves the BFF but towards Delivery and, since M1-5, Management.
  *
  * <ul>
  *   <li>Keycloak refuses the refresh ({@code invalid_grant}: its session ended or expired): the BFF's session ends too,
@@ -72,7 +72,7 @@ public class RelayTokens {
      *     invalidated
      * @throws ProviderUnavailableException if Keycloak could not refresh the token; the session is kept
      */
-    RelayToken accessToken(HttpServletRequest request, HttpServletResponse response) {
+    public RelayToken accessToken(HttpServletRequest request, HttpServletResponse response) {
         Authentication user = SecurityContextHolder.getContext().getAuthentication();
         if (user == null) {
             throw endSession(request, "no-session");
@@ -138,10 +138,10 @@ public class RelayTokens {
     }
 
     /**
-     * @param value the access token, for Delivery's {@code Authorization} header only
+     * @param value the access token, for the relayed service's {@code Authorization} header only
      * @param refreshed whether it was refreshed for this request, for the relay's log line
      */
-    record RelayToken(String value, boolean refreshed) {
+    public record RelayToken(String value, boolean refreshed) {
         @Override
         public String toString() {
             return "RelayToken[refreshed=" + refreshed + "]";

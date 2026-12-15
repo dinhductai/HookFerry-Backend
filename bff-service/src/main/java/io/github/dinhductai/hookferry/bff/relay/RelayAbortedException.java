@@ -1,4 +1,4 @@
-package io.github.dinhductai.hookferry.bff.delivery;
+package io.github.dinhductai.hookferry.bff.relay;
 
 /**
  * Delivery's answer broke off after the BFF had sent its status and headers on. Nothing can be answered any more: this
@@ -9,6 +9,6 @@ public final class RelayAbortedException extends RuntimeException {
 
     RelayAbortedException() {
         // A fixed message, no cause and no stack trace: Tomcat logs it, and the relay has already logged the failure.
-        super("Delivery's answer broke off after its status was sent on", null, false, false);
+        super("The relayed answer broke off after its status was sent on", null, false, false);
     }
 }

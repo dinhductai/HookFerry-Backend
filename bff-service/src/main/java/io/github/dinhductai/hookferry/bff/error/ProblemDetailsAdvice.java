@@ -1,10 +1,11 @@
 package io.github.dinhductai.hookferry.bff.error;
 
 import io.github.dinhductai.hookferry.bff.delivery.InvalidQueryStringException;
-import io.github.dinhductai.hookferry.bff.delivery.ProviderUnavailableException;
-import io.github.dinhductai.hookferry.bff.delivery.RelayAbortedException;
-import io.github.dinhductai.hookferry.bff.delivery.SessionEndedException;
-import io.github.dinhductai.hookferry.bff.delivery.UpstreamFailedException;
+import io.github.dinhductai.hookferry.bff.management.BodyTooLargeException;
+import io.github.dinhductai.hookferry.bff.relay.ProviderUnavailableException;
+import io.github.dinhductai.hookferry.bff.relay.RelayAbortedException;
+import io.github.dinhductai.hookferry.bff.relay.SessionEndedException;
+import io.github.dinhductai.hookferry.bff.relay.UpstreamFailedException;
 import jakarta.servlet.http.HttpServletRequest;
 import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
@@ -42,6 +43,13 @@ class ProblemDetailsAdvice extends ResponseEntityExceptionHandler {
                 request);
     }
 
+    /** A body to relay to Management is over the BFF's limit (M1-5). */
+    @ExceptionHandler(BodyTooLargeException.class)
+    ResponseEntity<ProblemDetail> bodyTooLarge(BodyTooLargeException tooLarge, HttpServletRequest request) {
+        return Problems.response(
+                HttpStatus.CONTENT_TOO_LARGE, "payload-too-large", "The request body is too large.", request);
+    }
+
     /** Keycloak refused to refresh the session's tokens, and the BFF ended the session (M1-4): sign in again. */
     @ExceptionHandler(SessionEndedException.class)
     ResponseEntity<ProblemDetail> sessionEnded(SessionEndedException ended, HttpServletRequest request) {
@@ -59,7 +67,7 @@ class ProblemDetailsAdvice extends ResponseEntityExceptionHandler {
     }
 
     /**
-     * Delivery could not be reached, or sent no status line in time. The types are the edge's own for the same
+     * Delivery or Management could not be reached, or sent no status line in time. The types are the edge's own for the same
      * failures; the correlationId tells the BFF's answer from the edge's. Already logged by the relay.
      */
     @ExceptionHandler(UpstreamFailedException.class)
@@ -69,19 +77,19 @@ class ProblemDetailsAdvice extends ResponseEntityExceptionHandler {
                 Problems.response(
                         HttpStatus.BAD_GATEWAY,
                         "upstream-unavailable",
-                        "Delivery could not be reached. Try again later.",
+                        failed.upstream() + " could not be reached. Try again later.",
                         request);
             case TIMEOUT ->
                 Problems.response(
                         HttpStatus.GATEWAY_TIMEOUT,
                         "upstream-timeout",
-                        "Delivery did not answer in time. Try again later.",
+                        failed.upstream() + " did not answer in time. Try again later.",
                         request);
         };
     }
 
     /**
-     * Delivery's answer broke off after its status and headers were sent on, so nothing can be answered any more.
+     * A relayed answer broke off after its status and headers were sent on, so nothing can be answered any more.
      * Rethrown, so that Tomcat closes the connection and the client cannot take the cut-off body for a whole one.
      * Already logged by the relay; Tomcat logs it again, with this exception's fixed message.
      */
