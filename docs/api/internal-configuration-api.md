@@ -125,7 +125,12 @@ Since S4, Ingestion and Delivery call their list request at startup and then eve
 - reads only a `200` answer: any other status, a redirect or `206` included, fails the run without reading the body, and a redirect is never followed;
 - reads the JSON with the types documented above and no conversion: `configVersion` must be a JSON integer (`8`, not `8.0`, `8.9` or `"8"`), every other field a JSON string, and a key must not repeat within an object;
 - checks the whole list before applying any of it, and rejects the whole list if one endpoint has a missing field, a malformed UUID, a `configVersion` below 1, a `status` or `sourceType` it does not know, an `ingestTokenSha256` that is not 64 lowercase hexadecimal characters, or an `endpointId` (or, for Ingestion, a hash) that appears twice;
-- applies, in one transaction, only views whose `configVersion` is higher than the one it holds, and never deletes a row.
+- applies, in one transaction, only views whose `configVersion` is higher than the one it holds, and never deletes a row;
+- since M1-5, stores the list's `configurationEpoch`. When a list carries another epoch than the one held, it stores every endpoint of the list whatever its version and turns every endpoint the list no longer has into a `DELETED` tombstone, in the same transaction. The first epoch a replica sees is adopted without a replacement; a list without one, from a Management older than M1-5, is applied as before.
+
+Since M1-5 each consumer also fetches a single view after an [`endpoint.changed`](endpoint-changed-v1.md#consuming) message, and applies it only if it comes from the epoch the replica holds.
+
+Delivery, when it stores an endpoint, settles that endpoint's `QUEUED` runs in the same transaction: all are cancelled if it is no longer `ACTIVE`, and those whose destination is not its destination now if it is. A run `IN_PROGRESS` finishes its attempt against its own destination
 
 ## Compatibility
 
