@@ -39,7 +39,7 @@ class QueryIndexesMigrationIntegrationTest {
         Map<String, String> rowsBefore = rows(db);
         Map<String, String> columnsBefore = columns(db, "upgraded");
 
-        flyway("upgraded", null).migrate();
+        flyway("upgraded", "4").migrate();
 
         assertThat(appliedVersions("upgraded")).containsExactly("1", "2", "3", "4");
         assertThat(rows(db)).as("every row unchanged").isEqualTo(rowsBefore);
@@ -50,7 +50,7 @@ class QueryIndexesMigrationIntegrationTest {
 
     @Test
     void migratesANewDatabaseThroughV4() {
-        flyway("created", null).migrate();
+        flyway("created", "4").migrate();
         JdbcClient db = client("created");
 
         assertThat(appliedVersions("created")).containsExactly("1", "2", "3", "4");

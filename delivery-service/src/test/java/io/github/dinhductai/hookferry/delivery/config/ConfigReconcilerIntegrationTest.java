@@ -22,6 +22,7 @@ import static io.github.dinhductai.hookferry.delivery.config.DeliveryAnswers.TOK
 import static io.github.dinhductai.hookferry.delivery.config.DeliveryAnswers.destination;
 import static io.github.dinhductai.hookferry.delivery.config.DeliveryAnswers.endpoint;
 import static io.github.dinhductai.hookferry.delivery.config.DeliveryAnswers.list;
+import static io.github.dinhductai.hookferry.delivery.config.DeliveryAnswers.listInEpoch;
 import static io.github.dinhductai.hookferry.delivery.config.DeliveryAnswers.tokenAnswer;
 import static org.assertj.core.api.Assertions.assertThat;
 
@@ -115,6 +116,8 @@ class ConfigReconcilerIntegrationTest {
     private static final UUID A = UUID.fromString("1a000000-0000-4000-8000-000000000001");
     private static final UUID B = UUID.fromString("1b000000-0000-4000-8000-000000000002");
     private static final UUID C = UUID.fromString("1c000000-0000-4000-8000-000000000003");
+    private static final UUID EPOCH_1 = UUID.fromString("e1000000-0000-4000-8000-000000000001");
+    private static final UUID EPOCH_2 = UUID.fromString("e2000000-0000-4000-8000-000000000002");
     private static final String DEST_A = destination("a");
     private static final String DEST_A2 = destination("a-moved");
     private static final String DEST_B = destination("b");
@@ -140,6 +143,7 @@ class ConfigReconcilerIntegrationTest {
                 .update();
         jdbc.sql("drop function if exists reject_test_endpoint()").update();
         jdbc.sql("truncate endpoint_replica").update();
+        jdbc.sql("truncate config_epoch").update();
         MANAGEMENT.resetAll();
         // Expired on arrival, as Spring's 60 s of skew counts it: every call asks for a token, so no test reuses one
         // cached by another. The token tests stub a longer one.
@@ -212,6 +216,74 @@ class ConfigReconcilerIntegrationTest {
                 .containsExactly(
                         new Row(A, PROJECT, "Endpoint 1", "ACTIVE", DEST_A, 1, T1),
                         new Row(B, PROJECT, "Endpoint 2", "DELETED", DEST_B, 2, T2));
+    }
+
+    @Test
+    void keepsComparingVersionsWhileTheEpochStaysTheSame() {
+        answer(listInEpoch(EPOCH_1, endpoint(A, 2, "ACTIVE", DEST_A), endpoint(B, 1, "ACTIVE", DEST_B)));
+        reconciler.reconcile();
+        answer(listInEpoch(EPOCH_1, endpoint(A, 1, "DELETED", DEST_A2)));
+        clock.set(T2);
+
+        reconciler.reconcile();
+
+        assertThat(replica())
+                .containsExactly(
+                        new Row(A, PROJECT, "Endpoint 2", "ACTIVE", DEST_A, 2, T1),
+                        new Row(B, PROJECT, "Endpoint 1", "ACTIVE", DEST_B, 1, T1));
+        assertThat(heldEpoch()).isEqualTo(EPOCH_1);
+    }
+
+    @Test
+    void adoptsTheFirstEpochWithoutReplacingAReplicaBuiltBeforeIt() {
+        answer(list(endpoint(A, 2, "ACTIVE", DEST_A), endpoint(B, 1, "ACTIVE", DEST_B)));
+        reconciler.reconcile();
+        answer(listInEpoch(EPOCH_1, endpoint(A, 2, "ACTIVE", DEST_A)));
+        clock.set(T2);
+
+        reconciler.reconcile();
+
+        assertThat(replica())
+                .containsExactly(
+                        new Row(A, PROJECT, "Endpoint 2", "ACTIVE", DEST_A, 2, T1),
+                        new Row(B, PROJECT, "Endpoint 1", "ACTIVE", DEST_B, 1, T1));
+        assertThat(heldEpoch()).isEqualTo(EPOCH_1);
+    }
+
+    @Test
+    void replacesTheReplicaWhenTheEpochChanges(CapturedOutput output) {
+        answer(listInEpoch(EPOCH_1, endpoint(A, 5, "ACTIVE", DEST_A), endpoint(B, 2, "ACTIVE", DEST_B)));
+        reconciler.reconcile();
+        // Management's database was reset: its versions started again, and B is gone.
+        answer(listInEpoch(EPOCH_2, endpoint(A, 1, "DISABLED", DEST_A2)));
+        clock.set(T2);
+
+        Outcome outcome = reconciler.reconcile();
+
+        assertThat(outcome).isEqualTo(Outcome.SUCCEEDED);
+        assertThat(replica())
+                .containsExactly(
+                        new Row(A, PROJECT, "Endpoint 1", "DISABLED", DEST_A2, 1, T2),
+                        new Row(B, PROJECT, "Endpoint 2", "DELETED", DEST_B, 2, T2));
+        assertThat(heldEpoch()).isEqualTo(EPOCH_2);
+        assertThat(output).contains("configuration epoch changed; the replica was replaced");
+    }
+
+    @Test
+    void rejectsAnEpochThatIsNotAUuid(CapturedOutput output) {
+        answer(listInEpoch(EPOCH_1, endpoint(A, 1, "ACTIVE", DEST_A)));
+        reconciler.reconcile();
+        answer("{\"configurationEpoch\":\"not-a-uuid\",\"endpoints\":[]}");
+
+        Outcome outcome = reconciler.reconcile();
+
+        assertThat(outcome).isEqualTo(Outcome.FAILED);
+        assertThat(heldEpoch()).isEqualTo(EPOCH_1);
+        assertThat(output).contains("configurationEpoch is not a UUID").doesNotContain("not-a-uuid");
+    }
+
+    private UUID heldEpoch() {
+        return jdbc.sql("select epoch from config_epoch").query(UUID.class).single();
     }
 
     @Test
