@@ -14,7 +14,7 @@ from .run import LABEL
 from .secret_values import SECRET_NAMES
 
 SERVICES = ("management-service", "ingestion-service", "delivery-service", "bff-service")
-WEB = ("shell", "operations", "edge")
+WEB = ("shell", "operations", "management-ui", "edge")
 ROLES = {"management_svc": "MANAGEMENT_DB_PASSWORD", "ingestion_svc": "INGESTION_DB_PASSWORD",
          "delivery_svc": "DELIVERY_DB_PASSWORD", "keycloak_svc": "KEYCLOAK_DB_PASSWORD"}
 OWNED_DATABASE = {"management_svc": MANAGEMENT_DB, "ingestion_svc": INGESTION_DB, "delivery_svc": DELIVERY_DB,
@@ -51,7 +51,7 @@ EXPECTED_VARIABLES = {
                  "KC_PROXY_HEADERS", "KC_PROXY_TRUSTED_ADDRESSES", "KC_LOG_CONSOLE_OUTPUT",
                  "KC_SPI_STICKY_SESSION_ENCODER__INFINISPAN__SHOULD_ATTACH_ROUTE", "HOOKFERRY_DASHBOARD_URL"},
     "keycloak-database": {"PGPASSWORD", "KEYCLOAK_DB_PASSWORD"},
-    "shell": set(), "operations": set(),
+    "shell": set(), "operations": set(), "management-ui": set(),
     # Only the dashboard's port, for its listen lines (M1-2), and the Nginx image's settings that write them.
     "edge": {"HOOKFERRY_DASHBOARD_PORT", "NGINX_ENVSUBST_TEMPLATE_DIR", "NGINX_ENVSUBST_OUTPUT_DIR",
              "NGINX_ENVSUBST_FILTER"},
@@ -60,7 +60,7 @@ HARDENING = {  # user, memory limit
     "management-service": ("10001:10001", 512 * MIB), "ingestion-service": ("10001:10001", 512 * MIB),
     "delivery-service": ("10001:10001", 512 * MIB), "bff-service": ("10001:10001", 512 * MIB),
     "shell": ("101:101", 64 * MIB),
-    "operations": ("101:101", 64 * MIB), "edge": ("101:101", 128 * MIB),
+    "operations": ("101:101", 64 * MIB), "management-ui": ("101:101", 64 * MIB), "edge": ("101:101", 128 * MIB),
     "keycloak": ("1000", 768 * MIB),
     "redis": ("999:1000", 64 * MIB),
 }
@@ -132,7 +132,7 @@ def check_containers(ctx: Context) -> None:
         elif bindings and service in HARDENING and service != "edge":
             published.append(f"{service} publishes {bindings}")
         wrong += [f"{service} {port} on {ip}:{host_port}" for port, ip, host_port in bindings if ip != "127.0.0.1"]
-    ctx.report.check("I7", "every published port is on 127.0.0.1; no service, Shell or Operations port is published; "
+    ctx.report.check("I7", "every published port is on 127.0.0.1; no service or UI port is published; "
                            "Keycloak publishes its admin console's port only, Redis its own",
                      not published and not wrong, published + wrong)
 
