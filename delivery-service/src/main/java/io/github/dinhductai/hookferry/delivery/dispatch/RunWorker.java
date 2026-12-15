@@ -68,6 +68,16 @@ class RunWorker {
                                 .log("Run has no destination yet; it waits without an attempt"));
                 yield Pass.WORKED;
             }
+            case Claim.Cancelled cancelled -> {
+                withCorrelation(
+                        cancelled.correlationId(),
+                        () -> log.atInfo()
+                                .addKeyValue("runId", cancelled.runId())
+                                .addKeyValue("eventId", cancelled.eventId())
+                                .addKeyValue("cancelReason", cancelled.reason())
+                                .log("Run cancelled before an attempt: its endpoint changed"));
+                yield Pass.WORKED;
+            }
             case Claim.Started started -> attempt(started.attempt());
         };
     }

@@ -112,6 +112,10 @@ hookferry:
     reconcile-interval: ${HOOKFERRY_CONFIG_RECONCILE_INTERVAL:60s}
     # Tests switch the schedule off and run each reconciliation themselves.
     scheduled: true
+    # Consume endpoint.changed from ingestion.config (M1-5). Tests switch it off and start it where they need it.
+    listening: true
+    # The pause before a change that could not be applied, Management or PostgreSQL being down, goes back to the queue.
+    notification-retry-delay: 5s
   outbox:
     # Time from the end of one relay run to the start of the next.
     poll-interval: ${HOOKFERRY_OUTBOX_POLL_INTERVAL:500ms}

@@ -2,6 +2,7 @@ package io.github.dinhductai.hookferry.ingestion.config;
 
 import java.time.OffsetDateTime;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 import org.jspecify.annotations.Nullable;
 import org.springframework.jdbc.core.simple.JdbcClient;
@@ -27,6 +28,10 @@ public class EndpointReplicaRepository {
             where excluded.config_version > endpoint_replica.config_version
             """;
 
+    /** As {@link #UPSERT_IF_NEWER}, whatever the stored version: for a replica rebuilt from a new epoch. */
+    private static final String UPSERT =
+            UPSERT_IF_NEWER.replace("where excluded.config_version > endpoint_replica.config_version", "");
+
     private final JdbcClient jdbc;
 
     public EndpointReplicaRepository(JdbcClient jdbc) {
@@ -49,6 +54,54 @@ public class EndpointReplicaRepository {
                         .param("syncedAt", syncedAt)
                         .update()
                 == 1;
+    }
+
+    /** Stores the endpoint whatever version the replica holds: only when the configuration epoch changed. */
+    public void upsert(ReplicatedEndpoint endpoint, OffsetDateTime syncedAt) {
+        jdbc.sql(UPSERT)
+                .param("endpointId", endpoint.endpointId())
+                .param("ingestTokenSha256", endpoint.ingestTokenSha256())
+                .param("sourceType", endpoint.sourceType().name())
+                .param("status", endpoint.status().name())
+                .param("configVersion", endpoint.configVersion())
+                .param("syncedAt", syncedAt)
+                .update();
+    }
+
+    /**
+     * Turns every endpoint that is not in {@code keep} into a DELETED tombstone: Management no longer has it.
+     *
+     * @return how many endpoints changed
+     */
+    public int markDeletedExcept(Set<UUID> keep, OffsetDateTime syncedAt) {
+        String others = keep.isEmpty() ? "" : " and endpoint_id not in (:keep)";
+        JdbcClient.StatementSpec statement = jdbc.sql(
+                        "update endpoint_replica set status = 'DELETED', synced_at = :syncedAt where status <> 'DELETED'"
+                                + others)
+                .param("syncedAt", syncedAt);
+        if (!keep.isEmpty()) {
+            statement = statement.param("keep", keep);
+        }
+        return statement.update();
+    }
+
+    /**
+     * The configuration epoch the replica was built from, if it has seen one, locked until the transaction ends: a
+     * reconciliation that replaces the replica waits for single changes in flight, and they wait for it.
+     *
+     * @param exclusive {@code true} to replace the replica, {@code false} to apply a single change
+     */
+    public Optional<UUID> lockEpoch(boolean exclusive) {
+        return jdbc.sql("select epoch from config_epoch for " + (exclusive ? "update" : "share"))
+                .query(UUID.class)
+                .optional();
+    }
+
+    public void saveEpoch(UUID epoch, OffsetDateTime recordedAt) {
+        jdbc.sql("""
+                        insert into config_epoch (epoch, recorded_at) values (:epoch, :recordedAt)
+                        on conflict (singleton) do update set epoch = excluded.epoch, recorded_at = excluded.recorded_at
+                        """).param("epoch", epoch).param("recordedAt", recordedAt).update();
     }
 
     /**

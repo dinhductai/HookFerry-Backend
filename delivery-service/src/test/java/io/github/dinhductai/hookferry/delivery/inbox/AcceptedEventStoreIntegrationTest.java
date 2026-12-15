@@ -12,6 +12,8 @@ import java.util.Map;
 import java.util.UUID;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.springframework.aop.support.AopUtils;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -92,6 +94,24 @@ class AcceptedEventStoreIntegrationTest {
                 .update();
 
         assertThat(run(message)).as("a snapshot").containsEntry("destination_url", DESTINATION);
+    }
+
+    @ParameterizedTest
+    @CsvSource({"DISABLED, ENDPOINT_DISABLED", "DELETED, ENDPOINT_DELETED"})
+    void storesTheEventOfAnEndpointNoLongerActiveWithACancelledRun(String status, String reason) {
+        TestEvents.replicate(jdbc, TestEvents.ENDPOINT, status, DESTINATION);
+        AcceptedMessage message = message(UUID.randomUUID(), UUID.randomUUID(), new byte[] {1});
+
+        assertThat(store.store(message)).isEqualTo(Outcome.STORED);
+
+        assertThat(run(message)).containsEntry("status", "CANCELLED").containsEntry("destination_url", null);
+        assertThat(jdbc.sql("select cancel_reason, finished_at is not null as finished from delivery_run"
+                                + " where event_id = :id")
+                        .param("id", message.event().eventId())
+                        .query()
+                        .singleRow())
+                .containsEntry("cancel_reason", reason)
+                .containsEntry("finished", true);
     }
 
     @Test

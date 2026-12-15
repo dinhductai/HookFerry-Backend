@@ -36,6 +36,7 @@ import org.springframework.amqp.rabbit.core.RabbitTemplate;
 import org.springframework.amqp.rabbit.listener.SimpleMessageListenerContainer;
 import org.springframework.amqp.rabbit.listener.api.ChannelAwareMessageListener;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.context.annotation.Bean;
@@ -126,7 +127,7 @@ class ConsumerRecoveryIntegrationTest {
     private RabbitTemplate rabbit;
 
     @Autowired
-    private SimpleMessageListenerContainer consumer;
+    @Qualifier("eventAcceptedContainer") private SimpleMessageListenerContainer consumer;
 
     @Autowired
     private EventAcceptedListener listener;

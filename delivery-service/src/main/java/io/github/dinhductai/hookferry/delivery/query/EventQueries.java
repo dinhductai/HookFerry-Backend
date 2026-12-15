@@ -46,6 +46,7 @@ public class EventQueries {
                     run.runId(),
                     run.kind(),
                     run.status(),
+                    run.cancelReason(),
                     run.attemptCount(),
                     run.createdAt(),
                     run.finishedAt(),

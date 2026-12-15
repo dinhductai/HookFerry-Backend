@@ -73,8 +73,9 @@ public class ConfigReconciler {
         try {
             IngestionEndpointList answer = management.fetchIngestionEndpoints(correlationId);
             List<ReplicatedEndpoint> endpoints = IngestionViewValidator.validate(answer);
+            UUID epoch = IngestionViewValidator.epoch(answer);
             received = endpoints.size();
-            applied = writer.apply(endpoints);
+            applied = writer.apply(epoch, endpoints);
         } catch (RuntimeException failure) {
             logFailure(ReconciliationFailure.of(failure));
             reportNextSuccess = true;

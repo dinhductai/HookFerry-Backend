@@ -1,7 +1,9 @@
 package io.github.dinhductai.hookferry.delivery.config;
 
 import java.time.OffsetDateTime;
+import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 import org.jspecify.annotations.Nullable;
 import org.springframework.jdbc.core.simple.JdbcClient;
@@ -27,6 +29,10 @@ public class EndpointReplicaRepository {
                 synced_at       = excluded.synced_at
             where excluded.config_version > endpoint_replica.config_version
             """;
+
+    /** As {@link #UPSERT_IF_NEWER}, whatever the stored version: for a replica rebuilt from a new epoch. */
+    private static final String UPSERT =
+            UPSERT_IF_NEWER.replace("where excluded.config_version > endpoint_replica.config_version", "");
 
     private final JdbcClient jdbc;
 
@@ -62,6 +68,75 @@ public class EndpointReplicaRepository {
                 .param("endpointId", endpointId)
                 .query(String.class)
                 .optional();
+    }
+
+    /**
+     * The endpoint's status and destination as the replica holds them, if it holds the endpoint. The URL may hold
+     * credentials: never log it.
+     */
+    public Optional<Routing> findRouting(UUID endpointId) {
+        return jdbc.sql("select status, destination_url from endpoint_replica where endpoint_id = :endpointId")
+                .param("endpointId", endpointId)
+                .query((row, rowNumber) ->
+                        new Routing(EndpointStatus.valueOf(row.getString("status")), row.getString("destination_url")))
+                .optional();
+    }
+
+    /** Where an endpoint's runs go, and whether they go at all. */
+    public record Routing(EndpointStatus status, String destinationUrl) {
+
+        @Override
+        public String toString() {
+            return "Routing[status=" + status + ", destinationUrl=***]";
+        }
+    }
+
+    /** Stores the endpoint whatever version the replica holds: only when the configuration epoch changed. */
+    public void upsert(ReplicatedEndpoint endpoint, OffsetDateTime syncedAt) {
+        jdbc.sql(UPSERT)
+                .param("endpointId", endpoint.endpointId())
+                .param("projectId", endpoint.projectId())
+                .param("name", endpoint.name())
+                .param("status", endpoint.status().name())
+                .param("destinationUrl", endpoint.destinationUrl())
+                .param("configVersion", endpoint.configVersion())
+                .param("syncedAt", syncedAt)
+                .update();
+    }
+
+    /**
+     * Turns every endpoint that is not in {@code keep} into a DELETED tombstone: Management no longer has it.
+     *
+     * @return the endpoints that changed
+     */
+    public List<UUID> markDeletedExcept(Set<UUID> keep, OffsetDateTime syncedAt) {
+        String others = keep.isEmpty() ? "" : " and endpoint_id not in (:keep)";
+        JdbcClient.StatementSpec statement = jdbc.sql("update endpoint_replica set status = 'DELETED', synced_at ="
+                        + " :syncedAt where status <> 'DELETED'" + others + " returning endpoint_id")
+                .param("syncedAt", syncedAt);
+        if (!keep.isEmpty()) {
+            statement = statement.param("keep", keep);
+        }
+        return statement.query(UUID.class).list();
+    }
+
+    /**
+     * The configuration epoch the replica was built from, if it has seen one, locked until the transaction ends: a
+     * reconciliation that replaces the replica waits for single changes in flight, and they wait for it.
+     *
+     * @param exclusive {@code true} to replace the replica, {@code false} to apply a single change
+     */
+    public Optional<UUID> lockEpoch(boolean exclusive) {
+        return jdbc.sql("select epoch from config_epoch for " + (exclusive ? "update" : "share"))
+                .query(UUID.class)
+                .optional();
+    }
+
+    public void saveEpoch(UUID epoch, OffsetDateTime recordedAt) {
+        jdbc.sql("""
+                        insert into config_epoch (epoch, recorded_at) values (:epoch, :recordedAt)
+                        on conflict (singleton) do update set epoch = excluded.epoch, recorded_at = excluded.recorded_at
+                        """).param("epoch", epoch).param("recordedAt", recordedAt).update();
     }
 
     /** How many endpoints the replica holds, and when it last applied a version. */

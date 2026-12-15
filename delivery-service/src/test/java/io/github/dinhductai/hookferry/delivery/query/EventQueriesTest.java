@@ -109,7 +109,7 @@ class EventQueriesTest {
     }
 
     private static StoredRun run(UUID runId, String status) {
-        return new StoredRun(runId, "INITIAL", status, 1, T0, status.equals("SUCCEEDED") ? T0 : null);
+        return new StoredRun(runId, "INITIAL", status, null, 1, T0, status.equals("SUCCEEDED") ? T0 : null);
     }
 
     private static StoredAttempt attempt(

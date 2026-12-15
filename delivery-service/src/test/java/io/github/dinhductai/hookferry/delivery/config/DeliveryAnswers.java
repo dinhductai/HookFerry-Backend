@@ -34,6 +34,11 @@ final class DeliveryAnswers {
         return "{\"endpoints\":[" + String.join(",", endpoints) + "]}";
     }
 
+    /** A list with Management's configuration epoch (M1-5, TD-18). */
+    static String listInEpoch(UUID epoch, String... endpoints) {
+        return "{\"configurationEpoch\":\"" + epoch + "\",\"endpoints\":[" + String.join(",", endpoints) + "]}";
+    }
+
     static String endpoint(UUID endpointId, long configVersion, String status, String destinationUrl) {
         return endpoint(
                 endpointId.toString(),
