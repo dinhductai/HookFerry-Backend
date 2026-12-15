@@ -258,9 +258,25 @@ class ConfigReconcilerIntegrationTest {
         assertThat(replica())
                 .containsExactly(
                         new Row(A, HASH_A2, "GENERIC", "DISABLED", 1, T2),
-                        new Row(B, HASH_B, "GENERIC", "DELETED", 2, T2));
+                        new Row(B, HASH_B, "GENERIC", "DELETED", 0, T2));
         assertThat(heldEpoch()).isEqualTo(EPOCH_2);
         assertThat(output).contains("configuration epoch changed; the replica was replaced");
+    }
+
+    @Test
+    void anEndpointTombstonedByANewEpochComesBackAtAnyVersionOfIt() {
+        answer(listInEpoch(EPOCH_1, endpoint(A, 5, "ACTIVE", HASH_A)));
+        reconciler.reconcile();
+        // Management's database was recreated, and asked before its development seed wrote the endpoint again.
+        answer(listInEpoch(EPOCH_2));
+        clock.set(T2);
+        reconciler.reconcile();
+        answer(listInEpoch(EPOCH_2, endpoint(A, 1, "ACTIVE", HASH_A)));
+        clock.set(T3);
+
+        reconciler.reconcile();
+
+        assertThat(replica()).containsExactly(new Row(A, HASH_A, "GENERIC", "ACTIVE", 1, T3));
     }
 
     @Test
