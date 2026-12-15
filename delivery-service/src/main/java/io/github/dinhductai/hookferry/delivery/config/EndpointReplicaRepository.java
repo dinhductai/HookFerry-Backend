@@ -70,6 +70,27 @@ public class EndpointReplicaRepository {
                 .optional();
     }
 
+    /**
+     * The endpoint's status and destination as the replica holds them, if it holds the endpoint. The URL may hold
+     * credentials: never log it.
+     */
+    public Optional<Routing> findRouting(UUID endpointId) {
+        return jdbc.sql("select status, destination_url from endpoint_replica where endpoint_id = :endpointId")
+                .param("endpointId", endpointId)
+                .query((row, rowNumber) ->
+                        new Routing(EndpointStatus.valueOf(row.getString("status")), row.getString("destination_url")))
+                .optional();
+    }
+
+    /** Where an endpoint's runs go, and whether they go at all. */
+    public record Routing(EndpointStatus status, String destinationUrl) {
+
+        @Override
+        public String toString() {
+            return "Routing[status=" + status + ", destinationUrl=***]";
+        }
+    }
+
     /** Stores the endpoint whatever version the replica holds: only when the configuration epoch changed. */
     public void upsert(ReplicatedEndpoint endpoint, OffsetDateTime syncedAt) {
         jdbc.sql(UPSERT)

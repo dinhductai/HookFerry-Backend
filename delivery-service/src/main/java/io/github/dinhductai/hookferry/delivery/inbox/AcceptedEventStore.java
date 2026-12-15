@@ -4,9 +4,12 @@ import static io.github.dinhductai.hookferry.delivery.inbox.InvalidMessageExcept
 
 import io.github.dinhductai.hookferry.contracts.event.EventAcceptedV1;
 import io.github.dinhductai.hookferry.delivery.config.EndpointReplicaRepository;
+import io.github.dinhductai.hookferry.delivery.config.EndpointReplicaRepository.Routing;
+import io.github.dinhductai.hookferry.delivery.config.EndpointStatus;
 import io.github.dinhductai.hookferry.delivery.event.AcceptedEvent;
 import io.github.dinhductai.hookferry.delivery.event.EventIdentity;
 import io.github.dinhductai.hookferry.delivery.event.EventRepository;
+import io.github.dinhductai.hookferry.delivery.run.CancelReason;
 import io.github.dinhductai.hookferry.delivery.run.DeliveryRunRepository;
 import java.time.Clock;
 import java.time.OffsetDateTime;
@@ -96,8 +99,18 @@ public class AcceptedEventStore {
             throw new InvalidMessageException(CONFLICTING_EVENT, "messageId");
         }
         events.insert(event, now);
-        String destinationUrl = replica.findDestinationUrl(event.endpointId()).orElse(null);
-        runs.insertInitial(UUID.randomUUID(), event.eventId(), destinationUrl, now);
+        Optional<Routing> routing = replica.findRouting(event.endpointId());
+        if (routing.isPresent() && routing.get().status() != EndpointStatus.ACTIVE) {
+            // M1-5: an event for a disabled or deleted endpoint is stored, but never delivered.
+            runs.insertInitialCancelled(
+                    UUID.randomUUID(),
+                    event.eventId(),
+                    CancelReason.forStatus(routing.get().status()),
+                    now);
+        } else {
+            String destinationUrl = routing.map(Routing::destinationUrl).orElse(null);
+            runs.insertInitial(UUID.randomUUID(), event.eventId(), destinationUrl, now);
+        }
         return Outcome.STORED;
     }
 }
