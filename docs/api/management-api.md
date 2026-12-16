@@ -50,7 +50,7 @@ A project is `{"id", "name", "version", "createdAt"}`. A deleted project is kept
 
 An endpoint is `{"id", "projectId", "name", "sourceType", "status", "ingestToken", "destinationHost", "destination", "version"}`. Every field is always present.
 
-- `ingestToken` is 32 random bytes in URL-safe Base64 without padding (43 characters), the shape the edge routes. It is shown so the operator can configure the provider; it is stored in plain text until M1-8. A new token never equals an old one, so a token never moves between endpoints (TD-15).
+- `ingestToken` is 32 random bytes in URL-safe Base64 without padding (43 characters), the shape the edge routes. It is shown so the operator can configure the provider; Management stores it encrypted with the installation key, beside its SHA-256 (M1-8, ADR 0014). A new token never equals an old one, so a token never moves between endpoints (TD-15).
 - **The destination is write-only once saved** (FR-51, M1-7, ADR 0013). A request sends the full `destinationUrl`; no answer ever holds it, since its path or query may hold credentials (Slack's path, a `?key=` parameter). An answer holds instead:
   - `destinationHost`: the host in lower case, with its port when it is not the scheme's default, such as `hooks.example.com` or `localhost:8443`;
   - `destination`: for display, the scheme and that host, then `/…` when the URL has a path, a query or a fragment, otherwise `/`, such as `https://hooks.example.com/…`.

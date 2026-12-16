@@ -52,6 +52,10 @@ class GenerationTest(unittest.TestCase):
             self.assertRegex(values[name], r"^[A-Za-z0-9_-]{43,64}$", name)
 
 
+    def test_the_installation_key_is_32_random_bytes_as_hex(self):
+        self.assertRegex(generate_secrets()["HOOKFERRY_INSTALLATION_KEY"], r"^[0-9a-f]{64}$")
+
+
 class EnvFileTest(unittest.TestCase):
     def test_values_round_trip_through_single_quotes(self):
         values = generate_secrets() | {"RABBITMQ_DEFAULT_VHOST": "hookferry"}

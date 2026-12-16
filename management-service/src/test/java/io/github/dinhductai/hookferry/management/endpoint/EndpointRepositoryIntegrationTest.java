@@ -5,7 +5,6 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import io.github.dinhductai.hookferry.management.TestDatabase;
 import java.util.List;
-import java.util.Map;
 import java.util.UUID;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -64,11 +63,13 @@ class EndpointRepositoryIntegrationTest {
                         "endpoint.name character varying NO",
                         "endpoint.source_type character varying NO",
                         "endpoint.status character varying NO",
-                        "endpoint.ingest_token character varying NO",
+                        "endpoint.ingest_token text NO",
                         "endpoint.destination_url text NO",
                         "endpoint.config_version bigint NO",
                         "endpoint.created_at timestamp with time zone NO",
                         "endpoint.updated_at timestamp with time zone NO",
+                        "endpoint.ingest_token_sha256 bytea NO",
+                        "endpoint.destination_digest bytea NO",
                         "project.id uuid NO",
                         "project.name character varying NO",
                         "project.created_at timestamp with time zone NO",
@@ -78,7 +79,7 @@ class EndpointRepositoryIntegrationTest {
         assertThat(jdbc.sql("select version from flyway_schema_history where success")
                         .query(String.class)
                         .list())
-                .containsExactly("1", "2", "3", "4");
+                .containsExactly("1", "2", "3", "4", "5");
     }
 
     @Test
@@ -104,12 +105,38 @@ class EndpointRepositoryIntegrationTest {
     void changesNothingWhenEveryValueMatches() {
         EndpointSettings settings = settings(EndpointStatus.ACTIVE, "http://localhost:8099/hook");
         endpoints.upsert(settings);
-        Map<String, Object> before = row(settings.id());
+        String before = row(settings.id());
 
         var storedVersion = endpoints.upsert(settings);
 
         assertThat(storedVersion).isEmpty();
         assertThat(row(settings.id())).isEqualTo(before);
+    }
+
+    @Test
+    void storesTheTokenAndTheDestinationOnlyEncryptedBesidesTheirDigests() {
+        EndpointSettings settings = settings(EndpointStatus.ACTIVE, "http://localhost:8099/hook?key=a-credential");
+        endpoints.upsert(settings);
+
+        String stored = jdbc.sql("select to_jsonb(endpoint)::text from endpoint where id = :id")
+                .param("id", settings.id())
+                .query(String.class)
+                .single();
+
+        assertThat(stored)
+                .doesNotContain(settings.ingestToken())
+                .doesNotContain("a-credential")
+                .doesNotContain("localhost")
+                .contains("\"ingest_token\": \"hfenc1:")
+                .contains("\"destination_url\": \"hfenc1:");
+    }
+
+    @Test
+    void refusesAPlainTokenOrDestinationInTheTable() {
+        assertThatThrownBy(() -> insertRaw("GENERIC", "ACTIVE", newToken(), "hfenc1:x"))
+                .isInstanceOf(DataIntegrityViolationException.class);
+        assertThatThrownBy(() -> insertRaw("GENERIC", "ACTIVE", "hfenc1:x", "http://localhost:8099/hook"))
+                .isInstanceOf(DataIntegrityViolationException.class);
     }
 
     @Test
@@ -193,8 +220,14 @@ class EndpointRepositoryIntegrationTest {
 
     @Test
     void rejectsSourceTypesAndStatusesOutsideTheSchema() {
-        assertThatThrownBy(() -> insertRaw("GITHUB", "ACTIVE")).isInstanceOf(DataIntegrityViolationException.class);
-        assertThatThrownBy(() -> insertRaw("GENERIC", "PAUSED")).isInstanceOf(DataIntegrityViolationException.class);
+        // The control row is accepted, so the refusals below are the schema's checks, not missing values.
+        UUID accepted = insertRaw("GENERIC", "ACTIVE", "hfenc1:x", "hfenc1:y");
+        jdbc.sql("delete from endpoint where id = :id").param("id", accepted).update();
+
+        assertThatThrownBy(() -> insertRaw("GITHUB", "ACTIVE", "hfenc1:x", "hfenc1:y"))
+                .isInstanceOf(DataIntegrityViolationException.class);
+        assertThatThrownBy(() -> insertRaw("GENERIC", "PAUSED", "hfenc1:x", "hfenc1:y"))
+                .isInstanceOf(DataIntegrityViolationException.class);
     }
 
     private EndpointSettings settings(EndpointStatus status, String destination) {
@@ -229,25 +262,33 @@ class EndpointRepositoryIntegrationTest {
         return left.toString().compareTo(right.toString());
     }
 
-    private Map<String, Object> row(UUID id) {
-        return jdbc.sql("select * from endpoint where id = :id")
+    /** The row as JSON text, so its bytea columns compare by value. */
+    private String row(UUID id) {
+        return jdbc.sql("select to_jsonb(endpoint)::text from endpoint where id = :id")
                 .param("id", id)
-                .query()
-                .singleRow();
+                .query(String.class)
+                .single();
     }
 
-    private void insertRaw(String sourceType, String status) {
+    /** Inserts a row as it is, with a random token digest and destination digest. */
+    private UUID insertRaw(String sourceType, String status, String ingestToken, String destinationUrl) {
+        UUID id = UUID.randomUUID();
         jdbc.sql("""
                         insert into endpoint (id, project_id, name, source_type, status, ingest_token,
-                                              destination_url, config_version)
-                        values (:id, :projectId, 'Raw', :sourceType, :status, :token, 'http://localhost:8099/hook', 1)
+                                              ingest_token_sha256, destination_url, destination_digest, config_version)
+                        values (:id, :projectId, 'Raw', :sourceType, :status, :token, :tokenSha256, :destination,
+                                :digest, 1)
                         """)
-                .param("id", UUID.randomUUID())
+                .param("id", id)
                 .param("projectId", projectId)
                 .param("sourceType", sourceType)
                 .param("status", status)
-                .param("token", newToken())
+                .param("token", ingestToken)
+                .param("tokenSha256", UUID.randomUUID().toString().getBytes(java.nio.charset.StandardCharsets.UTF_8))
+                .param("destination", destinationUrl)
+                .param("digest", new byte[32])
                 .update();
+        return id;
     }
 
     private static String newToken() {

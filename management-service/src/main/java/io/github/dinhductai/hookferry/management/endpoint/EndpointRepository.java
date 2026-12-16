@@ -1,14 +1,23 @@
 package io.github.dinhductai.hookferry.management.endpoint;
 
+import io.github.dinhductai.hookferry.management.secrets.SecretBox;
+import io.github.dinhductai.hookferry.management.security.Sha256;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.OptionalLong;
 import java.util.UUID;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Repository;
 
+/**
+ * Endpoints in Management's database. The ingest token and the destination are stored encrypted with the installation
+ * key (M1-8, ADR 0014), each bound to its column and row; this repository encrypts them on every write and decrypts
+ * them on every read, so the rest of Management sees plain values. Lookups and comparisons use the token's SHA-256
+ * and the destination's keyed digest, never the encrypted values, which differ on every write.
+ */
 @Repository
 public class EndpointRepository {
 
@@ -22,43 +31,58 @@ public class EndpointRepository {
      * compares against its latest committed values.
      */
     private static final String UPSERT_ENDPOINT = """
-            insert into endpoint (id, project_id, name, source_type, status, ingest_token, destination_url,
-                                  config_version)
-            values (:id, :projectId, :name, :sourceType, :status, :ingestToken, :destinationUrl, 1)
+            insert into endpoint (id, project_id, name, source_type, status, ingest_token, ingest_token_sha256,
+                                  destination_url, destination_digest, config_version)
+            values (:id, :projectId, :name, :sourceType, :status, :ingestToken, :ingestTokenSha256, :destinationUrl,
+                    :destinationDigest, 1)
             on conflict (id) do update
             set project_id      = excluded.project_id,
                 name            = excluded.name,
                 source_type     = excluded.source_type,
                 status          = excluded.status,
-                ingest_token    = excluded.ingest_token,
-                destination_url = excluded.destination_url,
-                config_version  = endpoint.config_version + 1,
-                updated_at      = now()
+                ingest_token        = excluded.ingest_token,
+                ingest_token_sha256 = excluded.ingest_token_sha256,
+                destination_url     = excluded.destination_url,
+                destination_digest  = excluded.destination_digest,
+                config_version      = endpoint.config_version + 1,
+                updated_at          = now()
             where (endpoint.project_id, endpoint.name, endpoint.source_type, endpoint.status,
-                   endpoint.ingest_token, endpoint.destination_url)
+                   endpoint.ingest_token_sha256, endpoint.destination_digest)
                   is distinct from
                   (excluded.project_id, excluded.name, excluded.source_type, excluded.status,
-                   excluded.ingest_token, excluded.destination_url)
+                   excluded.ingest_token_sha256, excluded.destination_digest)
             returning config_version
             """;
 
     private final JdbcClient jdbc;
+    private final SecretBox secretBox;
 
-    public EndpointRepository(JdbcClient jdbc) {
+    public EndpointRepository(JdbcClient jdbc, SecretBox secretBox) {
         this.jdbc = jdbc;
+        this.secretBox = secretBox;
+    }
+
+    /** Where an endpoint's ingest token is stored: the additional data its encrypted value is bound to. */
+    static String ingestTokenContext(UUID endpointId) {
+        return "endpoint.ingest_token:" + endpointId;
+    }
+
+    /** Where an endpoint's destination is stored: the additional data its encrypted value is bound to. */
+    static String destinationContext(UUID endpointId) {
+        return "endpoint.destination_url:" + endpointId;
     }
 
     /** Every endpoint, deleted ones included, ordered by ID. */
     public List<Endpoint> findAll() {
         return jdbc.sql(SELECT_ENDPOINT + "order by id")
-                .query(EndpointRepository::mapEndpoint)
+                .query(this::mapEndpoint)
                 .list();
     }
 
     public Optional<Endpoint> findById(UUID id) {
         return jdbc.sql(SELECT_ENDPOINT + "where id = :id")
                 .param("id", id)
-                .query(EndpointRepository::mapEndpoint)
+                .query(this::mapEndpoint)
                 .optional();
     }
 
@@ -68,8 +92,9 @@ public class EndpointRepository {
      * in the error's detail.
      */
     public boolean isIngestTokenUsedByAnotherEndpoint(UUID endpointId, String ingestToken) {
-        return jdbc.sql("select exists (select 1 from endpoint where ingest_token = :ingestToken and id <> :id)")
-                .param("ingestToken", ingestToken)
+        return jdbc.sql(
+                        "select exists (select 1 from endpoint where ingest_token_sha256 = :ingestTokenSha256 and id <> :id)")
+                .param("ingestTokenSha256", Sha256.digest(ingestToken))
                 .param("id", endpointId)
                 .query(Boolean.class)
                 .single();
@@ -88,8 +113,7 @@ public class EndpointRepository {
                 .param("name", settings.name())
                 .param("sourceType", settings.sourceType().name())
                 .param("status", settings.status().name())
-                .param("ingestToken", settings.ingestToken())
-                .param("destinationUrl", settings.destinationUrl())
+                .params(secretParameters(settings))
                 .query(Long.class)
                 .optional()
                 .map(OptionalLong::of)
@@ -101,16 +125,17 @@ public class EndpointRepository {
         return jdbc.sql(SELECT_ENDPOINT
                         + "where project_id = :projectId and status <> 'DELETED' order by lower(name), id")
                 .param("projectId", projectId)
-                .query(EndpointRepository::mapEndpoint)
+                .query(this::mapEndpoint)
                 .list();
     }
 
     /** Creates an endpoint at config_version 1. */
     public Endpoint insert(EndpointSettings settings) {
         return jdbc.sql("""
-                        insert into endpoint (id, project_id, name, source_type, status, ingest_token, destination_url,
-                                              config_version)
-                        values (:id, :projectId, :name, :sourceType, :status, :ingestToken, :destinationUrl, 1)
+                        insert into endpoint (id, project_id, name, source_type, status, ingest_token,
+                                              ingest_token_sha256, destination_url, destination_digest, config_version)
+                        values (:id, :projectId, :name, :sourceType, :status, :ingestToken, :ingestTokenSha256,
+                                :destinationUrl, :destinationDigest, 1)
                         returning id, project_id, name, source_type, status, ingest_token, destination_url,
                                   config_version
                         """)
@@ -119,9 +144,8 @@ public class EndpointRepository {
                 .param("name", settings.name())
                 .param("sourceType", settings.sourceType().name())
                 .param("status", settings.status().name())
-                .param("ingestToken", settings.ingestToken())
-                .param("destinationUrl", settings.destinationUrl())
-                .query(EndpointRepository::mapEndpoint)
+                .params(secretParameters(settings))
+                .query(this::mapEndpoint)
                 .single();
     }
 
@@ -135,7 +159,9 @@ public class EndpointRepository {
         return jdbc.sql("""
                         update endpoint
                         set name = :name, status = :status, ingest_token = :ingestToken,
-                            destination_url = :destinationUrl, config_version = config_version + 1, updated_at = now()
+                            ingest_token_sha256 = :ingestTokenSha256, destination_url = :destinationUrl,
+                            destination_digest = :destinationDigest, config_version = config_version + 1,
+                            updated_at = now()
                         where id = :id and config_version = :expectedVersion and status <> 'DELETED'
                         returning id, project_id, name, source_type, status, ingest_token, destination_url,
                                   config_version
@@ -144,9 +170,8 @@ public class EndpointRepository {
                 .param("expectedVersion", expectedVersion)
                 .param("name", settings.name())
                 .param("status", settings.status().name())
-                .param("ingestToken", settings.ingestToken())
-                .param("destinationUrl", settings.destinationUrl())
-                .query(EndpointRepository::mapEndpoint)
+                .params(secretParameters(settings))
+                .query(this::mapEndpoint)
                 .optional();
     }
 
@@ -165,19 +190,29 @@ public class EndpointRepository {
                                   config_version
                         """)
                 .param("projectId", projectId)
-                .query(EndpointRepository::mapEndpoint)
+                .query(this::mapEndpoint)
                 .list();
     }
 
-    private static Endpoint mapEndpoint(ResultSet row, int rowNumber) throws SQLException {
+    /** The encrypted token and destination of these settings, with the token's SHA-256 and the destination's digest. */
+    private Map<String, Object> secretParameters(EndpointSettings settings) {
+        return Map.of(
+                "ingestToken", secretBox.encrypt(settings.ingestToken(), ingestTokenContext(settings.id())),
+                "ingestTokenSha256", Sha256.digest(settings.ingestToken()),
+                "destinationUrl", secretBox.encrypt(settings.destinationUrl(), destinationContext(settings.id())),
+                "destinationDigest", secretBox.digest(settings.destinationUrl()));
+    }
+
+    private Endpoint mapEndpoint(ResultSet row, int rowNumber) throws SQLException {
+        UUID id = row.getObject("id", UUID.class);
         return new Endpoint(
-                row.getObject("id", UUID.class),
+                id,
                 row.getObject("project_id", UUID.class),
                 row.getString("name"),
                 SourceType.valueOf(row.getString("source_type")),
                 EndpointStatus.valueOf(row.getString("status")),
-                row.getString("ingest_token"),
-                row.getString("destination_url"),
+                secretBox.decrypt(row.getString("ingest_token"), ingestTokenContext(id)),
+                secretBox.decrypt(row.getString("destination_url"), destinationContext(id)),
                 row.getLong("config_version"));
     }
 }

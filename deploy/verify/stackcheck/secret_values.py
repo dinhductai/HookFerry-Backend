@@ -32,7 +32,10 @@ SECRET_NAMES = (
     "HOOKFERRY_BFF_CLIENT_SECRET",
     "HOOKFERRY_INGESTION_CLIENT_SECRET",
     "HOOKFERRY_DELIVERY_CLIENT_SECRET",
+    "HOOKFERRY_INSTALLATION_KEY",
 )
+# 32 random bytes as 64 hexadecimal characters, the only format the services take (M1-8).
+HEX_KEY_NAMES = ("HOOKFERRY_INSTALLATION_KEY",)
 # Values that Redis's configuration, install.sh and the services take as letters, digits, "-" and "_" only (M1-3,
 # M1-4): generated as tokens.
 URL_SAFE_NAMES = ("REDIS_PASSWORD", "HOOKFERRY_BFF_CLIENT_SECRET", "HOOKFERRY_INGESTION_CLIENT_SECRET",
@@ -57,7 +60,10 @@ def generate_secrets() -> dict[str, str]:
     values = {}
     for name in SECRET_NAMES:
         url_safe = name.endswith("_TOKEN") or name in URL_SAFE_NAMES
-        values[name] = generate_token() if url_safe else generate_password()
+        if name in HEX_KEY_NAMES:
+            values[name] = secrets.token_hex(32)
+        else:
+            values[name] = generate_token() if url_safe else generate_password()
     return values
 
 
