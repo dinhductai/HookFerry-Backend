@@ -22,6 +22,9 @@ hookferry:
     # nothing listens here.
     issuer-uri: http://issuer.test/auth/realms/hookferry
     jwk-set-uri: http://127.0.0.1:9/auth/realms/hookferry/protocol/openid-connect/certs
+  secrets:
+    # A fixed test-only key, the bytes 0 to 31: not a secret, and never used outside tests.
+    installation-key: AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=
   notifications:
     # Tests run each relay run themselves.
     scheduled: false

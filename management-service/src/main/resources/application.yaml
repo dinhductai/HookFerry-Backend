@@ -80,6 +80,10 @@ hookferry:
     allowed-destination-hosts: ${HOOKFERRY_DELIVERY_ALLOWED_HOSTS:}
     # Whether a destination may resolve to a loopback, private, shared or link-local address.
     allow-private-destinations: ${HOOKFERRY_ALLOW_PRIVATE_DESTINATIONS:false}
+  secrets:
+    # Required (RequiredSecrets): 32 random bytes in base64. Encrypts the ingest tokens and destinations stored in
+    # Management's database (M1-8, ADR 0014). Delivery has the same key; a lost key cannot be recovered.
+    installation-key: ${HOOKFERRY_INSTALLATION_KEY:}
   dev-seed:
     # Off unless HOOKFERRY_DEV_SEED_ENABLED=true; then the token and destination are required.
     enabled: ${HOOKFERRY_DEV_SEED_ENABLED:false}

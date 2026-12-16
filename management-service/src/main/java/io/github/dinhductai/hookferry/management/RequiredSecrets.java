@@ -25,7 +25,10 @@ class RequiredSecrets {
             // defaults (guest, "/") would let the service start and then fail every publish.
             Map.entry("spring.rabbitmq.username", "RABBITMQ_DEFAULT_USER"),
             Map.entry("spring.rabbitmq.password", "RABBITMQ_DEFAULT_PASS"),
-            Map.entry("spring.rabbitmq.virtual-host", "RABBITMQ_DEFAULT_VHOST"));
+            Map.entry("spring.rabbitmq.virtual-host", "RABBITMQ_DEFAULT_VHOST"),
+            // Encrypts the ingest tokens and destinations Management stores (M1-8); its format is checked in
+            // SecretsConfiguration.
+            Map.entry("hookferry.secrets.installation-key", "HOOKFERRY_INSTALLATION_KEY"));
 
     @Bean
     static BeanFactoryPostProcessor requiredSecretsCheck(Environment environment) {
