@@ -13,9 +13,9 @@ import org.springframework.web.bind.annotation.RequestMethod;
 import org.springframework.web.bind.annotation.RestController;
 
 /**
- * The BFF's two routes, relayed to Delivery's query API: the newest events, and one event. GET and HEAD only. Spring
- * MVC answers any other path with 404 and any other method with 405, or OPTIONS with the allowed methods, and none of
- * them reaches Delivery. Since M1-3 they need a session, and since M1-4 the realm role {@code hookferry-admin}
+ * The BFF's routes to Delivery's query API: the newest events and one event, GET and HEAD only; and since M1-7 the
+ * reveal of one event's masked values, POST only. Spring MVC answers any other path with 404 and any other method with
+ * 405, and none of them reaches Delivery. Since M1-3 they need a session, and since M1-4 the realm role {@code hookferry-admin}
  * (SecurityConfiguration); each relayed request carries the session's access token, refreshed when it is about to
  * expire ({@link RelayTokens}).
  *
@@ -66,6 +66,21 @@ class DeliveryApiController {
         relay.relay(
                 "delivery-event",
                 EVENTS_PATH + "/" + eventId,
+                tokens.accessToken(request, response),
+                null,
+                request,
+                response);
+    }
+
+    /**
+     * The event's masked values, unmasked (FR-50, M1-7). A POST, so Spring Security checks the CSRF token before it gets
+     * here; any body the client sends is not passed on. Delivery logs who revealed which event.
+     */
+    @RequestMapping(path = EVENTS_PATH + "/{eventId:[0-9A-Za-z-]+}/reveal", method = RequestMethod.POST)
+    void reveal(@PathVariable String eventId, HttpServletRequest request, HttpServletResponse response) {
+        relay.relay(
+                "delivery-reveal",
+                EVENTS_PATH + "/" + eventId + "/reveal",
                 tokens.accessToken(request, response),
                 null,
                 request,

@@ -10,23 +10,30 @@ import java.lang.annotation.ElementType;
 import java.lang.annotation.Retention;
 import java.lang.annotation.RetentionPolicy;
 import java.lang.annotation.Target;
+import java.util.UUID;
 import org.jspecify.annotations.Nullable;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.http.MediaType;
+import org.springframework.security.core.Authentication;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestMapping;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 /**
- * The query API: stored events with their runs and attempts, for the Operations app. Read only, no authentication
- * until M1-4: the service listens on loopback, and the edge never routes {@code /api/delivery} or the API document
- * (S13). Every answer is {@code Cache-Control: no-store}.
+ * The query API: stored events with their runs and attempts, for the Operations app, for the operator's token with
+ * the role {@code hookferry-admin} (M1-4). Read only; the one POST, reveal (M1-7), changes nothing but is logged.
+ * Every answer is {@code Cache-Control: no-store}.
  */
 @RestController
 @RequestMapping(path = "/api/delivery/events", produces = MediaType.APPLICATION_JSON_VALUE)
 @Tag(name = "Events", description = "Stored webhooks with their delivery runs and attempts")
 class EventQueryController {
+
+    private static final Logger log = LoggerFactory.getLogger(EventQueryController.class);
 
     private final EventQueries queries;
 
@@ -86,7 +93,39 @@ class EventQueryController {
         return queries.detail(QueryParameters.eventId(eventId)).orElseThrow(EventNotFoundException::new);
     }
 
-    /** The errors both operations can answer with. */
+    @PostMapping("/{eventId}/reveal")
+    @Operation(
+            summary = "Reveal one event's masked values",
+            description = "The request's header lines and query string, and each attempt's response header lines,"
+                    + " exactly as stored and unmasked (FR-50). A POST, so the BFF checks the CSRF token and nothing"
+                    + " prefetches or caches it. Each reveal is logged with the event ID and the operator, never a"
+                    + " value. Bodies and excerpts are never masked, so they are not part of the answer.")
+    @ApiResponse(responseCode = "200", description = "The unmasked values")
+    @ApiResponse(
+            responseCode = "400",
+            description = "invalid-event-id: the event ID is not a UUID in its 8-4-4-4-12 form",
+            content =
+                    @Content(mediaType = "application/problem+json", schema = @Schema(implementation = Problem.class)))
+    @ApiResponse(
+            responseCode = "404",
+            description = "event-not-found: no event with this ID is stored",
+            content =
+                    @Content(mediaType = "application/problem+json", schema = @Schema(implementation = Problem.class)))
+    @ProblemResponses
+    RevealedEvent reveal(
+            @Parameter(description = "The event ID", schema = @Schema(type = "string", format = "uuid")) @PathVariable
+                    String eventId,
+            @Parameter(hidden = true) Authentication operator) {
+        UUID id = QueryParameters.eventId(eventId);
+        RevealedEvent revealed = queries.reveal(id).orElseThrow(EventNotFoundException::new);
+        log.atInfo()
+                .addKeyValue("eventId", id)
+                .addKeyValue("operator", operator.getName())
+                .log("Masked values revealed");
+        return revealed;
+    }
+
+    /** The errors every operation can answer with. */
     @Target(ElementType.METHOD)
     @Retention(RetentionPolicy.RUNTIME)
     @ApiResponse(

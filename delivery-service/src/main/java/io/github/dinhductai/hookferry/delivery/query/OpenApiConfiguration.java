@@ -41,7 +41,9 @@ class OpenApiConfiguration {
             HeaderLine.class,
             EncodedBytes.class,
             RunDetail.class,
-            AttemptDetail.class);
+            AttemptDetail.class,
+            RevealedEvent.class,
+            RevealedEvent.RevealedAttempt.class);
 
     /**
      * Describes what the records' JSON really holds, which springdoc does not read from JSpecify: every property is

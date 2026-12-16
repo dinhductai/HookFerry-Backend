@@ -19,6 +19,7 @@ import java.util.ArrayList;
 import java.util.Date;
 import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 import java.util.stream.Stream;
 import org.jspecify.annotations.Nullable;
 import org.junit.jupiter.api.AfterAll;
@@ -142,6 +143,19 @@ class DashboardTokenIntegrationTest {
 
         assertProblem(response, 403, "urn:hookferry:problem:forbidden");
         assertThat(response.body()).doesNotContain("events\"");
+    }
+
+    /** The reveal (M1-7) has the event detail's rule: a token without the role reveals nothing and logs no reveal. */
+    @Test
+    void refusesTheRevealWithoutATokenOrWithoutTheRole(CapturedOutput output) throws Exception {
+        String reveal = EVENTS + "/" + UUID.randomUUID() + "/reveal";
+        String withoutRole = TestTokens.sign(TestTokens.operatorClaims()
+                .claim("realm_access", Map.of("roles", List.of("hookferry-viewer")))
+                .build());
+
+        assertProblem(send("POST", reveal, null), 401, "urn:hookferry:problem:unauthenticated");
+        assertProblem(send("POST", reveal, bearer(withoutRole)), 403, "urn:hookferry:problem:forbidden");
+        assertThat(output.getOut()).doesNotContain("Masked values revealed");
     }
 
     @Test

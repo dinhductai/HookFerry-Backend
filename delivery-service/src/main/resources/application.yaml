@@ -101,6 +101,10 @@ hookferry:
     listening: true
     # The pause before a change that could not be applied, Management or PostgreSQL being down, goes back to the queue.
     notification-retry-delay: 5s
+  query:
+    # Header names masked in the query API besides the built-in ones (FR-50, M1-7), comma-separated, compared without
+    # case; the operator sees their values only through the reveal action.
+    masked-headers: ${HOOKFERRY_MASKED_HEADERS:}
   dispatcher:
     # Runs sent at the same time, 1 to 16. Each worker holds a database connection only while it claims a run or
     # records its attempt, never during the HTTP request.

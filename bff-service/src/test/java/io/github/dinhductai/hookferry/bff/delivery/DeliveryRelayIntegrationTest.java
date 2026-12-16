@@ -6,6 +6,7 @@ import static com.github.tomakehurst.wiremock.client.WireMock.anyRequestedFor;
 import static com.github.tomakehurst.wiremock.client.WireMock.anyUrl;
 import static com.github.tomakehurst.wiremock.client.WireMock.get;
 import static com.github.tomakehurst.wiremock.client.WireMock.head;
+import static com.github.tomakehurst.wiremock.client.WireMock.post;
 import static com.github.tomakehurst.wiremock.client.WireMock.urlEqualTo;
 import static com.github.tomakehurst.wiremock.core.WireMockConfiguration.wireMockConfig;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -164,6 +165,57 @@ class DeliveryRelayIntegrationTest {
                 .contains("\"route\":\"delivery-event\"")
                 .contains("\"status\":404")
                 .doesNotContain(EVENT_ID);
+    }
+
+    @Test
+    void relaysARevealAsAPostWithoutAnyBodyToDeliverysRevealPath(CapturedOutput output) throws Exception {
+        String revealed = "{\"eventId\":\"" + EVENT_ID + "\",\"headers\":[],\"queryString\":null,\"attempts\":[]}";
+        DELIVERY.stubFor(post(urlEqualTo(EVENT + "/reveal"))
+                .willReturn(aResponse()
+                        .withStatus(200)
+                        .withHeader("Content-Type", "application/json")
+                        .withHeader("Content-Length", String.valueOf(revealed.length()))
+                        .withBody(revealed)));
+
+        HttpResponse<String> response = send(HttpRequest.newBuilder(bff(EVENT + "/reveal"))
+                .header(CorrelationIdFilter.HEADER, "reveal-1")
+                .header("Content-Type", "application/json")
+                .POST(HttpRequest.BodyPublishers.ofString("{\"test-only\":\"body\"}")));
+
+        assertThat(response.statusCode()).isEqualTo(200);
+        assertThat(response.body()).isEqualTo(revealed);
+        assertThat(response.headers().allValues("Cache-Control")).containsExactly("no-store");
+        LoggedRequest received = onlyRequestToDelivery();
+        assertThat(received.getMethod().getName()).isEqualTo("POST");
+        assertThat(received.getUrl()).isEqualTo(EVENT + "/reveal");
+        assertThat(received.getBodyAsString())
+                .as("the client's body is not passed on")
+                .isEmpty();
+        assertThat(received.getHeader("Authorization")).isEqualTo("Bearer " + TestKeycloak.ACCESS_TOKEN);
+        assertThat(output.getOut())
+                .contains("\"route\":\"delivery-reveal\"")
+                .contains("\"httpMethod\":\"POST\"")
+                .doesNotContain(EVENT_ID);
+    }
+
+    @Test
+    void neverRelaysARevealWithoutTheCsrfTokenOrWithAnotherMethod() throws Exception {
+        DELIVERY.stubFor(any(anyUrl()).willReturn(aResponse().withStatus(200)));
+
+        HttpResponse<String> withoutCsrf;
+        try (HttpClient client = HttpClient.newHttpClient()) {
+            withoutCsrf = client.send(
+                    HttpRequest.newBuilder(bff(EVENT + "/reveal"))
+                            .header("Cookie", browser.cookies())
+                            .POST(HttpRequest.BodyPublishers.noBody())
+                            .build(),
+                    HttpResponse.BodyHandlers.ofString());
+        }
+        HttpResponse<String> get = send(HttpRequest.newBuilder(bff(EVENT + "/reveal")));
+
+        assertThat(withoutCsrf.statusCode()).isEqualTo(403);
+        assertThat(get.statusCode()).isEqualTo(405);
+        assertThat(DELIVERY.findAll(anyRequestedFor(anyUrl()))).isEmpty();
     }
 
     @Test
