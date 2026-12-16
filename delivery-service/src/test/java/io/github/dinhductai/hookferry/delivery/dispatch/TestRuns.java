@@ -1,6 +1,7 @@
 package io.github.dinhductai.hookferry.delivery.dispatch;
 
 import io.github.dinhductai.hookferry.delivery.TestEvents;
+import io.github.dinhductai.hookferry.delivery.TestSecrets;
 import io.github.dinhductai.hookferry.delivery.event.AcceptedEvent;
 import io.github.dinhductai.hookferry.delivery.event.EventRepository;
 import io.github.dinhductai.hookferry.delivery.run.DeliveryRunRepository;
@@ -70,7 +71,7 @@ final class TestRuns {
                         instant(row.getObject("lease_expires_at", OffsetDateTime.class)),
                         instant(row.getObject("next_attempt_at", OffsetDateTime.class)),
                         instant(row.getObject("finished_at", OffsetDateTime.class)),
-                        row.getString("destination_url")))
+                        TestSecrets.readRunDestination(runId, row.getString("destination_url"))))
                 .single();
     }
 

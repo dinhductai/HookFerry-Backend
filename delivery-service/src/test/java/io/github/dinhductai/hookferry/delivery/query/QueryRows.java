@@ -1,5 +1,6 @@
 package io.github.dinhductai.hookferry.delivery.query;
 
+import io.github.dinhductai.hookferry.delivery.TestSecrets;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
@@ -32,11 +33,12 @@ final class QueryRows {
     void endpoint(UUID endpointId, String name) {
         jdbc.sql("""
                         insert into endpoint_replica (endpoint_id, project_id, name, status, destination_url,
-                                                      config_version, synced_at)
-                        values (:endpointId, gen_random_uuid(), :name, 'ACTIVE', :destination, 1, now())""")
+                                                      destination_digest, config_version, synced_at)
+                        values (:endpointId, gen_random_uuid(), :name, 'ACTIVE', :destination, :digest, 1, now())""")
                 .param("endpointId", endpointId)
                 .param("name", name)
-                .param("destination", DESTINATION)
+                .param("destination", TestSecrets.replicaDestination(endpointId, DESTINATION))
+                .param("digest", TestSecrets.digest(DESTINATION))
                 .update();
     }
 
@@ -80,9 +82,10 @@ final class QueryRows {
     /** A run as the dispatcher leaves it; its destination is always set, and must never be shown. */
     void run(UUID runId, UUID eventId, String kind, String status, int attemptCount, Instant createdAt) {
         jdbc.sql("""
-                        insert into delivery_run (run_id, event_id, kind, status, destination_url, next_attempt_at,
-                                                  lease_expires_at, attempt_count, created_at, finished_at)
-                        values (:runId, :eventId, :kind, :status, :destination, :createdAt,
+                        insert into delivery_run (run_id, event_id, kind, status, destination_url, destination_digest,
+                                                  next_attempt_at, lease_expires_at, attempt_count, created_at,
+                                                  finished_at)
+                        values (:runId, :eventId, :kind, :status, :destination, :digest, :createdAt,
                                 case when :status = 'IN_PROGRESS' then cast(:createdAt as timestamptz) + interval '60 s'
                                 end,
                                 :attemptCount, :createdAt,
@@ -91,7 +94,8 @@ final class QueryRows {
                 .param("eventId", eventId)
                 .param("kind", kind)
                 .param("status", status)
-                .param("destination", DESTINATION)
+                .param("destination", TestSecrets.runDestination(runId, DESTINATION))
+                .param("digest", TestSecrets.digest(DESTINATION))
                 .param("attemptCount", attemptCount)
                 .param("createdAt", at(createdAt))
                 .update();

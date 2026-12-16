@@ -1,5 +1,7 @@
 package io.github.dinhductai.hookferry.delivery.run;
 
+import io.github.dinhductai.hookferry.delivery.secrets.DestinationContexts;
+import io.github.dinhductai.hookferry.delivery.secrets.SecretBox;
 import java.time.OffsetDateTime;
 import java.util.UUID;
 import org.jspecify.annotations.Nullable;
@@ -8,15 +10,17 @@ import org.springframework.stereotype.Repository;
 
 /**
  * Delivery runs. S7 creates initial runs; the dispatcher (S8) claims and finishes them; a change to an endpoint
- * cancels its QUEUED runs (M1-5).
+ * cancels its QUEUED runs (M1-5). A run's snapshot of its destination is stored encrypted, bound to the run, beside its
+ * keyed digest, which is what SQL compares (M1-8, ADR 0014).
  */
 @Repository
 public class DeliveryRunRepository {
 
     // A second INITIAL run for one event violates one_initial_run_per_event.
     private static final String INSERT_INITIAL = """
-            insert into delivery_run (run_id, event_id, kind, status, destination_url, next_attempt_at, created_at)
-            values (:runId, :eventId, 'INITIAL', 'QUEUED', :destinationUrl, :createdAt, :createdAt)
+            insert into delivery_run (run_id, event_id, kind, status, destination_url, destination_digest,
+                                      next_attempt_at, created_at)
+            values (:runId, :eventId, 'INITIAL', 'QUEUED', :destinationUrl, :destinationDigest, :createdAt, :createdAt)
             """;
 
     private static final String INSERT_INITIAL_CANCELLED = """
@@ -35,12 +39,14 @@ public class DeliveryRunRepository {
 
     // A run without a snapshot yet takes the new destination when it is claimed, so it is not cancelled.
     private static final String CANCEL_QUEUED_TO_OTHER_DESTINATION =
-            CANCEL_QUEUED + " and r.destination_url is not null and r.destination_url <> :destinationUrl";
+            CANCEL_QUEUED + " and r.destination_digest is not null and r.destination_digest <> :destinationDigest";
 
     private final JdbcClient jdbc;
+    private final SecretBox secretBox;
 
-    public DeliveryRunRepository(JdbcClient jdbc) {
+    public DeliveryRunRepository(JdbcClient jdbc, SecretBox secretBox) {
         this.jdbc = jdbc;
+        this.secretBox = secretBox;
     }
 
     /**
@@ -54,7 +60,12 @@ public class DeliveryRunRepository {
         jdbc.sql(INSERT_INITIAL)
                 .param("runId", runId)
                 .param("eventId", eventId)
-                .param("destinationUrl", destinationUrl)
+                .param(
+                        "destinationUrl",
+                        destinationUrl == null
+                                ? null
+                                : secretBox.encrypt(destinationUrl, DestinationContexts.run(runId)))
+                .param("destinationDigest", destinationUrl == null ? null : secretBox.digest(destinationUrl))
                 .param("createdAt", createdAt)
                 .update();
     }
@@ -96,7 +107,7 @@ public class DeliveryRunRepository {
                 .param("reason", CancelReason.DESTINATION_CHANGED.name())
                 .param("finishedAt", finishedAt)
                 .param("endpointId", endpointId)
-                .param("destinationUrl", destinationUrl)
+                .param("destinationDigest", secretBox.digest(destinationUrl))
                 .update();
     }
 }

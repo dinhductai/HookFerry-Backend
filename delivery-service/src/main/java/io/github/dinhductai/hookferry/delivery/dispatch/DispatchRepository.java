@@ -1,6 +1,8 @@
 package io.github.dinhductai.hookferry.delivery.dispatch;
 
 import io.github.dinhductai.hookferry.delivery.run.CancelReason;
+import io.github.dinhductai.hookferry.delivery.secrets.DestinationContexts;
+import io.github.dinhductai.hookferry.delivery.secrets.SecretBox;
 import java.time.OffsetDateTime;
 import java.util.List;
 import java.util.Optional;
@@ -14,7 +16,8 @@ import tools.jackson.databind.json.JsonMapper;
 /**
  * The dispatcher's SQL on {@code delivery_run} and {@code delivery_attempt}. Every state change is a conditional
  * update on the run's status and attempt number, so a worker or recovery that acts on an outdated view changes
- * nothing. Call these inside the store's short transactions only.
+ * nothing. Call these inside the store's short transactions only. A run's destination is stored encrypted, bound to the
+ * run (M1-8, ADR 0014): this repository encrypts and decrypts it.
  */
 @Repository
 class DispatchRepository {
@@ -31,7 +34,7 @@ class DispatchRepository {
             """;
 
     private static final String SET_DESTINATION = """
-            update delivery_run set destination_url = :destinationUrl
+            update delivery_run set destination_url = :destinationUrl, destination_digest = :destinationDigest
             where run_id = :runId and status = 'QUEUED' and destination_url is null
             """;
 
@@ -101,22 +104,28 @@ class DispatchRepository {
 
     private final JdbcClient jdbc;
     private final JsonMapper json;
+    private final SecretBox secretBox;
 
-    DispatchRepository(JdbcClient jdbc, JsonMapper json) {
+    DispatchRepository(JdbcClient jdbc, JsonMapper json, SecretBox secretBox) {
         this.jdbc = jdbc;
         this.json = json;
+        this.secretBox = secretBox;
     }
 
     Optional<DueRun> lockNextDue(OffsetDateTime now) {
         return jdbc.sql(LOCK_NEXT_DUE)
                 .param("now", now)
-                .query((row, rowNumber) -> new DueRun(
-                        row.getObject("run_id", UUID.class),
-                        row.getObject("event_id", UUID.class),
-                        row.getString("kind"),
-                        row.getString("destination_url"),
-                        row.getObject("endpoint_id", UUID.class),
-                        row.getString("correlation_id")))
+                .query((row, rowNumber) -> {
+                    UUID runId = row.getObject("run_id", UUID.class);
+                    String stored = row.getString("destination_url");
+                    return new DueRun(
+                            runId,
+                            row.getObject("event_id", UUID.class),
+                            row.getString("kind"),
+                            stored == null ? null : secretBox.decrypt(stored, DestinationContexts.run(runId)),
+                            row.getObject("endpoint_id", UUID.class),
+                            row.getString("correlation_id"));
+                })
                 .optional();
     }
 
@@ -125,7 +134,8 @@ class DispatchRepository {
         requireOne(
                 jdbc.sql(SET_DESTINATION)
                         .param("runId", runId)
-                        .param("destinationUrl", destinationUrl)
+                        .param("destinationUrl", secretBox.encrypt(destinationUrl, DestinationContexts.run(runId)))
+                        .param("destinationDigest", secretBox.digest(destinationUrl))
                         .update(),
                 "set the destination of");
     }

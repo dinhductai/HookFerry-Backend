@@ -3,10 +3,12 @@ package io.github.dinhductai.hookferry.delivery.query;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import io.github.dinhductai.hookferry.delivery.TestDatabase;
+import io.github.dinhductai.hookferry.delivery.TestSecrets;
 import io.github.dinhductai.hookferry.delivery.query.EventQueryRepository.StoredAttempt;
 import io.github.dinhductai.hookferry.delivery.query.EventQueryRepository.StoredEvent;
 import io.github.dinhductai.hookferry.delivery.query.EventQueryRepository.StoredRun;
 import io.github.dinhductai.hookferry.delivery.query.EventQueryStore.EventSnapshot;
+import io.github.dinhductai.hookferry.delivery.secrets.V7__encrypt_destinations;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -55,6 +57,7 @@ class EventQueryRepositoryIntegrationTest {
     static void migrateAndAllowSeveralRuns() {
         Flyway.configure()
                 .dataSource(POSTGRES.getJdbcUrl(), POSTGRES.getUsername(), POSTGRES.getPassword())
+                .javaMigrations(new V7__encrypt_destinations(TestSecrets.BOX))
                 .load()
                 .migrate();
         arranging = TestDatabase.singleConnection(POSTGRES);

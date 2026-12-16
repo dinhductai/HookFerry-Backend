@@ -11,6 +11,7 @@ import io.github.dinhductai.hookferry.contracts.Messaging;
 import io.github.dinhductai.hookferry.delivery.TestBroker;
 import io.github.dinhductai.hookferry.delivery.TestDatabase;
 import io.github.dinhductai.hookferry.delivery.TestEvents;
+import io.github.dinhductai.hookferry.delivery.TestSecrets;
 import java.time.Duration;
 import java.util.List;
 import java.util.Map;
@@ -321,9 +322,10 @@ class EventAcceptedConsumerIntegrationTest {
     }
 
     private String destination(UUID eventId) {
-        return jdbc.sql("select destination_url from delivery_run where event_id = :id")
+        return jdbc.sql("select run_id, destination_url from delivery_run where event_id = :id")
                 .param("id", eventId)
-                .query(String.class)
+                .query((row, rowNumber) -> TestSecrets.readRunDestination(
+                        row.getObject("run_id", UUID.class), row.getString("destination_url")))
                 .optional()
                 .orElse(null);
     }

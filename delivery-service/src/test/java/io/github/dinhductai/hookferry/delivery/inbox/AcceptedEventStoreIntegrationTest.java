@@ -5,9 +5,11 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import io.github.dinhductai.hookferry.delivery.TestDatabase;
 import io.github.dinhductai.hookferry.delivery.TestEvents;
+import io.github.dinhductai.hookferry.delivery.TestSecrets;
 import io.github.dinhductai.hookferry.delivery.event.AcceptedEvent;
 import io.github.dinhductai.hookferry.delivery.inbox.AcceptedEventStore.Outcome;
 import io.github.dinhductai.hookferry.delivery.inbox.InvalidMessageException.Problem;
+import java.util.HashMap;
 import java.util.Map;
 import java.util.UUID;
 import org.junit.jupiter.api.BeforeEach;
@@ -90,7 +92,10 @@ class AcceptedEventStoreIntegrationTest {
         AcceptedMessage message = message(UUID.randomUUID(), UUID.randomUUID(), new byte[] {1});
 
         store.store(message);
-        jdbc.sql("update endpoint_replica set destination_url = 'http://localhost:8099/test-only-changed'")
+        String changed = "http://localhost:8099/test-only-changed";
+        jdbc.sql("update endpoint_replica set destination_url = :url, destination_digest = :digest")
+                .param("url", TestSecrets.replicaDestination(TestEvents.ENDPOINT, changed))
+                .param("digest", TestSecrets.digest(changed))
                 .update();
 
         assertThat(run(message)).as("a snapshot").containsEntry("destination_url", DESTINATION);
@@ -304,11 +309,16 @@ class AcceptedEventStoreIntegrationTest {
         return new AcceptedMessage(messageId, event);
     }
 
+    /** The event's run, with its destination decrypted. */
     private Map<String, Object> run(AcceptedMessage message) {
-        return jdbc.sql("select kind, status, destination_url from delivery_run where event_id = :id")
-                .param("id", message.event().eventId())
-                .query()
-                .singleRow();
+        Map<String, Object> row = new HashMap<>(
+                jdbc.sql("select run_id, kind, status, destination_url from delivery_run where event_id = :id")
+                        .param("id", message.event().eventId())
+                        .query()
+                        .singleRow());
+        row.put("destination_url", TestSecrets.readRunDestination((UUID) row.remove("run_id"), (String)
+                row.get("destination_url")));
+        return row;
     }
 
     private Map<String, Long> counts() {

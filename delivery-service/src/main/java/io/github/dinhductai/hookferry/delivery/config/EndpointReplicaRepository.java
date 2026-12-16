@@ -1,5 +1,7 @@
 package io.github.dinhductai.hookferry.delivery.config;
 
+import io.github.dinhductai.hookferry.delivery.secrets.DestinationContexts;
+import io.github.dinhductai.hookferry.delivery.secrets.SecretBox;
 import java.time.OffsetDateTime;
 import java.util.List;
 import java.util.Optional;
@@ -9,6 +11,10 @@ import org.jspecify.annotations.Nullable;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Repository;
 
+/**
+ * Delivery's copy of the endpoints. The destination is stored encrypted with the installation key (M1-8, ADR 0014),
+ * bound to its row, beside its keyed digest; this repository encrypts it on every write and decrypts it on every read.
+ */
 @Repository
 public class EndpointReplicaRepository {
 
@@ -17,16 +23,18 @@ public class EndpointReplicaRepository {
      * locks the row and compares against its latest committed version, so an equal or older version never overwrites.
      */
     private static final String UPSERT_IF_NEWER = """
-            insert into endpoint_replica (endpoint_id, project_id, name, status, destination_url, config_version,
-                                          synced_at)
-            values (:endpointId, :projectId, :name, :status, :destinationUrl, :configVersion, :syncedAt)
+            insert into endpoint_replica (endpoint_id, project_id, name, status, destination_url, destination_digest,
+                                          config_version, synced_at)
+            values (:endpointId, :projectId, :name, :status, :destinationUrl, :destinationDigest, :configVersion,
+                    :syncedAt)
             on conflict (endpoint_id) do update
-            set project_id      = excluded.project_id,
-                name            = excluded.name,
-                status          = excluded.status,
-                destination_url = excluded.destination_url,
-                config_version  = excluded.config_version,
-                synced_at       = excluded.synced_at
+            set project_id         = excluded.project_id,
+                name               = excluded.name,
+                status             = excluded.status,
+                destination_url    = excluded.destination_url,
+                destination_digest = excluded.destination_digest,
+                config_version     = excluded.config_version,
+                synced_at          = excluded.synced_at
             where excluded.config_version > endpoint_replica.config_version
             """;
 
@@ -35,9 +43,11 @@ public class EndpointReplicaRepository {
             UPSERT_IF_NEWER.replace("where excluded.config_version > endpoint_replica.config_version", "");
 
     private final JdbcClient jdbc;
+    private final SecretBox secretBox;
 
-    public EndpointReplicaRepository(JdbcClient jdbc) {
+    public EndpointReplicaRepository(JdbcClient jdbc, SecretBox secretBox) {
         this.jdbc = jdbc;
+        this.secretBox = secretBox;
     }
 
     /**
@@ -52,7 +62,11 @@ public class EndpointReplicaRepository {
                         .param("projectId", endpoint.projectId())
                         .param("name", endpoint.name())
                         .param("status", endpoint.status().name())
-                        .param("destinationUrl", endpoint.destinationUrl())
+                        .param(
+                                "destinationUrl",
+                                secretBox.encrypt(
+                                        endpoint.destinationUrl(), DestinationContexts.replica(endpoint.endpointId())))
+                        .param("destinationDigest", secretBox.digest(endpoint.destinationUrl()))
                         .param("configVersion", endpoint.configVersion())
                         .param("syncedAt", syncedAt)
                         .update()
@@ -67,7 +81,8 @@ public class EndpointReplicaRepository {
         return jdbc.sql("select destination_url from endpoint_replica where endpoint_id = :endpointId")
                 .param("endpointId", endpointId)
                 .query(String.class)
-                .optional();
+                .optional()
+                .map(stored -> secretBox.decrypt(stored, DestinationContexts.replica(endpointId)));
     }
 
     /**
@@ -77,8 +92,9 @@ public class EndpointReplicaRepository {
     public Optional<Routing> findRouting(UUID endpointId) {
         return jdbc.sql("select status, destination_url from endpoint_replica where endpoint_id = :endpointId")
                 .param("endpointId", endpointId)
-                .query((row, rowNumber) ->
-                        new Routing(EndpointStatus.valueOf(row.getString("status")), row.getString("destination_url")))
+                .query((row, rowNumber) -> new Routing(
+                        EndpointStatus.valueOf(row.getString("status")),
+                        secretBox.decrypt(row.getString("destination_url"), DestinationContexts.replica(endpointId))))
                 .optional();
     }
 
@@ -98,7 +114,11 @@ public class EndpointReplicaRepository {
                 .param("projectId", endpoint.projectId())
                 .param("name", endpoint.name())
                 .param("status", endpoint.status().name())
-                .param("destinationUrl", endpoint.destinationUrl())
+                .param(
+                        "destinationUrl",
+                        secretBox.encrypt(
+                                endpoint.destinationUrl(), DestinationContexts.replica(endpoint.endpointId())))
+                .param("destinationDigest", secretBox.digest(endpoint.destinationUrl()))
                 .param("configVersion", endpoint.configVersion())
                 .param("syncedAt", syncedAt)
                 .update();
