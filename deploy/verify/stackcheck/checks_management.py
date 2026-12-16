@@ -28,7 +28,7 @@ from .checks_auth import register_secret
 from .browser import Browser, SignInError, sign_in
 from .checks_dashboard_tokens import ROLELESS_USER, _roleless_user
 from .checks_login import ensure_signed_in
-from .context import DELIVERY_DB, MANAGEMENT_DB, Abort, Context, is_uuid
+from .context import DELIVERY_DB, INGESTION_DB, MANAGEMENT_DB, Abort, Context, is_uuid
 from .poll import WaitTimeout, wait_until
 
 API = "/api/management"
@@ -361,6 +361,12 @@ def recreate_management_database(ctx: Context) -> None:
                lambda health: health == "running healthy")
 
 
+def replica_epochs(ctx: Context) -> tuple[str, str]:
+    """The configuration epoch Ingestion's and Delivery's replicas were built from ("" before they have one)."""
+    return tuple(ctx.stack.psql(database, "select coalesce(max(epoch::text), '') from config_epoch")
+                 for database in (INGESTION_DB, DELIVERY_DB))
+
+
 def check_epoch(ctx: Context, endpoint: dict) -> None:
     before = ctx.stack.psql(MANAGEMENT_DB, "select epoch from configuration_epoch")
     recreate_management_database(ctx)
@@ -369,6 +375,22 @@ def check_epoch(ctx: Context, endpoint: dict) -> None:
     seconds = seconds_until_status(ctx, endpoint["ingestToken"], 404, "M8", RECONCILE_SECONDS)
     ctx.report.check("M8", f"an endpoint the new database does not have is refused at Ingestion within "
                            f"{RECONCILE_SECONDS} s", seconds is not None, f"{seconds} s")
+    # Each replica reconciles on its own 60 s schedule: Ingestion refusing the token says nothing of Delivery. The
+    # phase waits for both, so the persistence phase after it compares a settled stack.
+    start = time.monotonic()
+    try:
+        epochs = wait_until("both replicas on the new epoch", lambda: replica_epochs(ctx), RECONCILE_SECONDS,
+                            lambda held: held == (after, after), interval_seconds=1)
+        waited = round(time.monotonic() - start, 1)
+    except WaitTimeout as timeout:
+        epochs, waited = timeout.last_value, None
+    ctx.report.check("M8", f"Ingestion and Delivery both rebuilt their replicas from the new epoch within "
+                           f"{RECONCILE_SECONDS} s", waited is not None,
+                     f"{waited} s" if waited is not None else f"same as Management: {[e == after for e in epochs]}")
+    tombstone = ctx.stack.psql(DELIVERY_DB, "select status || ' ' || config_version from endpoint_replica "
+                                            f"where endpoint_id = '{endpoint['id']}'")
+    ctx.report.check("M8", "Delivery keeps that endpoint as a tombstone of the old epoch: DELETED, config_version 0",
+                     tombstone == "DELETED 0", tombstone)
     seed = seconds_until_status(ctx, ctx.token, 200, "M8-seed", 60)
     ctx.report.check("M8", "the development seed's endpoint, written again, is accepted", seed is not None,
                      f"{seed} s")
