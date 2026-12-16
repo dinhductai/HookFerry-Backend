@@ -177,6 +177,14 @@ class ProjectApiIntegrationTest {
         List<String> required = JsonPath.read(document.body(), "$.components.schemas.EndpointView.required");
         assertThat(required)
                 .containsExactlyInAnyOrder(
-                        "id", "projectId", "name", "sourceType", "status", "ingestToken", "destinationUrl", "version");
+                        "id",
+                        "projectId",
+                        "name",
+                        "sourceType",
+                        "status",
+                        "ingestToken",
+                        "destinationHost",
+                        "destination",
+                        "version");
     }
 }

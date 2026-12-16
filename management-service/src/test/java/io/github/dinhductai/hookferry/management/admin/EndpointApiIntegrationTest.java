@@ -83,7 +83,9 @@ class EndpointApiIntegrationTest {
         assertThat(created.header("Location")).isEqualTo("/api/management/endpoints/" + id);
         assertThat((String) JsonPath.read(created.body(), "$.status")).isEqualTo("ACTIVE");
         assertThat((String) JsonPath.read(created.body(), "$.sourceType")).isEqualTo("GENERIC");
-        assertThat((String) JsonPath.read(created.body(), "$.destinationUrl")).isEqualTo(DESTINATION);
+        assertThat((String) JsonPath.read(created.body(), "$.destinationHost")).isEqualTo("test-destination:8080");
+        assertThat((String) JsonPath.read(created.body(), "$.destination")).isEqualTo("http://test-destination:8080/…");
+        assertThat(created.body()).as("write-only").doesNotContain("destinationUrl", "/orders", "test-only-secret");
         assertThat((String) JsonPath.read(created.body(), "$.ingestToken")).matches("[A-Za-z0-9_-]{43}");
 
         List<String> listed = JsonPath.read(
@@ -100,14 +102,17 @@ class EndpointApiIntegrationTest {
         AdminApi.Answer renamed = api().send("PATCH", path, "\"1\"", "{\"name\":\"Payments\"}");
         assertThat(renamed.status()).isEqualTo(200);
         assertThat(renamed.header("ETag")).isEqualTo("\"2\"");
-        assertThat((String) JsonPath.read(renamed.body(), "$.destinationUrl")).isEqualTo(DESTINATION);
+        assertThat((String) JsonPath.read(renamed.body(), "$.destination")).isEqualTo("http://test-destination:8080/…");
 
         AdminApi.Answer moved =
                 api().send("PATCH", path, "\"2\"", "{\"destinationUrl\":\"https://localhost:8443/payments\"}");
         assertThat(moved.status()).isEqualTo(200);
         assertThat((String) JsonPath.read(moved.body(), "$.name")).isEqualTo("Payments");
-        assertThat((String) JsonPath.read(moved.body(), "$.destinationUrl"))
-                .isEqualTo("https://localhost:8443/payments");
+        assertThat((String) JsonPath.read(moved.body(), "$.destinationHost")).isEqualTo("localhost:8443");
+        assertThat((String) JsonPath.read(moved.body(), "$.destination")).isEqualTo("https://localhost:8443/…");
+        assertThat(moved.body()).as("a PATCH is never echoed back").doesNotContain("/payments");
+        AdminApi.Answer read = api().send("GET", path, null, null);
+        assertThat(read.body()).doesNotContain("destinationUrl", "/payments");
 
         assertThat(api().send("PATCH", path, "\"2\"", "{\"name\":\"Stale\"}").status())
                 .isEqualTo(412);

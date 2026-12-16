@@ -12,7 +12,8 @@ from pathlib import Path
 from typing import Optional
 
 from . import (checks_auth, checks_dashboard_tokens, checks_edge, checks_flow, checks_infra, checks_login,
-               checks_management, checks_outages, checks_persistence, checks_ssrf, checks_tokens)
+               checks_management, checks_outages, checks_persistence, checks_privacy, checks_ssrf,
+               checks_tokens)
 from .context import Abort, Context
 from .docker import Docker, DockerError, SecretInArgument
 from .pins import check_pins, read_frontend_revision
@@ -43,7 +44,8 @@ class Verification:
         self.run_id = new_run_id()
         self.run_lock = RunLock(self.run_id)
         secrets = generate_secrets()
-        markers = {"QUERY_MARKER": generate_marker("q"), "BODY_MARKER": generate_marker("b")}
+        markers = {"QUERY_MARKER": generate_marker("q"), "BODY_MARKER": generate_marker("b"),
+                   **{name: generate_marker("p") for name in checks_privacy.MARKER_NAMES}}
         self.redactor = Redactor(secrets, markers)
         self.report = Report(self.redactor.redact)
         self.docker = Docker(self.redactor.contains_any, self.redactor.redact)
@@ -52,6 +54,8 @@ class Verification:
             **image_variables(self.run_id),
             "RABBITMQ_DEFAULT_USER": "hookferry-verify",
             "RABBITMQ_DEFAULT_VHOST": "hookferry",
+            # The privacy phase (M1-7) checks that Delivery masks a header an administrator lists.
+            "HOOKFERRY_MASKED_HEADERS": checks_privacy.LISTED_HEADER,
             **secrets,
         }
         self.locks = lock_paths(settings)
@@ -183,6 +187,7 @@ class Verification:
             "outages": lambda: checks_outages.run_outage_checks(self.ctx),
             "management": lambda: checks_management.run_management_checks(self.ctx),
             "ssrf": lambda: checks_ssrf.run_ssrf_checks(self.ctx, self.state_dir),
+            "privacy": lambda: checks_privacy.run_privacy_checks(self.ctx),
             "persistence": lambda: checks_persistence.check_persistence(self.ctx),
         }
         aborted = None

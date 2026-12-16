@@ -48,10 +48,13 @@ A project is `{"id", "name", "version", "createdAt"}`. A deleted project is kept
 | `POST /api/management/endpoints/{endpointId}/rotate-token` with `If-Match` | `200` with the new token. The old one stops working once the replicas have the change, with no grace period |
 | `DELETE /api/management/endpoints/{endpointId}` with `If-Match` | `204`. The endpoint stays as a tombstone the API no longer shows; its stored events are kept (TD-72) |
 
-An endpoint is `{"id", "projectId", "name", "sourceType", "status", "ingestToken", "destinationUrl", "version"}`. Every field is always present.
+An endpoint is `{"id", "projectId", "name", "sourceType", "status", "ingestToken", "destinationHost", "destination", "version"}`. Every field is always present.
 
 - `ingestToken` is 32 random bytes in URL-safe Base64 without padding (43 characters), the shape the edge routes. It is shown so the operator can configure the provider; it is stored in plain text until M1-8. A new token never equals an old one, so a token never moves between endpoints (TD-15).
-- `destinationUrl` may hold credentials: it is never logged, and an error never quotes it.
+- **The destination is write-only once saved** (FR-51, M1-7, ADR 0013). A request sends the full `destinationUrl`; no answer ever holds it, since its path or query may hold credentials (Slack's path, a `?key=` parameter). An answer holds instead:
+  - `destinationHost`: the host in lower case, with its port when it is not the scheme's default, such as `hooks.example.com` or `localhost:8443`;
+  - `destination`: for display, the scheme and that host, then `/…` when the URL has a path, a query or a fragment, otherwise `/`, such as `https://hooks.example.com/…`.
+- To change the destination, send a whole new `destinationUrl`. It is never logged, and an error never quotes it.
 
 ## Validation
 
