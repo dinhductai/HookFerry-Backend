@@ -9,22 +9,24 @@ from . import checks_login
 from .context import DELIVERY_DB, INGESTION_DB, MANAGEMENT_DB, Accepted, Context, is_uuid
 from .poll import wait_until
 
+# The development file's HOOKFERRY_DEV_SEED_DESTINATION: no secret.
+SEED_DESTINATION = "http://test-destination:8080/hook"
 FORBIDDEN_AT_DESTINATION = {"x-correlation-id", "traceparent", "tracestate", "baggage", "cookie"}
 
 
 def check_seed_and_replicas(ctx: Context) -> None:
     token_hash = hashlib.sha256(ctx.token.encode()).hexdigest()
-    # Hashes, so neither the token nor the destination URL (which may hold credentials) appears in a query result.
+    # Management stores the token encrypted beside its SHA-256 (M1-8), and its destination beside a keyed digest.
     endpoint = wait_until(
         "Management to seed the Generic endpoint",
         lambda: ctx.stack.psql(MANAGEMENT_DB, "select id || ' ' || status || ' ' || source_type || ' ' || config_version "
-                                              "|| ' ' || encode(sha256(convert_to(destination_url, 'UTF8')), 'hex') "
-                                              "from endpoint where encode(sha256(convert_to(ingest_token, 'UTF8')), 'hex') "
+                                              "from endpoint where encode(ingest_token_sha256, 'hex') "
                                               f"= '{token_hash}'").split(), 60)
-    endpoint_id, status, source_type, version, destination_hash = endpoint
+    endpoint_id, status, source_type, version = endpoint
     ctx.report.check("S3", "3. Management holds one ACTIVE GENERIC endpoint for the seed token (found by its hash)",
                      status == "ACTIVE" and source_type == "GENERIC", f"{status} {source_type} version {version}")
-    # Ingestion keeps the token's hash; Delivery keeps the destination.
+    # Ingestion keeps the token's hash; Delivery keeps the destination, the development file's seed destination.
+    destination_hash = hashlib.sha256(SEED_DESTINATION.encode()).hexdigest()
     for name, database, condition in (
         ("Ingestion", INGESTION_DB, f"encode(ingest_token_sha256, 'hex') = '{token_hash}'"),
         ("Delivery", DELIVERY_DB, f"encode(sha256(convert_to(destination_url, 'UTF8')), 'hex') = '{destination_hash}'"),
