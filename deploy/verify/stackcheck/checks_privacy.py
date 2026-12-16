@@ -1,20 +1,21 @@
-"""Group P (M1-7): what the running stack shows, logs, ships and stores of a webhook's secrets (AC-17, NFR-14).
+"""Group V (M1-7, priVacy; P is the preflight's): what the running stack shows, logs, ships and stores of a
+webhook's secrets (AC-17, NFR-14).
 
 One webhook carries generated markers where secrets travel: in Authorization, Cookie, X-Hub-Signature-256, a header
 the run lists in HOOKFERRY_MASKED_HEADERS, and a query parameter. Its endpoint's destination holds a marker in its
 query, and the test destination answers it with a Set-Cookie marker. The markers are the run's own, registered like
 its secrets: redacted in the report, refused in any argument, and scanned for in every log by X2.
 
-- P1: the event list and detail, through the edge and the BFF, hold none of the markers, and show the masked forms.
-- P2: the reveal answers the markers; without the CSRF token, or as a user without the role, it is refused with 403;
+- V1: the event list and detail, through the edge and the BFF, hold none of the markers, and show the masked forms.
+- V2: the reveal answers the markers; without the CSRF token, or as a user without the role, it is refused with 403;
   each reveal logs one line naming the event and the operator, and no value.
-- P3: Management's answers for the endpoint and its project's list hold neither the destination's query marker nor
+- V3: Management's answers for the endpoint and its project's list hold neither the destination's query marker nor
   its path; they hold its host.
-- P4: (in X2) no container's log but the test destination's holds a marker.
-- P5: the static files of the Shell, Operations and Management UI images hold no generated value or marker.
-- P6: a dump of HookFerry's three databases holds no generated infrastructure secret. The webhook's headers, the
+- V4: (in X2) no container's log but the test destination's holds a marker.
+- V5: the static files of the Shell, Operations and Management UI images hold no generated value or marker.
+- V6: a dump of HookFerry's three databases holds no generated infrastructure secret. The webhook's headers, the
   ingest tokens and the destination are stored in plain text on purpose until M1-8: reported, not failed.
-- P7: an event whose header and body hold markup is answered as application/json with nosniff, and the edge's
+- V7: an event whose header and body hold markup is answered as application/json with nosniff, and the edge's
   Content-Security-Policy allows no inline script.
 """
 
@@ -97,7 +98,7 @@ def check_answers(ctx: Context, event_id: str, detail: dict) -> None:
     listed = ctx.browser.send("GET", "/api/delivery/events?limit=50")
     held = {**ctx.redactor.find(listed.body.decode("utf-8", "replace"), MARKER_NAMES),
             **ctx.redactor.find(json.dumps(detail), MARKER_NAMES)}
-    ctx.report.check("P1", "the event list and detail through the edge and the BFF hold none of the markers",
+    ctx.report.check("V1", "the event list and detail through the edge and the BFF hold none of the markers",
                      listed.status == 200 and not held, f"{listed.status} {held}")
     headers = detail.get("headers") or []
     response_headers = detail["runs"][-1]["attempts"][0]["responseHeaders"]
@@ -109,7 +110,7 @@ def check_answers(ctx: Context, event_id: str, detail: dict) -> None:
         "query": detail.get("queryString") == "token=***&page=2",
         "Set-Cookie": header_values(response_headers, "Set-Cookie") == ["***"],
     }
-    ctx.report.check("P1", "the detail shows each of them masked: Bearer ***, ***, token=*** and the response's "
+    ctx.report.check("V1", "the detail shows each of them masked: Bearer ***, ***, token=*** and the response's "
                            "Set-Cookie ***", all(shown.values()), [name for name, ok in shown.items() if not ok])
 
 
@@ -128,12 +129,12 @@ def delivery_audit_lines(ctx: Context, correlation_id: str) -> list[dict]:
 
 def check_reveal(ctx: Context, event_id: str) -> None:
     path = f"/api/delivery/events/{event_id}/reveal"
-    cid = ctx.correlation_id("P2-reveal")
+    cid = ctx.correlation_id("V2-reveal")
     revealed = ctx.browser.send("POST", path, body=b"", csrf=True, correlation_id=cid)
     found = ctx.redactor.find(revealed.body.decode("utf-8", "replace"), MARKER_NAMES)
     expected = {"P_AUTH_MARKER", "P_COOKIE_MARKER", "P_SIGNATURE_MARKER", "P_LISTED_MARKER", "P_QUERY_MARKER",
                 "P_REPLY_MARKER"}
-    ctx.report.check("P2", "the reveal answers every masked marker, never the destination's",
+    ctx.report.check("V2", "the reveal answers every masked marker, never the destination's",
                      revealed.status == 200 and set(found) == expected
                      and revealed.first("cache-control") == "no-store",
                      f"{revealed.status} {sorted(found)}")
@@ -142,22 +143,22 @@ def check_reveal(ctx: Context, event_id: str) -> None:
     except WaitTimeout:
         lines = []
     line = lines[0] if len(lines) == 1 else {}
-    ctx.report.check("P2", "Delivery logs one reveal line with the event and the operator, and no value",
+    ctx.report.check("V2", "Delivery logs one reveal line with the event and the operator, and no value",
                      line.get("eventId") == event_id and bool(line.get("operator"))
                      and not ctx.redactor.find(json.dumps(line), MARKER_NAMES), len(lines))
 
-    refused = ctx.browser.send("POST", path, body=b"", correlation_id=ctx.correlation_id("P2-no-csrf"))
-    ctx.report.check("P2", "a reveal without the CSRF token: 403, and no marker in the answer",
+    refused = ctx.browser.send("POST", path, body=b"", correlation_id=ctx.correlation_id("V2-no-csrf"))
+    ctx.report.check("V2", "a reveal without the CSRF token: 403, and no marker in the answer",
                      refused.status == 403 and not ctx.redactor.find(refused.body.decode("utf-8", "replace"),
                                                                      MARKER_NAMES), refused.status)
     with _roleless_user(ctx) as password:
         try:
             browser = sign_in(ctx.dashboard, ROLELESS_USER, password).browser
         except SignInError as error:
-            ctx.report.check("P2", "a user without the role is refused the reveal", False, str(error))
+            ctx.report.check("V2", "a user without the role is refused the reveal", False, str(error))
             return
-        roleless = browser.send("POST", path, body=b"", csrf=True, correlation_id=ctx.correlation_id("P2-no-role"))
-    ctx.report.check("P2", "a user without the role: 403, and no marker in the answer",
+        roleless = browser.send("POST", path, body=b"", csrf=True, correlation_id=ctx.correlation_id("V2-no-role"))
+    ctx.report.check("V2", "a user without the role: 403, and no marker in the answer",
                      roleless.status == 403 and not ctx.redactor.find(roleless.body.decode("utf-8", "replace"),
                                                                       MARKER_NAMES), roleless.status)
 
@@ -167,12 +168,12 @@ def check_management(ctx: Context, admin: Admin, project: dict, endpoint: dict) 
                admin.send("GET", f"/projects/{project['id']}/endpoints")]
     text = "".join(answer.body.decode("utf-8", "replace") for answer in answers)
     read = answers[0].json() if answers[0].status == 200 else {}
-    ctx.report.check("P3", "Management's endpoint and project-list answers hold neither the destination's query "
+    ctx.report.check("V3", "Management's endpoint and project-list answers hold neither the destination's query "
                            "marker nor its path",
                      all(answer.status == 200 for answer in answers)
                      and not ctx.redactor.find(text, ("P_DESTINATION_MARKER",)) and DESTINATION_PATH not in text
                      and "destinationUrl" not in text, [answer.status for answer in answers])
-    ctx.report.check("P3", "they hold the destination's host and its display form",
+    ctx.report.check("V3", "they hold the destination's host and its display form",
                      read.get("destinationHost") == "test-destination:8080"
                      and read.get("destination") == "http://test-destination:8080/…",
                      read.get("destinationHost"))
@@ -183,7 +184,7 @@ def check_bundles(ctx: Context) -> None:
         files = ctx.docker.run(["exec", ctx.stack.container(service), "find", STATIC_ROOT, "-type", "f",
                                 "-exec", "cat", "{}", "+"], check=False)
         found = ctx.redactor.find(files.stdout)
-        ctx.report.check("P5", f"the {service} image's static files hold no generated value or marker",
+        ctx.report.check("V5", f"the {service} image's static files hold no generated value or marker",
                          files.returncode == 0 and len(files.stdout) > 0 and not found,
                          f"exit {files.returncode}, {len(files.stdout)} characters, {found}")
 
@@ -194,22 +195,27 @@ def check_dumps(ctx: Context) -> None:
         dump = ctx.docker.run(["exec", ctx.stack.container("postgres"), "pg_dump", "-U", "postgres", "-d", database],
                               check=False, timeout_seconds=120)
         found = ctx.redactor.find(dump.stdout, INFRASTRUCTURE_SECRETS)
-        ctx.report.check("P6", f"a dump of {database} holds no generated infrastructure secret",
+        ctx.report.check("V6", f"a dump of {database} holds no generated infrastructure secret",
                          dump.returncode == 0 and "PostgreSQL database dump" in dump.stdout and not found,
                          f"exit {dump.returncode}, {found}")
         for name, count in ctx.redactor.find(dump.stdout).items():
             if name not in INFRASTRUCTURE_SECRETS:
                 known[name] = known.get(name, 0) + count
-    ctx.report.info("P6 stored in plain text on purpose until M1-8 (NFR-12): webhook header values and query "
+    ctx.report.info("V6 stored in plain text on purpose until M1-8 (NFR-12): webhook header values and query "
                     "strings, ingest tokens and destinations; found: "
                     + (", ".join(f"{name} x{count}" for name, count in sorted(known.items())) or "none"))
 
 
 def check_text_only(ctx: Context, token: str) -> None:
-    event_id = send_marked_webhook(ctx, token, "P7", extra=(f"X-Privacy-Markup: {MARKUP}",),
+    event_id = send_marked_webhook(ctx, token, "V7", extra=(f"X-Privacy-Markup: {MARKUP}",),
                                    body=json.dumps({"title": MARKUP}).encode())
+    if event_id is not None:
+        try:
+            wait_until("the markup event in Delivery", lambda: ctx.event_detail(event_id), ATTEMPT_SECONDS)
+        except WaitTimeout:
+            pass
     detail = ctx.browser.send("GET", f"/api/delivery/events/{event_id}") if event_id else None
-    ctx.report.check("P7", "an event whose header and body hold markup is answered as application/json, nosniff",
+    ctx.report.check("V7", "an event whose header and body hold markup is answered as application/json, nosniff",
                      detail is not None and detail.status == 200
                      and (detail.first("content-type") or "").startswith("application/json")
                      and detail.first("x-content-type-options") == "nosniff",
@@ -217,7 +223,7 @@ def check_text_only(ctx: Context, token: str) -> None:
     page = ctx.browser.send("GET", "/")
     policy = page.first("content-security-policy") or ""
     script = next((part.strip() for part in policy.split(";") if part.strip().startswith("script-src")), "")
-    ctx.report.check("P7", "the edge's Content-Security-Policy allows no inline script",
+    ctx.report.check("V7", "the edge's Content-Security-Policy allows no inline script",
                      bool(script) and "'unsafe-inline'" not in script and "'unsafe-eval'" not in script, script)
 
 
@@ -229,7 +235,7 @@ def run_privacy_checks(ctx: Context) -> None:
     endpoint = admin.endpoint(project["id"], "p privacy", destination)
     if seconds_until_status(ctx, endpoint["ingestToken"], 200, "P-ready", 30) is None:
         raise Abort("the privacy endpoint's token was not accepted at Ingestion within 30 s")
-    event_id = send_marked_webhook(ctx, endpoint["ingestToken"], "P1")
+    event_id = send_marked_webhook(ctx, endpoint["ingestToken"], "V1")
     if event_id is None:
         raise Abort("the marked webhook was not accepted")
     detail = wait_until("the marked event's first response", lambda: answered_detail(ctx, event_id), ATTEMPT_SECONDS)

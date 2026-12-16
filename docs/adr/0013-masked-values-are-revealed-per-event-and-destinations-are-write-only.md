@@ -69,4 +69,4 @@ A change sends a whole new `destinationUrl`. The Management app shows the displa
 - **Security tests:** 401 and 403 for the reveal in Delivery; the BFF refuses it without the CSRF token and relays no body.
 - **Management integration tests:** the new answer shape; a PATCH is never echoed back.
 - **Frontend tests:** Reveal and Hide; values kept out of the cache, storage and the URL; markup in every shown value stays text.
-- **The stack check's privacy phase (P1–P7):** run locally and in CI.
+- **The stack check's privacy phase (V1–V7):** run locally and in CI.

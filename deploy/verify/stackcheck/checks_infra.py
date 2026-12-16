@@ -382,7 +382,7 @@ def check_logs(ctx: Context) -> None:
         found = ctx.redactor.find(text, SECRET_NAMES + (ADMIN_PASSWORD_NAME, DASHBOARD_ONE_TIME_PASSWORD_NAME,
                                                         DASHBOARD_PASSWORD_NAME, "QUERY_MARKER"))
         if service != "test-destination":
-            # P4 (M1-7): the privacy phase's markers reach no log but the test destination's.
+            # V4 (M1-7): the privacy phase's markers reach no log but the test destination's.
             found.update(ctx.redactor.find(text, ("BODY_MARKER", *PRIVACY_MARKERS)))
         if found:
             problems.append(f"{service} {container_id[:12]}: {found}")
