@@ -7,6 +7,9 @@ import static org.assertj.core.api.Assertions.catchThrowable;
 
 import io.github.dinhductai.hookferry.management.ManagementServiceApplication;
 import io.github.dinhductai.hookferry.management.TestDatabase;
+import io.github.dinhductai.hookferry.management.secrets.SecretBox;
+import io.github.dinhductai.hookferry.management.security.Sha256;
+import java.security.SecureRandom;
 import java.util.UUID;
 import java.util.stream.Stream;
 import org.assertj.core.api.InstanceOfAssertFactories;
@@ -179,14 +182,26 @@ class DevSeederIntegrationTest {
         jdbc.sql("insert into project (id, name) values (:id, 'Other')")
                 .param("id", projectId)
                 .update();
+        // Stored as Management stores it: encrypted with the test profile's installation key (the bytes 0 to 31).
+        byte[] testKey = new byte[32];
+        for (int i = 0; i < testKey.length; i++) {
+            testKey[i] = (byte) i;
+        }
+        SecretBox box = new SecretBox(testKey, new SecureRandom());
+        UUID id = UUID.randomUUID();
+        String destination = "http://localhost:8099/x";
         jdbc.sql("""
                         insert into endpoint (id, project_id, name, source_type, status, ingest_token,
-                                              destination_url, config_version)
-                        values (:id, :projectId, 'Other', 'GENERIC', 'ACTIVE', :token, 'http://localhost:8099/x', 1)
+                                              ingest_token_sha256, destination_url, destination_digest, config_version)
+                        values (:id, :projectId, 'Other', 'GENERIC', 'ACTIVE', :token, :tokenSha256, :destination,
+                                :digest, 1)
                         """)
-                .param("id", UUID.randomUUID())
+                .param("id", id)
                 .param("projectId", projectId)
-                .param("token", ingestToken)
+                .param("token", box.encrypt(ingestToken, "endpoint.ingest_token:" + id))
+                .param("tokenSha256", Sha256.digest(ingestToken))
+                .param("destination", box.encrypt(destination, "endpoint.destination_url:" + id))
+                .param("digest", box.digest(destination))
                 .update();
     }
 
