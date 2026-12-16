@@ -7,7 +7,7 @@ import java.util.UUID;
 
 /**
  * An endpoint as the admin API shows it to the operator. It holds the ingest token, which the operator needs to
- * configure the provider (M1-5 Q3; encrypted at rest from M1-8), but only the destination's host: the destination is
+ * configure the provider (M1-5 Q3; stored encrypted, M1-8), but only the destination's host: the destination is
  * write-only once saved (FR-51, M1-7), since its path or query may hold credentials. Neither is ever logged.
  *
  * @param destinationHost the destination's host, with a port that is not the scheme's default
