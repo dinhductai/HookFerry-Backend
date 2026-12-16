@@ -48,9 +48,12 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
 
 /**
  * The dispatcher end to end: a stored run, one worker, a real PostgreSQL and WireMock as the destination. One worker
- * makes what holds during a request observable: nothing else in the application uses the database meanwhile.
+ * makes what holds during a request observable: nothing else in the application uses the database meanwhile. The
+ * allow-list names localhost, the skeleton's mode kept as an option since M1-6, so a test can show its refusal.
  */
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.NONE)
+@SpringBootTest(
+        webEnvironment = SpringBootTest.WebEnvironment.NONE,
+        properties = "hookferry.dispatcher.allowed-hosts=localhost")
 @Testcontainers
 @ExtendWith(OutputCaptureExtension.class)
 class DispatcherIntegrationTest {
