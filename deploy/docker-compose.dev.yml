@@ -52,3 +52,5 @@ services:
   delivery-service:
     environment:
       HOOKFERRY_DELIVERY_ALLOWED_HOSTS: test-destination
+      # test-destination has a private Docker address, which the SSRF guard blocks by default (M1-6).
+      HOOKFERRY_ALLOW_PRIVATE_DESTINATIONS: "true"
