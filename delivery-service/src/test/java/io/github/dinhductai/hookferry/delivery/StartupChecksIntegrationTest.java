@@ -73,8 +73,8 @@ class StartupChecksIntegrationTest {
 
     @ParameterizedTest
     @CsvSource({
-        "spring.rabbitmq.username, RABBITMQ_DEFAULT_USER",
-        "spring.rabbitmq.password, RABBITMQ_DEFAULT_PASS",
+        "spring.rabbitmq.username, RABBITMQ_USERNAME",
+        "spring.rabbitmq.password, RABBITMQ_PASSWORD",
         "spring.rabbitmq.virtual-host, RABBITMQ_DEFAULT_VHOST"
     })
     void stopsWithoutTheBrokerLoginAndWithoutPrintingIt(String property, String variable, CapturedOutput output) {

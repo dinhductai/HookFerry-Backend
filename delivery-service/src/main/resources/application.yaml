@@ -28,9 +28,10 @@ spring:
     # The Compose RabbitMQ, for runs on this machine; containers set SPRING_RABBITMQ_HOST (S13).
     host: localhost
     port: 5672
-    # Required: the service does not start without them (RequiredSecrets). The values Compose gives RabbitMQ.
-    username: ${RABBITMQ_DEFAULT_USER:}
-    password: ${RABBITMQ_DEFAULT_PASS:}
+    # Required: the service does not start without them (RequiredSecrets). Its own broker user (delivery_svc, TD-50),
+    # allowed only its own exchanges and queues by the broker definitions in deploy/docker-compose.yml.
+    username: ${RABBITMQ_USERNAME:}
+    password: ${RABBITMQ_PASSWORD:}
     virtual-host: ${RABBITMQ_DEFAULT_VHOST:}
     # The TCP connect (the client's default is 60 s) and each channel request (Spring's default is 10 min).
     connection-timeout: 5s

@@ -23,8 +23,8 @@ class RequiredSecrets {
             Map.entry("spring.datasource.password", "MANAGEMENT_DB_PASSWORD"),
             // The endpoint.changed relay's broker login (M1-5). The user and virtual host are no secrets, but Spring's
             // defaults (guest, "/") would let the service start and then fail every publish.
-            Map.entry("spring.rabbitmq.username", "RABBITMQ_DEFAULT_USER"),
-            Map.entry("spring.rabbitmq.password", "RABBITMQ_DEFAULT_PASS"),
+            Map.entry("spring.rabbitmq.username", "RABBITMQ_USERNAME"),
+            Map.entry("spring.rabbitmq.password", "RABBITMQ_PASSWORD"),
             Map.entry("spring.rabbitmq.virtual-host", "RABBITMQ_DEFAULT_VHOST"),
             // Encrypts the ingest tokens and destinations Management stores (M1-8); its format is checked in
             // SecretsConfiguration.

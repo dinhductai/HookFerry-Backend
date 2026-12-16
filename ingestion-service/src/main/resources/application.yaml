@@ -21,9 +21,10 @@ spring:
     # talks to it: webhooks are accepted while it is down.
     host: localhost
     port: 5672
-    # Required: the service does not start without them (RequiredSecrets). The values Compose gives RabbitMQ.
-    username: ${RABBITMQ_DEFAULT_USER:}
-    password: ${RABBITMQ_DEFAULT_PASS:}
+    # Required: the service does not start without them (RequiredSecrets). Its own broker user (ingestion_svc, TD-50),
+    # allowed only its own exchanges and queues by the broker definitions in deploy/docker-compose.yml.
+    username: ${RABBITMQ_USERNAME:}
+    password: ${RABBITMQ_PASSWORD:}
     virtual-host: ${RABBITMQ_DEFAULT_VHOST:}
     # Bounds on reaching the broker, separate from the relay's confirm timeout (hookferry.outbox.confirm-timeout):
     # the TCP connect (the client's default is 60 s), and each channel request such as opening a channel or switching
