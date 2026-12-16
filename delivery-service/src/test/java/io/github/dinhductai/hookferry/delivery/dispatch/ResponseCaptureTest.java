@@ -1,105 +1,93 @@
 package io.github.dinhductai.hookferry.delivery.dispatch;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
-import java.net.http.HttpClient;
-import java.net.http.HttpHeaders;
-import java.net.http.HttpResponse.BodySubscriber;
-import java.net.http.HttpResponse.ResponseInfo;
-import java.nio.ByteBuffer;
+import java.io.ByteArrayInputStream;
+import java.io.IOException;
+import java.io.InputStream;
 import java.util.List;
-import java.util.Map;
-import java.util.concurrent.Flow;
+import org.apache.hc.core5.http.message.BasicClassicHttpResponse;
 import org.junit.jupiter.api.Test;
 
-/** The excerpt's flow control, with a subscription the test counts. */
+/** The excerpt's bounds, with bodies the test controls. */
 class ResponseCaptureTest {
 
-    private final CountingSubscription subscription = new CountingSubscription();
-
     @Test
-    void asksForOneChunkAtATimeAndCancelsOnceTheExcerptIsFull() {
+    void stopsReadingOnceTheExcerptIsFullAndNeverAsksForMore() throws IOException {
         ResponseCapture capture = new ResponseCapture(8);
-        BodySubscriber<Void> body = capture.apply(response());
+        capture.responded(new BasicClassicHttpResponse(200));
+        CountingBody body = new CountingBody(new byte[] {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11});
 
-        body.onSubscribe(subscription);
-        body.onNext(List.of(ByteBuffer.wrap(new byte[] {1, 2, 3})));
-        body.onNext(List.of(ByteBuffer.wrap(new byte[] {4, 5}), ByteBuffer.wrap(new byte[] {6, 7, 8, 9, 10})));
-        body.onNext(List.of(ByteBuffer.wrap(new byte[] {11})));
+        boolean ended = capture.read(body);
 
-        assertThat(subscription.requested).isEqualTo(2);
-        assertThat(subscription.cancelled).isTrue();
-        assertThat(body.getBody().toCompletableFuture()).isCompleted();
+        assertThat(ended).isFalse();
+        assertThat(body.delivered).isEqualTo(8);
         assertThat(capture.excerpt()).containsExactly(1, 2, 3, 4, 5, 6, 7, 8);
     }
 
     @Test
-    void keepsAShortBodyWhole() {
+    void keepsAShortBodyWholeAndReportsItsEnd() throws IOException {
         ResponseCapture capture = new ResponseCapture(8);
-        BodySubscriber<Void> body = capture.apply(response());
+        capture.responded(new BasicClassicHttpResponse(200));
 
-        body.onSubscribe(subscription);
-        body.onNext(List.of(ByteBuffer.wrap(new byte[] {1, 2})));
-        body.onComplete();
+        boolean ended = capture.read(new ByteArrayInputStream(new byte[] {1, 2}));
 
-        assertThat(subscription.cancelled).isFalse();
+        assertThat(ended).isTrue();
         assertThat(capture.result(5, null).responseExcerpt()).containsExactly(1, 2);
     }
 
     @Test
-    void cancelsTheBodyWhenAbandonedEvenBeforeItsSubscription() {
+    void reportsEveryHeaderLineAsAPairWithItsNameInLowerCase() {
         ResponseCapture capture = new ResponseCapture(8);
-        BodySubscriber<Void> body = capture.apply(response());
+        BasicClassicHttpResponse response = new BasicClassicHttpResponse(204);
+        response.addHeader("Set-Cookie", "a=1");
+        response.addHeader("set-cookie", "b=2");
+        response.addHeader("X-Test-Only", "Mixed Case Value");
 
-        capture.abandon();
-        body.onSubscribe(subscription);
+        capture.responded(response);
 
-        assertThat(subscription.cancelled).isTrue();
-        assertThat(subscription.requested).isZero();
+        AttemptResult result = capture.result(5, null);
+        assertThat(result.statusCode()).isEqualTo(204);
+        assertThat(result.responseHeaders())
+                .containsExactly(
+                        List.of("set-cookie", "a=1"),
+                        List.of("set-cookie", "b=2"),
+                        List.of("x-test-only", "Mixed Case Value"));
     }
 
     @Test
-    void reportsEveryHeaderValueAsAPair() {
+    void hasNoResultBeforeTheResponseArrives() {
         ResponseCapture capture = new ResponseCapture(8);
-        capture.apply(response());
 
-        assertThat(capture.result(5, null).responseHeaders())
-                .containsExactly(List.of("set-cookie", "a=1"), List.of("set-cookie", "b=2"));
+        assertThat(capture.responded()).isFalse();
+        assertThatThrownBy(() -> capture.result(5, null)).isInstanceOf(IllegalStateException.class);
     }
 
-    private static ResponseInfo response() {
-        HttpHeaders headers = HttpHeaders.of(Map.of("set-cookie", List.of("a=1", "b=2")), (name, value) -> true);
-        return new ResponseInfo() {
-            @Override
-            public int statusCode() {
-                return 200;
-            }
+    /** Hands out at most the bytes asked for, and counts them. */
+    private static final class CountingBody extends InputStream {
 
-            @Override
-            public HttpHeaders headers() {
-                return headers;
-            }
+        private final byte[] bytes;
+        private int delivered;
 
-            @Override
-            public HttpClient.Version version() {
-                return HttpClient.Version.HTTP_1_1;
-            }
-        };
-    }
-
-    private static final class CountingSubscription implements Flow.Subscription {
-
-        long requested;
-        boolean cancelled;
-
-        @Override
-        public void request(long n) {
-            requested += n;
+        CountingBody(byte[] bytes) {
+            this.bytes = bytes;
         }
 
         @Override
-        public void cancel() {
-            cancelled = true;
+        public int read() {
+            return delivered < bytes.length ? bytes[delivered++] : -1;
+        }
+
+        @Override
+        public int read(byte[] target, int offset, int length) {
+            if (delivered == bytes.length) {
+                return -1;
+            }
+            int take = Math.min(length, bytes.length - delivered);
+            System.arraycopy(bytes, delivered, target, offset, take);
+            delivered += take;
+            return take;
         }
     }
 }

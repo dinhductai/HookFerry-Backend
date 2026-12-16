@@ -7,22 +7,22 @@ import static com.github.tomakehurst.wiremock.client.WireMock.post;
 import static com.github.tomakehurst.wiremock.client.WireMock.urlEqualTo;
 import static com.github.tomakehurst.wiremock.core.WireMockConfiguration.wireMockConfig;
 import static org.assertj.core.api.Assertions.assertThat;
-import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.awaitility.Awaitility.await;
 
 import com.github.tomakehurst.wiremock.http.Fault;
 import com.github.tomakehurst.wiremock.junit5.WireMockExtension;
 import com.github.tomakehurst.wiremock.verification.LoggedRequest;
 import io.github.dinhductai.hookferry.delivery.dispatch.OutgoingHeaders.Header;
+import java.net.InetAddress;
 import java.net.ServerSocket;
 import java.net.URI;
 import java.time.Duration;
 import java.util.Arrays;
 import java.util.List;
-import java.util.Properties;
 import java.util.Random;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
+import org.apache.hc.client5.http.DnsResolver;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.RegisterExtension;
@@ -40,6 +40,23 @@ class WebhookSenderIntegrationTest {
             .options(wireMockConfig().bindAddress("127.0.0.1").dynamicPort().dynamicHttpsPort())
             .build();
 
+    /**
+     * WireMock listens on 127.0.0.1 only. The system resolver may also answer ::1 for localhost, and the client tries
+     * the next address after any failure to connect, a refused TLS handshake included, so it would report the last
+     * address's failure. Resolving localhost to 127.0.0.1 alone keeps every test about one address on every machine.
+     */
+    static final DnsResolver LOCALHOST_IPV4 = new DnsResolver() {
+        @Override
+        public InetAddress[] resolve(String host) throws java.net.UnknownHostException {
+            return new InetAddress[] {InetAddress.getByAddress(host, new byte[] {127, 0, 0, 1})};
+        }
+
+        @Override
+        public String resolveCanonicalHostname(String host) {
+            return host;
+        }
+    };
+
     private static final Duration DEADLINE = Duration.ofSeconds(1);
     private static final List<Header> HEADERS = List.of(
             new Header("Content-Type", "application/octet-stream"),
@@ -47,7 +64,7 @@ class WebhookSenderIntegrationTest {
             new Header("X-Test-Only", "second"),
             new Header("X-HookFerry-Attempt", "1"));
 
-    private final WebhookSender sender = new WebhookSender(Duration.ofMillis(500), DEADLINE);
+    private final WebhookSender sender = new WebhookSender(Duration.ofMillis(500), DEADLINE, LOCALHOST_IPV4);
 
     @AfterEach
     void closeTheClient() {
@@ -76,7 +93,7 @@ class WebhookSenderIntegrationTest {
     }
 
     @Test
-    void writesHttp11WithNoHeaderBeyondTheGivenOnesAndTheClientsOwnThree() throws Exception {
+    void writesHttp11WithNoHeaderBeyondTheGivenOnesAndTheClientsOwnFour() throws Exception {
         try (RawHttpServer raw = new RawHttpServer((server, in, out) -> {
             server.readRequest(in);
             RawHttpServer.write(out, "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n");
@@ -91,13 +108,20 @@ class WebhookSenderIntegrationTest {
                     .containsExactlyInAnyOrder(
                             "Content-Length",
                             "Host",
+                            "Connection",
                             "User-Agent",
                             "Content-Type",
                             "X-Test-Only",
                             "X-Test-Only",
                             "X-HookFerry-Attempt");
-            // The client keeps the order of one name's values, but writes different names in its own order.
-            assertThat(lines).containsSubsequence("X-Test-Only: first", "X-Test-Only: second");
+            // The given lines go first, in their own order; the client adds its own after them.
+            assertThat(lines.subList(1, 5))
+                    .containsExactly(
+                            "Content-Type: application/octet-stream",
+                            "X-Test-Only: first",
+                            "X-Test-Only: second",
+                            "X-HookFerry-Attempt: 1");
+            assertThat(lines).contains("Connection: keep-alive", "Content-Length: 2");
         }
     }
 
@@ -201,7 +225,7 @@ class WebhookSenderIntegrationTest {
 
     @Test
     void returnsOnceTheExcerptIsFullAndClosesTheConnectionWithoutAwaitingTheRest() throws Exception {
-        WebhookSender patient = new WebhookSender(Duration.ofSeconds(1), Duration.ofSeconds(10));
+        WebhookSender patient = new WebhookSender(Duration.ofSeconds(1), Duration.ofSeconds(10), LOCALHOST_IPV4);
         try (patient;
                 RawHttpServer raw = new RawHttpServer((server, in, out) -> {
                     server.readRequest(in);
@@ -238,7 +262,7 @@ class WebhookSenderIntegrationTest {
 
     @Test
     void cancelsTheExchangeWhenTheWorkerIsInterrupted() throws Exception {
-        WebhookSender patient = new WebhookSender(Duration.ofSeconds(1), Duration.ofSeconds(30));
+        WebhookSender patient = new WebhookSender(Duration.ofSeconds(1), Duration.ofSeconds(30), LOCALHOST_IPV4);
         try (patient;
                 RawHttpServer raw = new RawHttpServer((server, in, out) -> {
                     server.readRequest(in);
@@ -327,23 +351,6 @@ class WebhookSenderIntegrationTest {
 
         assertThat(result).isEqualTo(AttemptResult.blocked(ErrorDetail.UNSENDABLE_REQUEST));
         assertThat(DESTINATION.findAll(anyRequestedFor(anyUrl()))).isEmpty();
-    }
-
-    @ParameterizedTest
-    @ValueSource(strings = {WebhookSender.ALL_METHOD_RETRY, WebhookSender.NO_HOSTNAME_VERIFICATION})
-    void refusesJvmSettingsThatWouldRepeatPostsOrSkipHostNameChecks(String setting) {
-        for (String on : List.of("", "true", "TRUE")) {
-            Properties system = new Properties();
-            system.setProperty(setting, on);
-
-            assertThatThrownBy(() -> WebhookSender.requireSafeClientSettings(system))
-                    .isInstanceOf(IllegalStateException.class)
-                    .hasMessageContaining(setting);
-        }
-        Properties off = new Properties();
-        off.setProperty(setting, "false");
-        WebhookSender.requireSafeClientSettings(off);
-        WebhookSender.requireSafeClientSettings(new Properties());
     }
 
     private static URI destination(String pathAndQuery) {

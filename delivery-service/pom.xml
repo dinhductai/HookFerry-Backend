@@ -52,6 +52,12 @@
             <groupId>org.springframework.boot</groupId>
             <artifactId>spring-boot-starter-rabbitmq</artifactId>
         </dependency>
+        <!-- Sends attempts (M1-6, K3): its DNS resolver hook lets Delivery check every address it connects to. The
+             version comes from Spring Boot's dependency management. -->
+        <dependency>
+            <groupId>org.apache.httpcomponents.client5</groupId>
+            <artifactId>httpclient5</artifactId>
+        </dependency>
         <!-- The OpenAPI description of the query API at /v3/api-docs (S9); no Swagger UI. -->
         <dependency>
             <groupId>org.springdoc</groupId>

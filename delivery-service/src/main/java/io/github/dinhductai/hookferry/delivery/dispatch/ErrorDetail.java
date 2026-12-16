@@ -15,6 +15,11 @@ enum ErrorDetail {
     USER_INFO_NOT_ALLOWED,
     /** The destination's host is not on the allow-list. */
     HOST_NOT_ALLOWED,
+    /**
+     * An address of the destination's host, or the IP literal itself, is one the SSRF guard does not allow (M1-6):
+     * checked when the attempt resolves the host, before any connection.
+     */
+    DESTINATION_BLOCKED,
     /** A stored header cannot be sent unchanged: its name is no token, or its value holds a character beyond ASCII. */
     UNSENDABLE_HEADER,
     /** The HTTP client refused to build or start the request. */
@@ -27,7 +32,9 @@ enum ErrorDetail {
     RESPONSE_TIMEOUT,
 
     // CONNECTION_ERROR
-    /** The connection could not be opened: refused, unreachable or not resolved. */
+    /** The destination's host has no address: DNS answered no record, or could not be asked (M1-6). */
+    DNS_FAILED,
+    /** The connection could not be opened: refused or unreachable. */
     CONNECT_FAILED,
     /** The TLS handshake failed, for example on an untrusted certificate or a wrong host name. */
     TLS_FAILED,

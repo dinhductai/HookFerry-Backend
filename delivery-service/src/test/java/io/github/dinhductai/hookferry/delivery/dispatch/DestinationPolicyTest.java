@@ -106,10 +106,14 @@ class DestinationPolicyTest {
     }
 
     @Test
-    void refusesAnEmptyAllowList() {
-        assertThatThrownBy(() -> new DestinationPolicy(List.of()))
-                .isInstanceOf(IllegalStateException.class)
-                .hasMessageContaining("HOOKFERRY_DELIVERY_ALLOWED_HOSTS");
+    void allowsAnyHostWithAnEmptyListButStillChecksTheShape() {
+        DestinationPolicy anyHost = new DestinationPolicy(List.of());
+
+        assertThat(anyHost.check("https://hooks.example.com/in?x=1")).isInstanceOf(Allowed.class);
+        assertThat(anyHost.check("http://127.0.0.1:8099/")).isInstanceOf(Allowed.class);
+        assertThat(anyHost.check("ftp://hooks.example.com/")).isEqualTo(new Refused(ErrorDetail.UNSUPPORTED_SCHEME));
+        assertThat(anyHost.check("http://user:secret@hooks.example.com/"))
+                .isEqualTo(new Refused(ErrorDetail.USER_INFO_NOT_ALLOWED));
     }
 
     @Test

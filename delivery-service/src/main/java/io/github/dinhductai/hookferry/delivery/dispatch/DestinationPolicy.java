@@ -9,13 +9,14 @@ import java.util.stream.Collectors;
 import org.jspecify.annotations.Nullable;
 
 /**
- * The skeleton's destination check: an attempt may call only an absolute {@code http} or {@code https} URI without
- * user information, whose host is one of {@code HOOKFERRY_DELIVERY_ALLOWED_HOSTS}. Hosts match exactly, ignoring case:
- * no wildcard, suffix or substring, so {@code localhost.example.com}, {@code 127.0.0.1} and {@code localhost.} are not
- * {@code localhost}. The check runs before any network activity.
+ * The destination's shape, checked before any network activity: an attempt may call only an absolute {@code http} or
+ * {@code https} URI without user information. If {@code HOOKFERRY_DELIVERY_ALLOWED_HOSTS} lists hosts, the URI's host
+ * must also be one of them, matched exactly, ignoring case: no wildcard, suffix or substring, so
+ * {@code localhost.example.com}, {@code 127.0.0.1} and {@code localhost.} are not {@code localhost}. An empty list, the
+ * default since M1-6, allows any host.
  *
- * <p>It compares names, not addresses: a listed name resolves to whatever DNS answers. The full SSRF guard, which
- * checks every resolved address, replaces it in M1-6.
+ * <p>It compares names only. The addresses a host resolves to are checked by {@link DestinationGuard} when the attempt
+ * connects, for listed hosts too: the list is the skeleton's mode kept as a rollback and an extra restriction.
  */
 final class DestinationPolicy {
 
@@ -25,14 +26,11 @@ final class DestinationPolicy {
     private final Set<String> allowedHosts;
 
     /**
-     * @param allowedHosts host names or IP literals, IPv6 in brackets; never a wildcard, port, path or user
-     * @throws IllegalStateException if the list is empty or an entry is not a plain host
+     * @param allowedHosts host names or IP literals, IPv6 in brackets; never a wildcard, port, path or user. Empty
+     *     allows any host.
+     * @throws IllegalStateException if an entry is not a plain host
      */
     DestinationPolicy(Collection<String> allowedHosts) {
-        if (allowedHosts.isEmpty()) {
-            throw new IllegalStateException(
-                    "hookferry.dispatcher.allowed-hosts (HOOKFERRY_DELIVERY_ALLOWED_HOSTS) names no host");
-        }
         this.allowedHosts =
                 allowedHosts.stream().map(DestinationPolicy::requirePlainHost).collect(Collectors.toUnmodifiableSet());
     }
@@ -62,7 +60,7 @@ final class DestinationPolicy {
         if (uri.getHost() == null || uri.getPort() == 0 || uri.getPort() > MAX_PORT) {
             return new Refused(ErrorDetail.INVALID_DESTINATION);
         }
-        if (!allowedHosts.contains(normalise(uri.getHost()))) {
+        if (!allowedHosts.isEmpty() && !allowedHosts.contains(normalise(uri.getHost()))) {
             return new Refused(ErrorDetail.HOST_NOT_ALLOWED);
         }
         return new Allowed(uri);

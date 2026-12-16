@@ -38,3 +38,6 @@ hookferry:
   dispatcher:
     # Only the dispatcher tests start the workers and recovery, against their own WireMock.
     auto-startup: false
+    # That WireMock listens on 127.0.0.1, a loopback address the SSRF guard blocks by default. The guard's own tests
+    # build it with the setting off.
+    allow-private-destinations: true

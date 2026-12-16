@@ -125,7 +125,7 @@ final class OutgoingHeaders {
     }
 
     /**
-     * Visible ASCII, spaces and tabs only. The JDK client writes header lines as ASCII, so any other character would
+     * Visible ASCII, spaces and tabs only. HTTP/1.1 header lines are written as ASCII, so any other character would
      * reach the destination changed; control characters would split the line.
      */
     private static boolean isSendableValue(String value) {

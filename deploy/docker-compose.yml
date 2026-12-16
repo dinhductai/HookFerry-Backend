@@ -221,9 +221,11 @@ services:
       # fetched from Keycloak on the default network.
       HOOKFERRY_ISSUER_URI: http://hookferry.localhost:${HOOKFERRY_DASHBOARD_PORT:-8080}/auth/realms/hookferry
       HOOKFERRY_JWK_SET_URI: http://keycloak:8080/auth/realms/hookferry/protocol/openid-connect/certs
-      # The hosts deliveries may go to. localhost, the service's own default, reaches nothing from a container, so
-      # an install that does not set it refuses every delivery instead of sending anywhere.
-      HOOKFERRY_DELIVERY_ALLOWED_HOSTS: ${HOOKFERRY_DELIVERY_ALLOWED_HOSTS:-localhost}
+      # Optional since M1-6: if set, the only hosts deliveries may go to, each still checked by the SSRF guard; empty
+      # allows any host the guard allows.
+      HOOKFERRY_DELIVERY_ALLOWED_HOSTS: ${HOOKFERRY_DELIVERY_ALLOWED_HOSTS:-}
+      # The SSRF guard blocks loopback, private, shared and link-local addresses unless this is true (M1-6).
+      HOOKFERRY_ALLOW_PRIVATE_DESTINATIONS: ${HOOKFERRY_ALLOW_PRIVATE_DESTINATIONS:-false}
     # The default network only: the edge reaches Delivery's query API through the BFF (M1-1).
     depends_on:
       postgres:

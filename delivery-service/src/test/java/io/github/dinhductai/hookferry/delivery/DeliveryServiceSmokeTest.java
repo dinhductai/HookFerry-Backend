@@ -104,7 +104,10 @@ class DeliveryServiceSmokeTest {
         assertThat(dispatcher.recoveryInterval()).isEqualTo(Duration.ofSeconds(15));
         assertThat(dispatcher.missingDestinationDelay()).isEqualTo(Duration.ofSeconds(60));
         assertThat(dispatcher.shutdownTimeout()).isEqualTo(Duration.ofSeconds(15));
-        assertThat(dispatcher.allowedHosts()).isEqualTo(List.of("localhost"));
+        assertThat(dispatcher.allowedHosts()).isEmpty();
+        // The test profile allows private destinations for the dispatcher tests' WireMock; the service's default is
+        // off.
+        assertThat(dispatcher.allowPrivateDestinations()).isTrue();
     }
 
     private HttpResponse<String> get(String path) throws Exception {
