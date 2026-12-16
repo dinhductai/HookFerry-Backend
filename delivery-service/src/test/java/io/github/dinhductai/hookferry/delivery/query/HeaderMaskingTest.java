@@ -3,6 +3,7 @@ package io.github.dinhductai.hookferry.delivery.query;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import java.util.List;
+import java.util.Set;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
@@ -82,12 +83,14 @@ class HeaderMaskingTest {
 
     @Test
     void keepsEveryLineInOrderWithDuplicatesAndTheNamesAsReceived() {
-        List<HeaderLine> masked = HeaderMasking.mask(List.of(
-                List.of("X-Test-Only", "first"),
-                List.of("set-cookie", "a=test-only"),
-                List.of("Authorization", "Bearer test-only-secret"),
-                List.of("set-cookie", "b=test-only"),
-                List.of("X-Test-Only", "second")));
+        List<HeaderLine> masked = HeaderMasking.mask(
+                List.of(
+                        List.of("X-Test-Only", "first"),
+                        List.of("set-cookie", "a=test-only"),
+                        List.of("Authorization", "Bearer test-only-secret"),
+                        List.of("set-cookie", "b=test-only"),
+                        List.of("X-Test-Only", "second")),
+                Set.of());
 
         assertThat(masked)
                 .containsExactly(
@@ -102,7 +105,7 @@ class HeaderMaskingTest {
     void neverChangesTheStoredLines() {
         List<String> stored = List.of("Authorization", "Bearer test-only-secret");
 
-        HeaderMasking.mask(List.of(stored));
+        HeaderMasking.mask(List.of(stored), Set.of());
 
         assertThat(stored).containsExactly("Authorization", "Bearer test-only-secret");
     }
@@ -112,5 +115,26 @@ class HeaderMaskingTest {
         assertThat(new HeaderLine("X-Test-Only", "test-only-value").toString())
                 .contains("X-Test-Only")
                 .doesNotContain("test-only-value");
+    }
+
+    @Test
+    void masksAHeaderTheAdministratorListedWhateverItsCase() {
+        Set<String> listed = Set.of("x-shop-id");
+
+        assertThat(HeaderMasking.maskValue("X-Shop-Id", "test-only-shop", listed))
+                .isEqualTo("***");
+        assertThat(HeaderMasking.maskValue("X-SHOP-ID", "test-only-shop", listed))
+                .isEqualTo("***");
+        assertThat(HeaderMasking.maskValue("X-Shop-Ids", "kept", listed)).isEqualTo("kept");
+        assertThat(HeaderMasking.maskValue("X-Shop-Id", "", listed)).isEmpty();
+        assertThat(HeaderMasking.maskValue("X-Shop-Id", "kept"))
+                .as("not listed")
+                .isEqualTo("kept");
+    }
+
+    @Test
+    void unmasksNothingButCopiesTheLinesInOrderForTheReveal() {
+        assertThat(HeaderMasking.unmasked(List.of(List.of("Authorization", "Bearer test-only"), List.of("A", ""))))
+                .containsExactly(new HeaderLine("Authorization", "Bearer test-only"), new HeaderLine("A", ""));
     }
 }

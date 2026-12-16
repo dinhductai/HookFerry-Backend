@@ -9,6 +9,7 @@ import io.github.dinhductai.hookferry.delivery.query.EventQueryStore.EventSnapsh
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.List;
+import java.util.Set;
 import java.util.UUID;
 import org.junit.jupiter.api.Test;
 
@@ -80,6 +81,66 @@ class EventQueriesTest {
     }
 
     @Test
+    void masksTheAdministratorsHeadersInRequestsAndResponses() {
+        EventSnapshot snapshot = new EventSnapshot(
+                event(List.of(List.of("X-Shop-Id", "test-only-shop"), List.of("X-Other", "kept")), null),
+                List.of(run(OLDER, "SUCCEEDED")),
+                List.of(attempt(OLDER, 1, "SUCCEEDED", List.of(List.of("x-shop-id", "test-only-reply")), new byte[0])));
+
+        EventDetail detail = EventQueries.detailOf(snapshot, Set.of("x-shop-id"));
+
+        assertThat(detail.headers())
+                .containsExactly(new HeaderLine("X-Shop-Id", "***"), new HeaderLine("X-Other", "kept"));
+        assertThat(detail.runs().getFirst().attempts().getFirst().responseHeaders())
+                .containsExactly(new HeaderLine("x-shop-id", "***"));
+    }
+
+    @Test
+    void revealsEveryHeaderTheQueryStringAndEachResponsesHeadersExactlyAsStored() {
+        List<List<String>> headers = List.of(
+                List.of("Authorization", "Bearer test-only-secret"),
+                List.of("Cookie", "sid=test-only-cookie"),
+                List.of("X-Test-Only", "kept"));
+        EventSnapshot snapshot = new EventSnapshot(
+                event(headers, "token=test-only-query&page=2"),
+                List.of(run(NEWER, "IN_PROGRESS"), run(OLDER, "SUCCEEDED")),
+                List.of(
+                        attempt(NEWER, 1, null, null, null),
+                        attempt(OLDER, 1, "INTERRUPTED", null, null),
+                        attempt(
+                                OLDER,
+                                2,
+                                "SUCCEEDED",
+                                List.of(List.of("set-cookie", "s=test-only-reply")),
+                                "ok".getBytes(StandardCharsets.UTF_8))));
+
+        RevealedEvent revealed = EventQueries.revealedOf(snapshot);
+
+        assertThat(revealed.eventId()).isEqualTo(snapshot.event().eventId());
+        assertThat(revealed.headers())
+                .containsExactly(
+                        new HeaderLine("Authorization", "Bearer test-only-secret"),
+                        new HeaderLine("Cookie", "sid=test-only-cookie"),
+                        new HeaderLine("X-Test-Only", "kept"));
+        assertThat(revealed.queryString()).isEqualTo("token=test-only-query&page=2");
+        assertThat(revealed.attempts())
+                .as("only attempts that received a response")
+                .containsExactly(new RevealedEvent.RevealedAttempt(
+                        OLDER, 2, List.of(new HeaderLine("set-cookie", "s=test-only-reply"))));
+    }
+
+    @Test
+    void revealsNoQueryStringWhenTheRequestHadNone() {
+        EventSnapshot snapshot = new EventSnapshot(event(List.of(), null), List.of(), List.of());
+
+        RevealedEvent revealed = EventQueries.revealedOf(snapshot);
+
+        assertThat(revealed.queryString()).isNull();
+        assertThat(revealed.headers()).isEmpty();
+        assertThat(revealed.attempts()).isEmpty();
+    }
+
+    @Test
     void keepsARunWithoutAttemptsAndAnEmptyExcerpt() {
         EventSnapshot snapshot = new EventSnapshot(
                 new StoredEvent(
@@ -106,6 +167,22 @@ class EventQueriesTest {
         AttemptDetail failed = detail.runs().get(1).attempts().getFirst();
         assertThat(failed.responseHeaders()).isEmpty();
         assertThat(failed.responseExcerpt()).isEqualTo(new EncodedBytes("utf-8", "", 0));
+    }
+
+    private static StoredEvent event(List<List<String>> headers, String queryString) {
+        return new StoredEvent(
+                UUID.randomUUID(),
+                UUID.randomUUID(),
+                null,
+                T0,
+                "test-correlation_reveal",
+                null,
+                queryString,
+                headers,
+                null,
+                new byte[0],
+                0,
+                "e3");
     }
 
     private static StoredRun run(UUID runId, String status) {

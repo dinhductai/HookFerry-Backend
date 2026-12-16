@@ -20,8 +20,11 @@ import java.util.regex.Pattern;
  *   <li>carries cookies: {@code Cookie}, {@code Set-Cookie}, {@code Cookie2}, {@code Set-Cookie2};
  *   <li>holds a URL, which may carry credentials in its user information, path or query: {@code Location},
  *       {@code Content-Location}, {@code Referer}, {@code Link}, {@code Refresh};
- *   <li>has a name with a sensitive keyword ({@link SensitiveNames}).
+ *   <li>has a name with a sensitive keyword ({@link SensitiveNames});
+ *   <li>is one the administrator listed in {@code HOOKFERRY_MASKED_HEADERS} (M1-7).
  * </ul>
+ *
+ * <p>The operator sees the values only through the reveal action ({@code POST .../reveal}), which answers them unmasked.
  *
  * <p>An empty value stays empty: there is nothing to hide. Secrets in the values of other headers are not recognised.
  */
@@ -49,17 +52,31 @@ final class HeaderMasking {
 
     private HeaderMasking() {}
 
-    /** @param stored header lines as {@code [name, value]}, as stored */
-    static List<HeaderLine> mask(List<List<String>> stored) {
+    /**
+     * @param stored header lines as {@code [name, value]}, as stored
+     * @param listed the administrator's header names, in lower case
+     */
+    static List<HeaderLine> mask(List<List<String>> stored, Set<String> listed) {
         List<HeaderLine> lines = new ArrayList<>(stored.size());
         for (List<String> line : stored) {
             String name = line.get(0);
-            lines.add(new HeaderLine(name, maskValue(name, line.get(1))));
+            lines.add(new HeaderLine(name, maskValue(name, line.get(1), listed)));
         }
         return List.copyOf(lines);
     }
 
+    /** The lines as stored, unmasked: for the reveal action only. */
+    static List<HeaderLine> unmasked(List<List<String>> stored) {
+        return stored.stream()
+                .map(line -> new HeaderLine(line.get(0), line.get(1)))
+                .toList();
+    }
+
     static String maskValue(String name, String value) {
+        return maskValue(name, value, Set.of());
+    }
+
+    static String maskValue(String name, String value, Set<String> listed) {
         if (value.isEmpty()) {
             return value;
         }
@@ -67,7 +84,7 @@ final class HeaderMasking {
         if (AUTHORIZATION.contains(lowerCase)) {
             return maskCredentials(value);
         }
-        if (ALWAYS_MASKED.contains(lowerCase) || SensitiveNames.isSensitiveHeader(name)) {
+        if (ALWAYS_MASKED.contains(lowerCase) || listed.contains(lowerCase) || SensitiveNames.isSensitiveHeader(name)) {
             return MASK;
         }
         return value;

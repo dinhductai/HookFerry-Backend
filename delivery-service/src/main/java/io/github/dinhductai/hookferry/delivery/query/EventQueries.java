@@ -9,6 +9,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 import org.springframework.stereotype.Service;
 
@@ -20,9 +21,11 @@ import org.springframework.stereotype.Service;
 public class EventQueries {
 
     private final EventQueryStore store;
+    private final Set<String> listedHeaders;
 
-    EventQueries(EventQueryStore store) {
+    EventQueries(EventQueryStore store, QueryProperties properties) {
         this.store = store;
+        this.listedHeaders = properties.maskedHeaderNames();
     }
 
     public EventList latest(int limit) {
@@ -30,15 +33,38 @@ public class EventQueries {
     }
 
     public Optional<EventDetail> detail(UUID eventId) {
-        return store.snapshot(eventId).map(EventQueries::detailOf);
+        return store.snapshot(eventId).map(snapshot -> detailOf(snapshot, listedHeaders));
+    }
+
+    /** The values {@link #detail} masks, unmasked (FR-50): the caller logs who asked. */
+    public Optional<RevealedEvent> reveal(UUID eventId) {
+        return store.snapshot(eventId).map(EventQueries::revealedOf);
+    }
+
+    static RevealedEvent revealedOf(EventSnapshot snapshot) {
+        List<RevealedEvent.RevealedAttempt> attempts = new ArrayList<>();
+        for (StoredAttempt attempt : snapshot.attempts()) {
+            List<List<String>> responseHeaders = attempt.responseHeaders();
+            if (responseHeaders != null) {
+                attempts.add(new RevealedEvent.RevealedAttempt(
+                        attempt.runId(), attempt.attemptNumber(), HeaderMasking.unmasked(responseHeaders)));
+            }
+        }
+        StoredEvent event = snapshot.event();
+        return new RevealedEvent(
+                event.eventId(), HeaderMasking.unmasked(event.headers()), event.queryString(), List.copyOf(attempts));
     }
 
     static EventDetail detailOf(EventSnapshot snapshot) {
+        return detailOf(snapshot, Set.of());
+    }
+
+    static EventDetail detailOf(EventSnapshot snapshot, Set<String> listedHeaders) {
         Map<UUID, List<AttemptDetail>> attemptsByRun = new HashMap<>();
         for (StoredAttempt attempt : snapshot.attempts()) {
             attemptsByRun
                     .computeIfAbsent(attempt.runId(), run -> new ArrayList<>())
-                    .add(attemptOf(attempt));
+                    .add(attemptOf(attempt, listedHeaders));
         }
         List<RunDetail> runs = new ArrayList<>(snapshot.runs().size());
         for (StoredRun run : snapshot.runs()) {
@@ -61,14 +87,14 @@ public class EventQueries {
                 event.correlationId(),
                 event.sourceIp(),
                 event.contentType(),
-                HeaderMasking.mask(event.headers()),
+                HeaderMasking.mask(event.headers(), listedHeaders),
                 QueryStringMasking.mask(event.queryString()),
                 EncodedBytes.of(event.body()),
                 event.bodySha256(),
                 List.copyOf(runs));
     }
 
-    private static AttemptDetail attemptOf(StoredAttempt attempt) {
+    private static AttemptDetail attemptOf(StoredAttempt attempt, Set<String> listedHeaders) {
         List<List<String>> responseHeaders = attempt.responseHeaders();
         return new AttemptDetail(
                 attempt.attemptNumber(),
@@ -78,7 +104,7 @@ public class EventQueries {
                 attempt.statusCode(),
                 attempt.durationMillis(),
                 attempt.errorDetail(),
-                responseHeaders == null ? null : HeaderMasking.mask(responseHeaders),
+                responseHeaders == null ? null : HeaderMasking.mask(responseHeaders, listedHeaders),
                 EncodedBytes.ofNullable(attempt.responseExcerpt()));
     }
 }
