@@ -11,7 +11,7 @@ import tempfile
 from pathlib import Path
 from typing import Optional
 
-from . import (checks_auth, checks_dashboard_tokens, checks_edge, checks_flow, checks_infra, checks_login, checks_outages, checks_persistence,
+from . import (checks_auth, checks_dashboard_tokens, checks_edge, checks_flow, checks_infra, checks_login, checks_management, checks_outages, checks_persistence,
                checks_tokens)
 from .context import Abort, Context
 from .docker import Docker, DockerError, SecretInArgument
@@ -29,6 +29,8 @@ from .settings import Settings
 
 EXIT_PASSED, EXIT_FAILED, EXIT_REFUSED, EXIT_ENVIRONMENT = 0, 1, 2, 3
 BACKEND_SERVICES = ("management-service", "ingestion-service", "delivery-service", "bff-service", "keycloak")
+# HookFerry-Frontend's images, built from its pinned revision: the run's image name and the app's folder in apps/.
+FRONTEND_APPS = {"shell": "shell", "operations": "operations", "management-ui": "management"}
 START_TIMEOUT_SECONDS = 300
 FAILURES = (WaitTimeout, ConditionBroken, Abort, DockerError, SecretInArgument)
 
@@ -179,6 +181,7 @@ class Verification:
             "flow": lambda: checks_flow.run_flow_checks(self.ctx),
             "edge": lambda: checks_edge.run_edge_checks(self.ctx),
             "outages": lambda: checks_outages.run_outage_checks(self.ctx),
+            "management": lambda: checks_management.run_management_checks(self.ctx),
             "persistence": lambda: checks_persistence.check_persistence(self.ctx),
         }
         aborted = None
@@ -210,10 +213,11 @@ class Verification:
     def _build(self) -> dict[str, str]:
         self.report.section("build the images")
         built = {}
-        for app in ("shell", "operations"):
+        for app, folder in FRONTEND_APPS.items():
             ref = image_ref(app, self.run_id)
             self.docker.run(["build", "--label", f"{LABEL}={self.run_id}", "--tag", ref, "--file",
-                             str(self.frontend / "apps" / app / "Dockerfile"), str(self.frontend)], timeout_seconds=1200)
+                             str(self.frontend / "apps" / folder / "Dockerfile"), str(self.frontend)],
+                            timeout_seconds=1200)
             built[app] = ref
         self.stack.compose("build", *BACKEND_SERVICES, timeout_seconds=1800)
         for service in BACKEND_SERVICES:

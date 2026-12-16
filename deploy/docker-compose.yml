@@ -1,6 +1,6 @@
 # HookFerry: PostgreSQL and RabbitMQ, and in the app profile everything else, as an install runs it: the three
-# services, the BFF, the Shell, Operations, the Nginx edge in front of them, Keycloak (M1-2) and Redis (M1-3). Since
-# M1-4 every service needs Keycloak, so they are one stack: the auth profile is gone.
+# services, the BFF, the Shell, Operations, Management's UI (M1-5), the Nginx edge in front of them, Keycloak (M1-2)
+# and Redis (M1-3). Since M1-4 every service needs Keycloak, so they are one stack: the auth profile is gone.
 # During development, combine it with docker-compose.dev.yml; README.md lists the exact commands.
 # Secrets come from deploy/.env (git-ignored, created from .env.example). A missing value stops Compose.
 # Compose resolves the variables of every service, in every profile, before it merges the files: a value this file
@@ -41,9 +41,9 @@ x-service: &service
     start_period: 90s
     start_interval: 2s
 
-# The Nginx containers (the edge, the Shell and Operations): the image's unprivileged nginx user, no capabilities, a
-# read-only root with a small /tmp in memory for the pid and temporary files, and the edge network only. Nginx stops
-# gracefully on SIGQUIT, the image's stop signal, finishing the requests in progress for up to 15 s.
+# The Nginx containers (the edge, the Shell, Operations and Management's UI): the image's unprivileged nginx user, no
+# capabilities, a read-only root with a small /tmp in memory for the pid and temporary files, and the edge network only.
+# Nginx stops gracefully on SIGQUIT, the image's stop signal, finishing the requests in progress for up to 15 s.
 x-web: &web
   profiles: [app]
   restart: unless-stopped
@@ -280,8 +280,9 @@ services:
         condition: service_healthy
         required: false
 
-  # The Shell and Operations, from HookFerry-Frontend's images: built and tagged there (its README), each replaced on
-  # its own, never pulled or built here.
+  # The Shell, Operations and Management's UI (M1-5), from HookFerry-Frontend's images: built and tagged there (its
+  # README), each replaced on its own, never pulled or built here. Management's UI is hookferry-management-ui:
+  # hookferry-management is the Management service above.
   shell:
     <<: *web
     image: ${HOOKFERRY_SHELL_IMAGE:-hookferry-shell:local}
@@ -299,6 +300,16 @@ services:
     image: ${HOOKFERRY_OPERATIONS_IMAGE:-hookferry-operations:local}
     pull_policy: never
     mem_limit: ${HOOKFERRY_OPERATIONS_MEMORY:-64m}
+    healthcheck:
+      # Ready when it serves its remote entry.
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/remoteEntry.js"]
+      <<: *web-healthcheck
+
+  management-ui:
+    <<: *web
+    image: ${HOOKFERRY_MANAGEMENT_UI_IMAGE:-hookferry-management-ui:local}
+    pull_policy: never
+    mem_limit: ${HOOKFERRY_MANAGEMENT_UI_MEMORY:-64m}
     healthcheck:
       # Ready when it serves its remote entry.
       test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/remoteEntry.js"]
@@ -339,6 +350,8 @@ services:
       shell:
         condition: service_healthy
       operations:
+        condition: service_started
+      management-ui:
         condition: service_started
       ingestion-service:
         condition: service_started
@@ -477,10 +490,10 @@ services:
         condition: service_completed_successfully
 
 networks:
-  # PostgreSQL, RabbitMQ, Management and Delivery are on the default network only; the Shell and Operations on the edge
-  # network only; Ingestion and the BFF on both. Docker networks separate by membership only: containers on the same
-  # network can reach each other directly, whatever the edge routes (ADR 0005). Change the subnet if it collides with a
-  # network on this machine; the edge's address must lie in it and outside the ip_range.
+  # PostgreSQL, RabbitMQ, Management and Delivery are on the default network only; the Shell, Operations and
+  # Management's UI on the edge network only; Ingestion and the BFF on both. Docker networks separate by membership
+  # only: containers on the same network can reach each other directly, whatever the edge routes (ADR 0005). Change the
+  # subnet if it collides with a network on this machine; the edge's address must lie in it and outside the ip_range.
   edge:
     ipam:
       config:

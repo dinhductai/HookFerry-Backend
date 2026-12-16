@@ -31,7 +31,7 @@ SERVICE_DOCKERFILES = (
 )
 # Keycloak's image (M1-2): its build and run stages use the same base image.
 KEYCLOAK_DOCKERFILE = "deploy/keycloak/Dockerfile"
-FRONTEND_DOCKERFILES = ("apps/shell/Dockerfile", "apps/operations/Dockerfile")
+FRONTEND_DOCKERFILES = ("apps/shell/Dockerfile", "apps/operations/Dockerfile", "apps/management/Dockerfile")
 
 
 @dataclass(frozen=True)

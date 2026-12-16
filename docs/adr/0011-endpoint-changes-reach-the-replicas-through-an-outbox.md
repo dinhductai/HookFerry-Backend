@@ -15,7 +15,7 @@ Every change writes, in the same transaction, a row to Management's `change_outb
 
 - Publishing follows Ingestion's outbox rules: mandatory flag, publisher confirms, a row removed only after a positive confirm for a routed message, retries with a backoff from 1 s to 60 s, no transaction held while waiting for the broker.
 - The 60-second reconciliation stays, as the safety net for a lost message or a down broker.
-- A random **configuration epoch**, created with Management's database, travels with every internal answer. A consumer that sees another epoch replaces its whole copy instead of comparing versions.
+- A random **configuration epoch**, created with Management's database, travels with every internal answer. A consumer that sees another epoch replaces its whole copy instead of comparing versions. Every endpoint the new epoch does not list becomes a tombstone with `config_version` 0, since its version counted in the old epoch: an endpoint listed again later in the new epoch wins at any version. The pin bump's stack check M8 found this: Management serves its internal API before its development seed runs, so a replica could tombstone the seed endpoint and then ignore it at version 1.
 - The admin API is under `/api/management` on Management and at the same paths on the BFF, which relays a fixed list of routes with the shared relay. Each change sends the version it read in `If-Match` (`428` without, `412` when stale).
 - springdoc publishes the admin API's OpenAPI document; the internal API keeps its Markdown contract.
 

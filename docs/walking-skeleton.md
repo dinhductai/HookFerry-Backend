@@ -38,9 +38,9 @@ python deploy/verify/verify_stack.py run --frontend ../HookFerry-Frontend --evid
    - one of its eight ports (32100 to 32107) or its edge subnet (`172.31.252.0/28`) is in use, or another run holds them.
 
    `--port-base` and `--edge-subnet` choose others, so two runs can work side by side.
-2. Builds the seven images: the services, the BFF and Keycloak (M1-2) from this checkout, the Shell and Operations from the frontend checkout. Each is tagged `hookferry-<app>:verify-<run ID>`.
+2. Builds the eight images: the services, the BFF and Keycloak (M1-2) from this checkout, the Shell, Operations and Management's UI (M1-5) from the frontend checkout. Each is tagged `hookferry-<app>:verify-<run ID>`.
 3. Starts them, with the `app` profile (Keycloak and Redis included since M1-4), in its own Compose project, `hookferry-verify-<run ID>`, with generated secrets. They reach Compose through a temporary env file (mode 0600) outside both checkouts, never through an argument, and are never printed.
-4. Runs six phases, `--phases` choosing a subset:
+4. Runs seven phases, `--phases` choosing a subset:
 
 | Phase | Checks |
 | --- | --- |
@@ -49,6 +49,7 @@ python deploy/verify/verify_stack.py run --frontend ../HookFerry-Frontend --evid
 | `flow` | S1–S15: the 15 steps below, read from the stored data by event ID and Broker Message ID. T1: one correlation ID through the edge, Ingestion and Delivery. T2: the dashboard's two query routes through the edge and the BFF to Delivery, one correlation ID in the edge's and the BFF's logs (M1-1) |
 | `edge` | E1–E8: the edge's routing, limits, framing, forwarding and logs, over raw sockets; since M1-3 the BFF's 401, 403 and 404 behind `/api/`, and pages sent from `localhost` and `127.0.0.1` to `hookferry.localhost` |
 | `outages` | D1–D7: durable acceptance and recovery (section 6). D8: Delivery recreated at another address while the BFF keeps running; the BFF must reach it again without a restart, and the run records how long that took (M1-1). L9 (M1-3): Redis stopped, the API answers 503 and sign-in redirects with `session-store-unavailable` while a webhook is still accepted and delivered; Redis back, the old session is gone and sign-in works again. R7 (M1-4): Keycloak stopped, and a new session whose token is still valid keeps reading the dashboard API; then the three services restarted, so nothing is cached: they become healthy, the sync logs `TOKEN_UNAVAILABLE`, and a webhook is accepted and delivered; Keycloak back, both syncs succeed again |
+| `management` | M1–M8 (M1-5), as the operator through the edge and the BFF, with the session, the CSRF token and `If-Match`. M1: the admin API answers 401 without a session, 403 `csrf-token-invalid` without the CSRF token, 428 without `If-Match`, 412 to a stale version, and 403 to a user without the role. M2: a new endpoint's token is accepted at Ingestion within 5 s (the time is recorded), and its event delivered. M3: after `rotate-token`, the new token is accepted and the old one refused with 404, each within 5 s. M4: an endpoint whose destination answers after 6 s gets more events than Delivery's four workers; disabled, its token gets 404 within 5 s, its queued runs end `CANCELLED` with `ENDPOINT_DISABLED`, shown by Delivery's query API, and the runs already sent finish; enabled, it is accepted again. M5: likewise, a destination change cancels the queued runs as `DESTINATION_CHANGED`, the runs in progress finish, and a new event reaches the new destination. M6: with both consumers' queues unbound from `hookferry.config`, a disable still reaches Ingestion through reconciliation within 75 s; bound again, a change propagates within 5 s. M7: a deleted endpoint gets 404 at Ingestion and `endpoint-not-found`; a deleted project leaves the list. M8: Management stopped, its database dropped and created again as the init script does, Management started: a new configuration epoch, an endpoint it no longer has refused at Ingestion, both replicas rebuilt from the new epoch (the phase waits for Delivery's own reconciliation too, so the persistence phase compares a settled stack) with that endpoint a tombstone at `config_version` 0, and the development seed's endpoint accepted and delivered again. Every ingest token is registered as a secret when read |
 | `persistence` | I12: `down` and `up` on the same volumes keep every row, compared by identifier: databases, roles, the endpoint, events with the SHA-256 of their stored bodies, outbox records, processed messages, runs and attempts, plus the broker's vhosts, users and queues. A message accepted while Delivery was stopped waits in the queue across `down` and `up`; afterwards it is consumed under the same Broker Message ID. Keycloak's realms, accounts and clients (a client secret by its SHA-256) are kept too, and the install script changes nothing (A7) |
 
 5. Scans every container's log and its own output for the secrets, the token and two markers (X2, X3).
@@ -97,7 +98,7 @@ DEMO_ID=$(date -u +%Y%m%dt%H%M%S)-$(openssl rand -hex 3); echo "demonstration $D
 ```bash
 DEMO_PROJECT=hookferry-demo-$DEMO_ID DEMO_TAG=demo-$DEMO_ID DEMO_ENV=deploy/.env.demo-$DEMO_ID
 DEMO_PORT=32300 DEMO_NET=172.31.251    # ports 32300-32307, edge subnet 172.31.251.0/28: change them if refused
-DEMO_APPS="shell operations management ingestion delivery bff keycloak"    # every image Compose runs: each gets the demo's tag
+DEMO_APPS="shell operations management-ui management ingestion delivery bff keycloak"    # every image Compose runs: each gets the demo's tag
 DEMO_CONTEXT=$(docker context show)
 demo_docker() (
   unset DOCKER_HOST $(compgen -e | grep '^COMPOSE_') \
@@ -127,7 +128,7 @@ demo_install() (
 
 A Docker command that fails counts as a reason to stop, never as "nothing found".
 
-`demo_create` writes the env file with the shell's `noclobber` set, so it never overwrites one. The file is `.env.example` with every empty value generated, plus the demonstration's ports, subnet and image tags: one `HOOKFERRY_<APP>_IMAGE` for each image in `DEMO_APPS`. An image Compose runs that the list misses would get its default tag, such as `hookferry-bff:local`, and the demonstration would build over an image of that name. It is git-ignored, never printed, and created with mode 0600 where the file system has POSIX modes (Windows shows 644). Then it builds the Shell and Operations from the frontend checkout, and starts everything: `demo up` builds the images of the three services, the BFF and Keycloak, and returns when every container is healthy. Last, `demo_install` runs `deploy/keycloak/install.sh`, which sets the service accounts' secrets in Keycloak (M1-4): until then the services' configuration sync fails with `TOKEN_UNAVAILABLE`. It prints the one-time passwords of `hookferry-admin` and `operator` once, to that terminal.
+`demo_create` writes the env file with the shell's `noclobber` set, so it never overwrites one. The file is `.env.example` with every empty value generated, plus the demonstration's ports, subnet and image tags: one `HOOKFERRY_<APP>_IMAGE` for each image in `DEMO_APPS`. An image Compose runs that the list misses would get its default tag, such as `hookferry-bff:local`, and the demonstration would build over an image of that name. It is git-ignored, never printed, and created with mode 0600 where the file system has POSIX modes (Windows shows 644). Then it builds the Shell, Operations and Management's UI from the frontend checkout, and starts everything: `demo up` builds the images of the three services, the BFF and Keycloak, and returns when every container is healthy. Last, `demo_install` runs `deploy/keycloak/install.sh`, which sets the service accounts' secrets in Keycloak (M1-4): until then the services' configuration sync fails with `TOKEN_UNAVAILABLE`. It prints the one-time passwords of `hookferry-admin` and `operator` once, to that terminal.
 
 ```bash
 demo_refusals() {
@@ -174,12 +175,12 @@ demo_create() {
         "HOOKFERRY_EDGE_SUBNET=$DEMO_NET.0/28" "HOOKFERRY_EDGE_IP_RANGE=$DEMO_NET.8/29" \
         "HOOKFERRY_EDGE_ADDRESS=$DEMO_NET.2"
       for app in $DEMO_APPS; do
-        printf 'HOOKFERRY_%s_IMAGE=hookferry-%s:%s\n' "$(echo "$app" | tr a-z A-Z)" "$app" "$DEMO_TAG"
+        printf 'HOOKFERRY_%s_IMAGE=hookferry-%s:%s\n' "$(echo "$app" | tr a-z- A-Z_)" "$app" "$DEMO_TAG"
       done
     } > "$DEMO_ENV"
   ) || return 1
-  for app in shell operations; do
-    demo_docker build --tag "hookferry-$app:$DEMO_TAG" --file "../HookFerry-Frontend/apps/$app/Dockerfile" \
+  for app in shell operations management-ui; do   # management-ui is built from apps/management (M1-5)
+    demo_docker build --tag "hookferry-$app:$DEMO_TAG" --file "../HookFerry-Frontend/apps/${app%-ui}/Dockerfile" \
       ../HookFerry-Frontend || return 1
   done
   demo up -d --wait && demo_install
@@ -354,6 +355,8 @@ Recorded on 4 Dec 2026, on Windows 11 with Docker Desktop (Engine 28.3.0, Compos
 **M1-3 frontend (6 Dec 2026, same machine, HookFerry-Frontend at the pinned `6bc6fc9`):** run `20261206t032528-6770b7`, 280 checks: 275 passed, 0 failed, 3 skipped (the same three), 2 manual. L10 passed: `/login` is the Shell's page, and the Shell's scripts sign in and out through the BFF with the CSRF header. In the built-in browser, against a disposable stack with this frontend: the sign-in through Keycloak's form, with its password change, returned to `/operations` with the events; scripts saw only the `XSRF-TOKEN` cookie and nothing in `localStorage` or `sessionStorage`; sign-out showed "You signed out", and the next sign-in asked for the password again.
 
 **M1-4 frontend (14 Dec 2026, same machine, HookFerry-Frontend at the pinned `7fb878c`):** run `20261214t131555-8c5d4e`, 314 checks: 308 passed, 1 failed, 3 skipped (the same three), 2 manual. The failure was R8 for Operations: the check read only the chunks the remote entry names, not the App chunk they import. With the check fixed, run `20261214t133759-5cf8ca` (`--phases auth`): 101 checks, 99 passed, 0 failed, 2 skipped; both R8 checks passed. What the code does after a session change, a 401 or a 403 is covered by HookFerry-Frontend's Vitest tests (ADR 0003), not checked in a browser here.
+
+**M1-5 pin bump (15 Dec 2026, same machine, HookFerry-Frontend at the pinned `970cc25`):** run `20261215t135042-40055e`, all seven phases: 346 checks, 341 passed, 0 failed, 3 skipped (the same three), 2 manual. Group M measured: a new token accepted after 1.0 s (M2); after a rotation the new token after 0.2 s and the old one refused at once (M3); with the notifications unrouted, the change applied by reconciliation after 16.5 s, and 0.5 s once bound again (M6); after Management's database was recreated, an endpoint it no longer has refused after 41.1 s (M8). Earlier runs of that day found two problems, both fixed in the same pull request: Management refused the test destination in the development file, which allowed it only to Delivery; and M8 failed once because a replica could tombstone the seed endpoint while Management served its internal API before its seed ran, then ignore the endpoint at version 1 (ADR 0011: a tombstone of a replaced replica now has `config_version` 0). The Management screens in a browser are not checked here: HookFerry-Frontend's Vitest tests cover them (its ADR 0004).
 
 **By hand (sections 3 to 6), on a third fresh project:**
 - `demo up -d --wait` returned in 50 s, with the images' build cache warm.

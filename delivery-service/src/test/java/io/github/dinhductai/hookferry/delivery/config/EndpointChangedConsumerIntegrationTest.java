@@ -186,7 +186,8 @@ class EndpointChangedConsumerIntegrationTest {
 
         publish(changed(A, 1));
 
-        await().atMost(WAIT).until(() -> status(B).equals("DELETED 1"));
+        // A tombstone of a replaced replica has config_version 0: its old version counted in the other epoch.
+        await().atMost(WAIT).until(() -> status(B).equals("DELETED 0"));
         assertThat(jdbc.sql("select epoch from config_epoch").query(UUID.class).single())
                 .isEqualTo(EPOCH_2);
     }

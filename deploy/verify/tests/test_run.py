@@ -11,6 +11,7 @@ from stackcheck.docker import Completed
 from stackcheck.poll import wait_until
 from stackcheck.run import (
     LABEL, LockHeld, RunLock, RunLockNotHeld, acquire_locks, cleanup, compare_snapshots, held_locks, image_ref,
+    image_variables,
     lock_paths, new_run_id, override_document, project_name, release_locks, remove_local_state, snapshot,
     validate_run_id,
 )
@@ -100,6 +101,12 @@ class IdentityTest(unittest.TestCase):
         for value in ("", "hookferry", "20261205t101500-3fa9c2 --all", "../x", "20261205T101500-3fa9c2"):
             with self.subTest(value=value), self.assertRaises(ValueError):
                 validate_run_id(value)
+
+    def test_every_app_image_has_its_compose_variable_and_management_ui_is_not_management(self):
+        variables = image_variables(RUN)
+        self.assertEqual(variables["HOOKFERRY_MANAGEMENT_IMAGE"], image_ref("management", RUN))
+        self.assertEqual(variables["HOOKFERRY_MANAGEMENT_UI_IMAGE"], image_ref("management-ui", RUN))
+        self.assertTrue(all(name.replace("_", "").isalnum() for name in variables))
 
     def test_the_override_labels_every_container_volume_network_and_built_image(self):
         document = override_document(RUN, ["postgres", "delivery-service"], ["delivery-service"])

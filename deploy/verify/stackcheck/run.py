@@ -25,7 +25,7 @@ LABEL = "io.github.dinhductai.hookferry.verify"
 COMPOSE_PROJECT_LABEL = "com.docker.compose.project"
 PROJECT_PREFIX = "hookferry-verify-"
 RUN_ID_PATTERN = re.compile(r"^\d{8}t\d{6}-[0-9a-f]{6}$")  # Compose project names are lower case
-APP_IMAGES = ("management", "ingestion", "delivery", "bff", "shell", "operations", "keycloak")
+APP_IMAGES = ("management", "ingestion", "delivery", "bff", "shell", "operations", "management-ui", "keycloak")
 STOP_TIMEOUT_SECONDS = 70  # the services' 60 s grace period, plus a margin
 
 
@@ -49,7 +49,7 @@ def image_ref(app: str, run_id: str) -> str:
 
 
 def image_variables(run_id: str) -> dict[str, str]:
-    return {f"HOOKFERRY_{app.upper()}_IMAGE": image_ref(app, run_id) for app in APP_IMAGES}
+    return {f"HOOKFERRY_{app.upper().replace('-', '_')}_IMAGE": image_ref(app, run_id) for app in APP_IMAGES}
 
 
 def override_document(run_id: str, services: Iterable[str], built: Iterable[str]) -> dict:
