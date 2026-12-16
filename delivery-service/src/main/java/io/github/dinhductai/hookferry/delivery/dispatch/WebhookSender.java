@@ -1,5 +1,6 @@
 package io.github.dinhductai.hookferry.delivery.dispatch;
 
+import io.github.dinhductai.hookferry.delivery.dispatch.DestinationGuard.DestinationBlockedException;
 import io.github.dinhductai.hookferry.delivery.dispatch.OutgoingHeaders.Header;
 import java.io.IOException;
 import java.io.InputStream;
@@ -10,6 +11,7 @@ import java.net.UnknownHostException;
 import java.time.Duration;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
@@ -35,6 +37,7 @@ import org.apache.hc.core5.http.io.entity.ByteArrayEntity;
 import org.apache.hc.core5.io.CloseMode;
 import org.apache.hc.core5.util.TimeValue;
 import org.apache.hc.core5.util.Timeout;
+import org.slf4j.MDC;
 
 /**
  * Sends one attempt's request with Apache HttpClient 5 (M1-6, K3), one client for the service: HTTP/1.1, no proxy,
@@ -134,7 +137,12 @@ final class WebhookSender implements AutoCloseable {
         }
         ResponseCapture capture = new ResponseCapture();
         long started = System.nanoTime();
+        Map<String, String> logContext = MDC.getCopyOfContextMap();
         Future<?> exchange = exchanges.submit(() -> {
+            // The guard logs a refusal on this thread: it carries the worker's correlation ID.
+            if (logContext != null) {
+                MDC.setContextMap(logContext);
+            }
             exchange(request, capture);
             return null;
         });
@@ -210,8 +218,9 @@ final class WebhookSender implements AutoCloseable {
                 AttemptResult.failed(AttemptOutcome.TIMEOUT, ErrorDetail.CONNECT_TIMEOUT, durationMillis);
             case SocketTimeoutException timeout ->
                 AttemptResult.failed(AttemptOutcome.TIMEOUT, ErrorDetail.RESPONSE_TIMEOUT, durationMillis);
+            case DestinationBlockedException blocked -> AttemptResult.blocked(ErrorDetail.DESTINATION_BLOCKED);
             case UnknownHostException unresolved ->
-                AttemptResult.failed(AttemptOutcome.CONNECTION_ERROR, ErrorDetail.CONNECT_FAILED, durationMillis);
+                AttemptResult.failed(AttemptOutcome.CONNECTION_ERROR, ErrorDetail.DNS_FAILED, durationMillis);
             case ConnectException refused ->
                 AttemptResult.failed(AttemptOutcome.CONNECTION_ERROR, ErrorDetail.CONNECT_FAILED, durationMillis);
             case IOException lost ->
