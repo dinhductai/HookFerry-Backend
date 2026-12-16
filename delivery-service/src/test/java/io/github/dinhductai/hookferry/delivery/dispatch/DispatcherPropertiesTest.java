@@ -57,6 +57,7 @@ class DispatcherPropertiesTest {
                         Duration.ofSeconds(60),
                         Duration.ofSeconds(15),
                         List.of("localhost"),
+                        false,
                         true))
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessageContaining("connect-timeout");
@@ -74,13 +75,14 @@ class DispatcherPropertiesTest {
                         Duration.ofSeconds(60),
                         Duration.ofSeconds(15),
                         List.of("localhost"),
+                        false,
                         true))
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessageContaining("recovery-interval");
     }
 
     @Test
-    void refusesAMissingDurationOrAnEmptyAllowList() {
+    void refusesAMissingDuration() {
         assertThatThrownBy(() -> new DispatcherProperties(
                         4,
                         null,
@@ -91,22 +93,29 @@ class DispatcherPropertiesTest {
                         Duration.ofSeconds(60),
                         Duration.ofSeconds(15),
                         List.of("localhost"),
+                        false,
                         true))
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessageContaining("poll-interval");
-        assertThatThrownBy(() -> new DispatcherProperties(
-                        4,
-                        Duration.ofMillis(250),
-                        Duration.ofSeconds(60),
-                        Duration.ofSeconds(5),
-                        Duration.ofSeconds(10),
-                        Duration.ofSeconds(15),
-                        Duration.ofSeconds(60),
-                        Duration.ofSeconds(15),
-                        List.of(),
-                        true))
-                .isInstanceOf(IllegalStateException.class)
-                .hasMessageContaining("HOOKFERRY_DELIVERY_ALLOWED_HOSTS");
+    }
+
+    @Test
+    void acceptsAnEmptyAllowListWithPrivateDestinationsOffByDefault() {
+        DispatcherProperties anyHost = new DispatcherProperties(
+                4,
+                Duration.ofMillis(250),
+                Duration.ofSeconds(60),
+                Duration.ofSeconds(5),
+                Duration.ofSeconds(10),
+                Duration.ofSeconds(15),
+                Duration.ofSeconds(60),
+                Duration.ofSeconds(15),
+                null,
+                false,
+                true);
+
+        assertThat(anyHost.allowedHosts()).isEmpty();
+        assertThat(anyHost.allowPrivateDestinations()).isFalse();
     }
 
     @Test
@@ -129,6 +138,7 @@ class DispatcherPropertiesTest {
                 Duration.ofSeconds(60),
                 Duration.ofSeconds(15),
                 List.of("localhost"),
+                false,
                 true);
     }
 }

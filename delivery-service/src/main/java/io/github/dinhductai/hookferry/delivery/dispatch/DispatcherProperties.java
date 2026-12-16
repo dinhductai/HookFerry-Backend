@@ -18,7 +18,11 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
  * @param recoveryInterval the time between two runs of lease recovery
  * @param missingDestinationDelay how long a run waits before Delivery looks again for a destination it lacks
  * @param shutdownTimeout how long stopping waits for requests in flight before it cancels them
- * @param allowedHosts the hosts attempts may call, from {@code HOOKFERRY_DELIVERY_ALLOWED_HOSTS}
+ * @param allowedHosts if not empty, the only hosts attempts may call, from {@code HOOKFERRY_DELIVERY_ALLOWED_HOSTS};
+ *     empty, the default since M1-6, means any host the SSRF guard allows. A listed host must pass the guard too.
+ * @param allowPrivateDestinations whether the SSRF guard allows loopback, private, shared and link-local addresses,
+ *     from {@code HOOKFERRY_ALLOW_PRIVATE_DESTINATIONS}; {@code false} by default. Metadata, multicast and reserved
+ *     addresses stay blocked either way.
  * @param autoStartup whether the workers and recovery start with the service. Tests switch them off and run them where
  *     they need them.
  */
@@ -33,6 +37,7 @@ public record DispatcherProperties(
         Duration missingDestinationDelay,
         Duration shutdownTimeout,
         List<String> allowedHosts,
+        boolean allowPrivateDestinations,
         boolean autoStartup) {
 
     static final int MAX_WORKERS = 16;
@@ -59,11 +64,7 @@ public record DispatcherProperties(
         requireBetween(
                 missingDestinationDelay, Duration.ofSeconds(1), Duration.ofHours(1), "missing-destination-delay");
         requireBetween(shutdownTimeout, Duration.ofSeconds(1), Duration.ofMinutes(1), "shutdown-timeout");
-        if (allowedHosts == null || allowedHosts.isEmpty()) {
-            throw new IllegalStateException(
-                    "hookferry.dispatcher.allowed-hosts (HOOKFERRY_DELIVERY_ALLOWED_HOSTS) names no host");
-        }
-        allowedHosts = List.copyOf(allowedHosts);
+        allowedHosts = allowedHosts == null ? List.of() : List.copyOf(allowedHosts);
     }
 
     private static void requireBetween(Duration value, Duration min, Duration max, String name) {

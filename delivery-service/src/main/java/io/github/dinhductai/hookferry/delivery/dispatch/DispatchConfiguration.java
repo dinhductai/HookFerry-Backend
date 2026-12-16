@@ -1,10 +1,9 @@
 package io.github.dinhductai.hookferry.delivery.dispatch;
 
-import org.apache.hc.client5.http.SystemDefaultDnsResolver;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 
-/** The dispatcher's HTTP client and allow-list, each built once from {@link DispatcherProperties}. */
+/** The dispatcher's HTTP client with its SSRF guard, and its destination check, built once from {@link DispatcherProperties}. */
 @Configuration(proxyBeanMethods = false)
 class DispatchConfiguration {
 
@@ -12,7 +11,9 @@ class DispatchConfiguration {
     @Bean
     WebhookSender webhookSender(DispatcherProperties properties) {
         return new WebhookSender(
-                properties.connectTimeout(), properties.requestTimeout(), SystemDefaultDnsResolver.INSTANCE);
+                properties.connectTimeout(),
+                properties.requestTimeout(),
+                new DestinationGuard(properties.allowPrivateDestinations()));
     }
 
     @Bean
