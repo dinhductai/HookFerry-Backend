@@ -211,6 +211,8 @@ services:
       SERVER_PORT: "8080"
       SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/hookferry_delivery
       DELIVERY_DB_PASSWORD: ${DELIVERY_DB_PASSWORD:?set DELIVERY_DB_PASSWORD in deploy/.env}
+      # Encrypts the destinations Delivery stores (M1-8, ADR 0014): the same key as Management's.
+      HOOKFERRY_INSTALLATION_KEY: ${HOOKFERRY_INSTALLATION_KEY:?set HOOKFERRY_INSTALLATION_KEY in deploy/.env}
       SPRING_RABBITMQ_HOST: rabbitmq
       RABBITMQ_DEFAULT_USER: ${RABBITMQ_DEFAULT_USER:?set RABBITMQ_DEFAULT_USER in deploy/.env}
       RABBITMQ_DEFAULT_PASS: ${RABBITMQ_DEFAULT_PASS:?set RABBITMQ_DEFAULT_PASS in deploy/.env}

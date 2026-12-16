@@ -9,8 +9,6 @@ from . import checks_login
 from .context import DELIVERY_DB, INGESTION_DB, MANAGEMENT_DB, Accepted, Context, is_uuid
 from .poll import wait_until
 
-# The development file's HOOKFERRY_DEV_SEED_DESTINATION: no secret.
-SEED_DESTINATION = "http://test-destination:8080/hook"
 FORBIDDEN_AT_DESTINATION = {"x-correlation-id", "traceparent", "tracestate", "baggage", "cookie"}
 
 
@@ -20,16 +18,15 @@ def check_seed_and_replicas(ctx: Context) -> None:
     endpoint = wait_until(
         "Management to seed the Generic endpoint",
         lambda: ctx.stack.psql(MANAGEMENT_DB, "select id || ' ' || status || ' ' || source_type || ' ' || config_version "
-                                              "from endpoint where encode(ingest_token_sha256, 'hex') "
-                                              f"= '{token_hash}'").split(), 60)
-    endpoint_id, status, source_type, version = endpoint
+                                              "|| ' ' || encode(destination_digest, 'hex') from endpoint "
+                                              f"where encode(ingest_token_sha256, 'hex') = '{token_hash}'").split(), 60)
+    endpoint_id, status, source_type, version, destination_digest = endpoint
     ctx.report.check("S3", "3. Management holds one ACTIVE GENERIC endpoint for the seed token (found by its hash)",
                      status == "ACTIVE" and source_type == "GENERIC", f"{status} {source_type} version {version}")
-    # Ingestion keeps the token's hash; Delivery keeps the destination, the development file's seed destination.
-    destination_hash = hashlib.sha256(SEED_DESTINATION.encode()).hexdigest()
+    # Ingestion keeps the token's hash; Delivery keeps the destination, encrypted beside the same keyed digest.
     for name, database, condition in (
         ("Ingestion", INGESTION_DB, f"encode(ingest_token_sha256, 'hex') = '{token_hash}'"),
-        ("Delivery", DELIVERY_DB, f"encode(sha256(convert_to(destination_url, 'UTF8')), 'hex') = '{destination_hash}'"),
+        ("Delivery", DELIVERY_DB, f"encode(destination_digest, 'hex') = '{destination_digest}'"),
     ):
         replica = wait_until(
             f"{name}'s replica to reach config_version {version}",

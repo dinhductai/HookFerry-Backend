@@ -75,6 +75,10 @@ logging:
     org.apache.coyote.http11.Http11Processor: warn
 
 hookferry:
+  secrets:
+    # Required (RequiredSecrets): 32 random bytes as 64 hexadecimal characters, the same key as Management's. Encrypts
+    # the destinations stored in Delivery's database (M1-8, ADR 0014); a lost key cannot be recovered.
+    installation-key: ${HOOKFERRY_INSTALLATION_KEY:}
   tokens:
     # The dashboard's tokens, relayed by the BFF (M1-4): the issuer they must name, the public one, compared and
     # never fetched; and the realm's signing keys, fetched at the first token from Keycloak on the Compose network.

@@ -13,8 +13,9 @@ its secrets: redacted in the report, refused in any argument, and scanned for in
   its path; they hold its host.
 - V4: (in X2) no container's log but the test destination's holds a marker.
 - V5: the static files of the Shell, Operations and Management UI images hold no generated value or marker.
-- V6: a dump of HookFerry's three databases holds no generated infrastructure secret. The webhook's headers, the
-  ingest tokens and the destination are stored in plain text on purpose until M1-8: reported, not failed.
+- V6: a dump of HookFerry's three databases holds no generated value but a webhook's own: no infrastructure secret, no
+  ingest token and no destination marker (M1-8). The endpoint rows hold their tokens and destinations encrypted. The
+  webhook's header values, query string and body are stored as received on purpose (TD-73): reported, not failed.
 - V7: an event whose header and body hold markup is answered as application/json with nosniff, and the edge's
   Content-Security-Policy allows no inline script.
 """
@@ -24,13 +25,11 @@ from typing import Optional
 
 from . import httpraw
 from .browser import SignInError, sign_in
-from .checks_auth import ADMIN_PASSWORD_NAME, DASHBOARD_ONE_TIME_PASSWORD_NAME, DASHBOARD_PASSWORD_NAME
 from .checks_dashboard_tokens import ROLELESS_USER, _roleless_user
 from .checks_login import ensure_signed_in
 from .checks_management import Admin, seconds_until_status
 from .context import DELIVERY_DB, INGESTION_DB, MANAGEMENT_DB, Abort, Context, is_uuid
 from .poll import WaitTimeout, wait_until
-from .secret_values import SECRET_NAMES
 
 # Delivery masks this header because the run lists it in HOOKFERRY_MASKED_HEADERS (verification.py sets it).
 LISTED_HEADER = "X-Privacy-Listed"
@@ -40,9 +39,15 @@ DESTINATION_PATH = "/p-privacy"
 FRONTEND_SERVICES = ("shell", "operations", "management-ui")
 STATIC_ROOT = "/usr/share/nginx/html"
 HOOKFERRY_DATABASES = (MANAGEMENT_DB, INGESTION_DB, DELIVERY_DB)
-# Generated values that belong to the infrastructure: none may be stored in HookFerry's databases.
-INFRASTRUCTURE_SECRETS = tuple(name for name in SECRET_NAMES if name != "HOOKFERRY_DEV_SEED_TOKEN") + (
-    ADMIN_PASSWORD_NAME, DASHBOARD_ONE_TIME_PASSWORD_NAME, DASHBOARD_PASSWORD_NAME)
+# What webhooks carried, stored as received and forwarded unchanged (TD-73): the only generated values a dump may hold.
+WEBHOOK_VALUES = ("QUERY_MARKER", "BODY_MARKER") + tuple(name for name in MARKER_NAMES if name != "P_DESTINATION_MARKER")
+# Every stored ingest token and destination, encrypted (M1-8): the count of rows that are not.
+PLAIN_ROWS = {
+    MANAGEMENT_DB: "select count(*) from endpoint where ingest_token not like 'hfenc1:%' "
+                   "or destination_url not like 'hfenc1:%'",
+    DELIVERY_DB: "select (select count(*) from endpoint_replica where destination_url not like 'hfenc1:%') "
+                 "+ (select count(*) from delivery_run where destination_url not like 'hfenc1:%')",
+}
 MARKUP = "<script>alert(1)</script><img src=x onerror=alert(2)>"
 ATTEMPT_SECONDS = 60
 REVEALED = "Masked values revealed"
@@ -194,16 +199,21 @@ def check_dumps(ctx: Context) -> None:
     for database in HOOKFERRY_DATABASES:
         dump = ctx.docker.run(["exec", ctx.stack.container("postgres"), "pg_dump", "-U", "postgres", "-d", database],
                               check=False, timeout_seconds=120)
-        found = ctx.redactor.find(dump.stdout, INFRASTRUCTURE_SECRETS)
-        ctx.report.check("V6", f"a dump of {database} holds no generated infrastructure secret",
-                         dump.returncode == 0 and "PostgreSQL database dump" in dump.stdout and not found,
-                         f"exit {dump.returncode}, {found}")
-        for name, count in ctx.redactor.find(dump.stdout).items():
-            if name not in INFRASTRUCTURE_SECRETS:
+        everything = ctx.redactor.find(dump.stdout)
+        found = {name: count for name, count in everything.items() if name not in WEBHOOK_VALUES}
+        ctx.report.check("V6", f"a dump of {database} holds no infrastructure secret, ingest token or destination "
+                               "marker", dump.returncode == 0 and "PostgreSQL database dump" in dump.stdout
+                         and not found, f"exit {dump.returncode}, {found}")
+        for name, count in everything.items():
+            if name in WEBHOOK_VALUES:
                 known[name] = known.get(name, 0) + count
-    ctx.report.info("V6 stored in plain text on purpose until M1-8 (NFR-12): webhook header values and query "
-                    "strings, ingest tokens and destinations; found: "
-                    + (", ".join(f"{name} x{count}" for name, count in sorted(known.items())) or "none"))
+    for database, sql in PLAIN_ROWS.items():
+        plain = ctx.stack.psql(database, sql).strip()
+        ctx.report.check("V6", f"{database} stores every ingest token and destination encrypted (hfenc1:)",
+                         plain == "0", f"{plain} plain rows")
+    ctx.report.info("V6 stored as received on purpose (TD-73): the webhooks' header values, query strings and "
+                    "bodies; found: " + (", ".join(f"{name} x{count}" for name, count in sorted(known.items()))
+                                         or "none"))
 
 
 def check_text_only(ctx: Context, token: str) -> None:

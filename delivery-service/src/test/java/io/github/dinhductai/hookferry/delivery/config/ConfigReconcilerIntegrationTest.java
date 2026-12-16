@@ -31,6 +31,7 @@ import com.github.tomakehurst.wiremock.junit5.WireMockExtension;
 import com.github.tomakehurst.wiremock.verification.LoggedRequest;
 import io.github.dinhductai.hookferry.delivery.MutableClock;
 import io.github.dinhductai.hookferry.delivery.TestDatabase;
+import io.github.dinhductai.hookferry.delivery.TestSecrets;
 import io.github.dinhductai.hookferry.delivery.TestTokens;
 import io.github.dinhductai.hookferry.delivery.config.ConfigReconciler.Outcome;
 import java.net.URI;
@@ -771,7 +772,8 @@ class ConfigReconcilerIntegrationTest {
                         row.getObject("project_id", UUID.class),
                         row.getString("name"),
                         row.getString("status"),
-                        row.getString("destination_url"),
+                        TestSecrets.readReplicaDestination(
+                                row.getObject("endpoint_id", UUID.class), row.getString("destination_url")),
                         row.getLong("config_version"),
                         row.getObject("synced_at", OffsetDateTime.class).toInstant()))
                 .list();

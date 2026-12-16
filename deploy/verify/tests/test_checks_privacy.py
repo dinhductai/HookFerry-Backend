@@ -1,7 +1,7 @@
 import unittest
 from types import SimpleNamespace
 
-from stackcheck.checks_privacy import (INFRASTRUCTURE_SECRETS, MARKER_NAMES, answered_detail, delivery_audit_lines,
+from stackcheck.checks_privacy import (MARKER_NAMES, WEBHOOK_VALUES, answered_detail, delivery_audit_lines,
                                        header_values)
 from stackcheck.secret_values import Redactor, generate_marker
 
@@ -44,14 +44,17 @@ class AuditLinesTest(unittest.TestCase):
 
 
 class NamesTest(unittest.TestCase):
-    def test_markers_are_found_by_name_and_the_seed_token_is_not_an_infrastructure_secret(self):
+    def test_markers_are_found_by_name_and_only_webhook_values_may_be_stored(self):
         redactor = Redactor({}, {name: generate_marker("p") for name in MARKER_NAMES})
         text = " ".join(redactor.markers[name] for name in ("P_AUTH_MARKER", "P_REPLY_MARKER"))
 
         self.assertEqual(redactor.find(text, MARKER_NAMES), {"P_AUTH_MARKER": 1, "P_REPLY_MARKER": 1})
-        self.assertNotIn("HOOKFERRY_DEV_SEED_TOKEN", INFRASTRUCTURE_SECRETS)
-        self.assertIn("POSTGRES_PASSWORD", INFRASTRUCTURE_SECRETS)
-        self.assertIn("HOOKFERRY_BFF_CLIENT_SECRET", INFRASTRUCTURE_SECRETS)
+        # A dump may hold only what webhooks carried: never a token, the destination's marker or a secret.
+        self.assertIn("P_AUTH_MARKER", WEBHOOK_VALUES)
+        self.assertIn("BODY_MARKER", WEBHOOK_VALUES)
+        for name in ("P_DESTINATION_MARKER", "HOOKFERRY_DEV_SEED_TOKEN", "M_INGEST_TOKEN_1",
+                     "HOOKFERRY_INSTALLATION_KEY", "POSTGRES_PASSWORD"):
+            self.assertNotIn(name, WEBHOOK_VALUES)
 
 
 if __name__ == "__main__":

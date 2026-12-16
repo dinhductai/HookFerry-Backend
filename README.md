@@ -451,7 +451,7 @@ cd ..
 - It copies `.env.example` and fills every empty value with a random secret: 32 bytes from OpenSSL's random generator, as 64 hexadecimal characters.
 - It never overwrites an existing `deploy/.env`. PostgreSQL and RabbitMQ keep the credentials they were initialised with, so a new `.env` would lock the services out of the existing data.
 - Never paste `deploy/.env` into an issue, a log or a chat.
-- It also generates `HOOKFERRY_INSTALLATION_KEY` (M1-8), with which Management encrypts the ingest tokens and destinations it stores. Back `deploy/.env` up with the database backups and never change the key: with another key, Management cannot read its endpoints (`SecretUnreadableException` names both key IDs, never a value), and a lost key cannot be recovered. The upgrade to M1-8 encrypts the stored rows once and cannot be undone: back the databases up first, and roll back by restoring that backup.
+- It also generates `HOOKFERRY_INSTALLATION_KEY` (M1-8), with which Management and Delivery encrypt the ingest tokens and destinations they store (ADR 0014). Back `deploy/.env` up with the database backups and never change the key: with another key, neither service can read its endpoints (`SecretUnreadableException` names both key IDs, never a value), and a lost key cannot be recovered. The upgrade to M1-8 encrypts the stored rows once and cannot be undone: back the databases up first, and roll back by restoring that backup.
 
 When `.env.example` gains keys (S3 added the `HOOKFERRY_*` ones), add them to an existing `deploy/.env`. This appends only the keys that are missing, generates the empty ones, and leaves every existing line as it is; running it again changes nothing:
 

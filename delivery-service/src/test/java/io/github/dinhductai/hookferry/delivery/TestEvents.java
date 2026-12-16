@@ -57,12 +57,14 @@ public final class TestEvents {
     public static void replicate(JdbcClient jdbc, UUID endpointId, String status, String destinationUrl) {
         jdbc.sql("""
                         insert into endpoint_replica (endpoint_id, project_id, name, status, destination_url,
-                                                      config_version, synced_at)
-                        values (:endpointId, :projectId, 'test-only endpoint', :status, :destinationUrl, 1, :syncedAt)""")
+                                                      destination_digest, config_version, synced_at)
+                        values (:endpointId, :projectId, 'test-only endpoint', :status, :destinationUrl, :digest, 1,
+                                :syncedAt)""")
                 .param("endpointId", endpointId)
                 .param("projectId", UUID.fromString("5b000000-0000-4000-8000-000000000002"))
                 .param("status", status)
-                .param("destinationUrl", destinationUrl)
+                .param("destinationUrl", TestSecrets.replicaDestination(endpointId, destinationUrl))
+                .param("digest", TestSecrets.digest(destinationUrl))
                 .param("syncedAt", OffsetDateTime.of(2026, 11, 30, 8, 0, 0, 0, ZoneOffset.UTC))
                 .update();
     }
