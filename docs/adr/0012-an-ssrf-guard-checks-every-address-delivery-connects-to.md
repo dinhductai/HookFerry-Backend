@@ -28,7 +28,7 @@ Delivery sends with Apache HttpClient 5 (5.6.5, from Spring Boot's dependency ma
 - A refusal ends the attempt as `BLOCKED` `DESTINATION_BLOCKED` before any connection. A host without an address ends as `CONNECTION_ERROR` `DNS_FAILED`.
 - The allow-list stays as an optional extra restriction, empty by default, and doubles as the plan's rollback mode.
 - The client otherwise keeps the S8 rules: HTTP/1.1, no proxy, no redirect, no retry, no cookies or authentication, TLS verification on, one deadline for the exchange. The exchange runs on its own virtual thread, so a slow DNS lookup cannot hold the worker past the deadline.
-- Management checks the same table when a destination is saved (M1-6, second pull request), but the attempt-time check is the one that counts.
+- Management checks the same table when a destination is saved or changed, so a mistake is answered at once with 400, but the attempt-time check is the one that counts: a name can resolve elsewhere later. A name that does not resolve at save time is saved. The lookup runs before Management's transaction.
 
 ## Alternatives considered
 
