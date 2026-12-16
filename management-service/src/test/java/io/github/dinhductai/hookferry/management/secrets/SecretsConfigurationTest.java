@@ -7,22 +7,26 @@ import org.junit.jupiter.api.Test;
 
 class SecretsConfigurationTest {
 
+    private static final String KEY = "000102030405060708090a0b0c0d0e0f101112131415161718191A1B1C1D1E1F";
+
     @Test
-    void decodesA32ByteKeyInBase64AroundWhitespace() {
-        assertThat(SecretsConfiguration.decode(" AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=\n"))
+    void decodes64HexadecimalCharactersAroundWhitespace() {
+        assertThat(SecretsConfiguration.decode(" " + KEY + "\n"))
                 .hasSize(32)
-                .startsWith(0, 1, 2);
+                .startsWith(0, 1, 2)
+                .endsWith(31);
     }
 
     @Test
-    void refusesAKeyThatIsNotBase64OrNot32BytesWithoutQuotingIt() {
-        assertThatThrownBy(() -> SecretsConfiguration.decode("not base64 at all!"))
+    void refusesAKeyOfAnotherLengthOrNotHexadecimalWithoutQuotingIt() {
+        String notHex = "zz" + KEY.substring(2);
+        assertThatThrownBy(() -> SecretsConfiguration.decode(notHex))
                 .isInstanceOf(IllegalStateException.class)
-                .hasMessageContaining("HOOKFERRY_INSTALLATION_KEY is not base64")
-                .hasMessageNotContaining("not base64 at all!");
-        assertThatThrownBy(() -> SecretsConfiguration.decode("c2hvcnQta2V5"))
+                .hasMessageContaining("HOOKFERRY_INSTALLATION_KEY must be 64 hexadecimal characters")
+                .hasMessageNotContaining(notHex);
+        assertThatThrownBy(() -> SecretsConfiguration.decode("abcdef0123"))
                 .isInstanceOf(IllegalStateException.class)
-                .hasMessageContaining("must decode to 32 bytes, not 9")
-                .hasMessageNotContaining("c2hvcnQta2V5");
+                .hasMessageContaining("not 10")
+                .hasMessageNotContaining("abcdef0123");
     }
 }
