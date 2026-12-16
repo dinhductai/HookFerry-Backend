@@ -2,76 +2,114 @@ package io.github.dinhductai.hookferry.delivery.dispatch;
 
 import io.github.dinhductai.hookferry.delivery.dispatch.OutgoingHeaders.Header;
 import java.io.IOException;
+import java.io.InputStream;
 import java.net.ConnectException;
+import java.net.SocketTimeoutException;
 import java.net.URI;
-import java.net.http.HttpClient;
-import java.net.http.HttpConnectTimeoutException;
-import java.net.http.HttpRequest;
-import java.net.http.HttpResponse;
-import java.net.http.HttpTimeoutException;
+import java.net.UnknownHostException;
 import java.time.Duration;
 import java.util.List;
-import java.util.Properties;
-import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.CompletionException;
+import java.util.Locale;
+import java.util.Set;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import javax.net.ssl.SSLException;
+import org.apache.hc.client5.http.ConnectTimeoutException;
+import org.apache.hc.client5.http.DnsResolver;
+import org.apache.hc.client5.http.classic.methods.HttpPost;
+import org.apache.hc.client5.http.config.ConnectionConfig;
+import org.apache.hc.client5.http.config.RequestConfig;
+import org.apache.hc.client5.http.impl.classic.CloseableHttpClient;
+import org.apache.hc.client5.http.impl.classic.HttpClients;
+import org.apache.hc.client5.http.impl.io.ManagedHttpClientConnectionFactory;
+import org.apache.hc.client5.http.impl.io.PoolingHttpClientConnectionManager;
+import org.apache.hc.client5.http.impl.io.PoolingHttpClientConnectionManagerBuilder;
+import org.apache.hc.core5.http.ClassicHttpResponse;
+import org.apache.hc.core5.http.HttpEntity;
+import org.apache.hc.core5.http.config.Http1Config;
+import org.apache.hc.core5.http.io.entity.ByteArrayEntity;
+import org.apache.hc.core5.io.CloseMode;
+import org.apache.hc.core5.util.TimeValue;
+import org.apache.hc.core5.util.Timeout;
 
 /**
- * Sends one attempt's request with Java's built-in {@link HttpClient}, one client for the service: HTTP/1.1 only, no
- * proxy, redirects never followed, no cookie handler and no authenticator, and the JVM's TLS certificate and host
- * name verification.
+ * Sends one attempt's request with Apache HttpClient 5 (M1-6, K3), one client for the service: HTTP/1.1, no proxy,
+ * redirects never followed, no automatic retry, no cookies, no authentication, no content decompression, and the
+ * JVM's TLS certificate and host name verification. Every connection goes to an address the given {@link DnsResolver}
+ * returned, so the address that resolver checked is the address the request reaches.
  *
- * <p>One deadline covers the whole exchange, from connecting to the end of the response excerpt; the client's own
- * request timeout only covers the response headers. When the deadline passes or the worker is interrupted, the
- * exchange is cancelled and its connection closed. Cancelling cannot undo what the destination already received: it
- * may have processed a request whose attempt ends as a timeout or is interrupted.
+ * <p>One deadline covers the whole exchange, from resolving the host to the end of the response excerpt. The exchange
+ * runs on its own virtual thread; the worker waits for it at most until the deadline and then cancels it, which closes
+ * its connection. A slow DNS lookup therefore never holds the worker past the deadline, though the lookup itself goes
+ * on in the background until the system resolver gives up. Cancelling cannot undo what the destination already
+ * received: it may have processed a request whose attempt ends as a timeout or is interrupted.
  *
- * <p>The client makes no request the attempt does not record. It repeats a POST only after a failed connect, when
- * nothing was sent, and never follows a redirect or answers an authentication challenge. The JVM switch that would
- * let it repeat a POST on a lost connection, {@code jdk.httpclient.enableAllMethodRetry}, and the one that turns off
- * host name verification, {@code jdk.internal.httpclient.disableHostnameVerification}, stop the service from
- * starting.
- *
- * <p>HTTP/1.1 is forced because for {@code http://} the client's HTTP/2 default first asks to upgrade, adding the
- * hop-by-hop headers {@code Connection}, {@code Upgrade} and {@code HTTP2-Settings}.
+ * <p>The client makes no request the attempt does not record. After a failed connect or TLS handshake it tries the
+ * resolver's next address, when no request was sent yet, and then reports the last address's failure. It never repeats
+ * a request, follows a redirect or answers an authentication challenge. Besides the given headers it writes only
+ * {@code Host}, {@code Content-Length}, {@code Connection: keep-alive} and {@code User-Agent}.
  */
 final class WebhookSender implements AutoCloseable {
 
-    static final String ALL_METHOD_RETRY = "jdk.httpclient.enableAllMethodRetry";
-    static final String NO_HOSTNAME_VERIFICATION = "jdk.internal.httpclient.disableHostnameVerification";
+    /**
+     * Header names the request itself owns; a caller that sets one gets {@link ErrorDetail#UNSENDABLE_REQUEST}, as the
+     * JDK client refused them before M1-6. {@link OutgoingHeaders} never forwards them.
+     */
+    private static final Set<String> CLIENT_OWNED =
+            Set.of("connection", "content-length", "expect", "host", "upgrade", "transfer-encoding");
 
-    private final HttpClient client;
+    /** Bounds what one response's header block may hold in memory: at most 64 lines of at most 8 KiB. */
+    private static final Http1Config HEADER_LIMITS = Http1Config.custom()
+            .setMaxLineLength(8 * 1024)
+            .setMaxHeaderCount(64)
+            .build();
+
+    /** A pooled connection is never reused after this long, so it never outlives its address check by much. */
+    private static final TimeValue CONNECTION_TIME_TO_LIVE = TimeValue.ofSeconds(60);
+
+    private static final int MAX_CONNECTIONS = 2 * DispatcherProperties.MAX_WORKERS;
+
+    private final CloseableHttpClient client;
+    private final ExecutorService exchanges = Executors.newVirtualThreadPerTaskExecutor();
     private final Duration requestTimeout;
 
     /**
      * @param connectTimeout the longest wait for a connection
-     * @param requestTimeout the deadline of the whole exchange, connecting included
+     * @param requestTimeout the deadline of the whole exchange, resolving and connecting included
+     * @param resolver the only source of the addresses connections go to
      */
-    WebhookSender(Duration connectTimeout, Duration requestTimeout) {
-        requireSafeClientSettings(System.getProperties());
+    WebhookSender(Duration connectTimeout, Duration requestTimeout, DnsResolver resolver) {
         this.requestTimeout = requestTimeout;
-        this.client = HttpClient.newBuilder()
-                .version(HttpClient.Version.HTTP_1_1)
-                .followRedirects(HttpClient.Redirect.NEVER)
-                .proxy(HttpClient.Builder.NO_PROXY)
-                .connectTimeout(connectTimeout)
+        PoolingHttpClientConnectionManager connections = PoolingHttpClientConnectionManagerBuilder.create()
+                .setDnsResolver(resolver)
+                .setConnectionFactory(ManagedHttpClientConnectionFactory.builder()
+                        .http1Config(HEADER_LIMITS)
+                        .build())
+                .setDefaultConnectionConfig(ConnectionConfig.custom()
+                        .setConnectTimeout(Timeout.of(connectTimeout))
+                        .setSocketTimeout(Timeout.of(requestTimeout))
+                        .setTimeToLive(CONNECTION_TIME_TO_LIVE)
+                        .build())
+                .setMaxConnTotal(MAX_CONNECTIONS)
+                .setMaxConnPerRoute(MAX_CONNECTIONS)
                 .build();
-    }
-
-    /**
-     * Refuses JVM settings that would let the client send requests no attempt records, or skip host name checks. As
-     * the JDK reads them, a switch set to an empty value is on.
-     */
-    static void requireSafeClientSettings(Properties system) {
-        for (String unsafe : List.of(ALL_METHOD_RETRY, NO_HOSTNAME_VERIFICATION)) {
-            String value = system.getProperty(unsafe);
-            if (value != null && (value.isEmpty() || Boolean.parseBoolean(value))) {
-                throw new IllegalStateException("The JVM setting " + unsafe + " is not allowed for Delivery");
-            }
-        }
+        this.client = HttpClients.custom()
+                .setConnectionManager(connections)
+                .setDefaultRequestConfig(RequestConfig.custom()
+                        .setResponseTimeout(Timeout.of(requestTimeout))
+                        .setExpectContinueEnabled(false)
+                        .setRedirectsEnabled(false)
+                        .build())
+                .disableRedirectHandling()
+                .disableAutomaticRetries()
+                .disableCookieManagement()
+                .disableAuthCaching()
+                .disableContentCompression()
+                .build();
     }
 
     /**
@@ -81,44 +119,45 @@ final class WebhookSender implements AutoCloseable {
      *     the attempt stays unrecorded, for lease recovery
      */
     AttemptResult send(URI destination, List<Header> headers, byte[] body) throws InterruptedException {
-        HttpRequest request;
+        HttpPost request;
         try {
-            HttpRequest.Builder builder = HttpRequest.newBuilder(destination)
-                    .timeout(requestTimeout)
-                    .POST(HttpRequest.BodyPublishers.ofByteArray(body));
-            headers.forEach(header -> builder.header(header.name(), header.value()));
-            request = builder.build();
-        } catch (IllegalArgumentException | IllegalStateException e) {
+            request = new HttpPost(destination);
+            for (Header header : headers) {
+                if (CLIENT_OWNED.contains(header.name().toLowerCase(Locale.ROOT))) {
+                    return AttemptResult.blocked(ErrorDetail.UNSENDABLE_REQUEST);
+                }
+                request.addHeader(header.name(), header.value());
+            }
+            request.setEntity(new ByteArrayEntity(body, null));
+        } catch (IllegalArgumentException e) {
             return AttemptResult.blocked(ErrorDetail.UNSENDABLE_REQUEST);
         }
         ResponseCapture capture = new ResponseCapture();
         long started = System.nanoTime();
-        CompletableFuture<HttpResponse<Void>> exchange;
-        try {
-            exchange = client.sendAsync(request, capture);
-        } catch (IllegalArgumentException e) {
-            return AttemptResult.blocked(ErrorDetail.UNSENDABLE_REQUEST);
-        }
+        Future<?> exchange = exchanges.submit(() -> {
+            exchange(request, capture);
+            return null;
+        });
         try {
             exchange.get(requestTimeout.toNanos(), TimeUnit.NANOSECONDS);
             return capture.result(millisSince(started), null);
         } catch (TimeoutException e) {
-            cancel(exchange, capture);
+            cancel(request, exchange);
             return capture.responded()
                     ? capture.result(millisSince(started), ErrorDetail.RESPONSE_BODY_TIMEOUT)
                     : AttemptResult.failed(AttemptOutcome.TIMEOUT, ErrorDetail.RESPONSE_TIMEOUT, millisSince(started));
         } catch (ExecutionException e) {
-            cancel(exchange, capture);
-            Throwable failure = e.getCause() == null ? e : unwrap(e.getCause());
+            cancel(request, exchange);
+            Throwable failure = e.getCause() == null ? e : e.getCause();
             if (capture.responded()) {
-                ErrorDetail bodyProblem = failure instanceof HttpTimeoutException
+                ErrorDetail bodyProblem = failure instanceof SocketTimeoutException
                         ? ErrorDetail.RESPONSE_BODY_TIMEOUT
                         : ErrorDetail.RESPONSE_BODY_FAILED;
                 return capture.result(millisSince(started), bodyProblem);
             }
             return classify(failure, millisSince(started));
         } catch (InterruptedException e) {
-            cancel(exchange, capture);
+            cancel(request, exchange);
             throw e;
         }
     }
@@ -126,11 +165,37 @@ final class WebhookSender implements AutoCloseable {
     /** Stops the client and closes its connections; requests still in flight are cancelled. */
     @Override
     public void close() {
-        client.shutdownNow();
+        client.close(CloseMode.IMMEDIATE);
+        exchanges.shutdownNow();
     }
 
-    private static void cancel(CompletableFuture<?> exchange, ResponseCapture capture) {
-        capture.abandon();
+    /**
+     * Runs on the exchange's own thread. A body that ends within the excerpt leaves its connection to the pool; one
+     * that does not is cut off: closing the response without reading the rest discards the connection.
+     */
+    private void exchange(HttpPost request, ResponseCapture capture) throws IOException {
+        ClassicHttpResponse response = client.executeOpen(null, request, null);
+        capture.responded(response);
+        HttpEntity entity = response.getEntity();
+        boolean ended = false;
+        try {
+            if (entity == null) {
+                ended = true;
+            } else {
+                InputStream body = entity.getContent();
+                ended = capture.read(body);
+            }
+        } finally {
+            if (ended) {
+                response.close();
+            } else {
+                request.cancel();
+            }
+        }
+    }
+
+    private static void cancel(HttpPost request, Future<?> exchange) {
+        request.cancel();
         exchange.cancel(true);
     }
 
@@ -141,10 +206,12 @@ final class WebhookSender implements AutoCloseable {
             }
         }
         return switch (failure) {
-            case HttpConnectTimeoutException timeout ->
+            case ConnectTimeoutException timeout ->
                 AttemptResult.failed(AttemptOutcome.TIMEOUT, ErrorDetail.CONNECT_TIMEOUT, durationMillis);
-            case HttpTimeoutException timeout ->
+            case SocketTimeoutException timeout ->
                 AttemptResult.failed(AttemptOutcome.TIMEOUT, ErrorDetail.RESPONSE_TIMEOUT, durationMillis);
+            case UnknownHostException unresolved ->
+                AttemptResult.failed(AttemptOutcome.CONNECTION_ERROR, ErrorDetail.CONNECT_FAILED, durationMillis);
             case ConnectException refused ->
                 AttemptResult.failed(AttemptOutcome.CONNECTION_ERROR, ErrorDetail.CONNECT_FAILED, durationMillis);
             case IOException lost ->
@@ -152,10 +219,6 @@ final class WebhookSender implements AutoCloseable {
             default ->
                 AttemptResult.failed(AttemptOutcome.CONNECTION_ERROR, ErrorDetail.UNEXPECTED_FAILURE, durationMillis);
         };
-    }
-
-    private static Throwable unwrap(Throwable failure) {
-        return failure instanceof CompletionException && failure.getCause() != null ? failure.getCause() : failure;
     }
 
     private static int millisSince(long startedNanos) {

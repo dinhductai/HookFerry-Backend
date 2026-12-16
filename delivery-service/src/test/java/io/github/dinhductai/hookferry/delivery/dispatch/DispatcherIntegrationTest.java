@@ -176,8 +176,9 @@ class DispatcherIntegrationTest {
         assertThat(received.getHeaders().getHeader("X-HookFerry-Run-Kind").values())
                 .containsExactly("INITIAL");
         assertThat(received.getHeader("Content-Length")).isEqualTo(Integer.toString(body.length));
+        // The stored "keep-alive, X-Hop-Nominated" is never forwarded; the client writes its own keep-alive line.
+        assertThat(received.getHeaders().getHeader("Connection").values()).containsExactly("keep-alive");
         for (String absent : List.of(
-                "Connection",
                 "X-Hop-Nominated",
                 "Keep-Alive",
                 "Proxy-Connection",
