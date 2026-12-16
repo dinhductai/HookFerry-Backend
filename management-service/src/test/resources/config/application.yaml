@@ -13,6 +13,10 @@ spring:
     virtual-host: test-only-vhost
 
 hookferry:
+  admin:
+    # The API tests save destinations on localhost, a loopback address the save-time check refuses by default.
+    # DestinationsTest covers the check with the setting off.
+    allow-private-destinations: true
   tokens:
     # Tests sign their own tokens (TestTokens) with this issuer. Tests that send tokens serve the keys themselves;
     # nothing listens here.

@@ -46,11 +46,17 @@ services:
       HOOKFERRY_DEV_SEED_ENABLED: "true"
       HOOKFERRY_DEV_SEED_TOKEN: ${HOOKFERRY_DEV_SEED_TOKEN:?set HOOKFERRY_DEV_SEED_TOKEN in deploy/.env}
       HOOKFERRY_DEV_SEED_DESTINATION: http://test-destination:8080/hook
-      # The admin API saves a destination only to a host Delivery allows (M1-5): the same list as Delivery's below.
-      HOOKFERRY_DELIVERY_ALLOWED_HOSTS: test-destination
+      # The admin API checks a destination with the same setting as Delivery's below (M1-5, M1-6).
+      HOOKFERRY_ALLOW_PRIVATE_DESTINATIONS: ${HOOKFERRY_ALLOW_PRIVATE_DESTINATIONS:-true}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
 
+  # Development allows private destinations (M1-6): test-destination has a private Docker address, and a receiver on
+  # this machine is reached as host.docker.internal, which Docker Desktop provides and Linux gets from extra_hosts.
+  # No allow-list: the SSRF guard alone decides, as in an installation. The stack check sets the variable to false
+  # to see the guard block (group S).
   delivery-service:
     environment:
-      HOOKFERRY_DELIVERY_ALLOWED_HOSTS: test-destination
-      # test-destination has a private Docker address, which the SSRF guard blocks by default (M1-6).
-      HOOKFERRY_ALLOW_PRIVATE_DESTINATIONS: "true"
+      HOOKFERRY_ALLOW_PRIVATE_DESTINATIONS: ${HOOKFERRY_ALLOW_PRIVATE_DESTINATIONS:-true}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"

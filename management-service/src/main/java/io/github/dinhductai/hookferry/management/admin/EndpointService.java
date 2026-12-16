@@ -9,16 +9,21 @@ import io.github.dinhductai.hookferry.management.endpoint.SourceType;
 import io.github.dinhductai.hookferry.management.notification.ChangeOutbox;
 import java.util.List;
 import java.util.UUID;
+import java.util.function.Supplier;
 import java.util.function.UnaryOperator;
 import org.jspecify.annotations.Nullable;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionOperations;
 
 /**
  * The admin API's endpoint operations (FR-6, FR-7). Every change checks the version the caller read, raises the
  * endpoint's config_version and records an {@code endpoint.changed} notification in the same transaction, so the
  * services' copies apply it within about a second, or at their next reconciliation (architecture: B3). A deleted
  * endpoint is a tombstone: the API no longer shows or changes it.
+ *
+ * <p>Creating and editing check the destination first, with a DNS lookup (M1-6), and only then open their transaction:
+ * no transaction waits on the network.
  */
 @Service
 public class EndpointService {
@@ -27,16 +32,20 @@ public class EndpointService {
     private final ProjectRepository projects;
     private final ChangeOutbox changes;
     private final Destinations destinations;
+    private final TransactionOperations transactions;
 
     public EndpointService(
             EndpointRepository endpoints,
             ProjectRepository projects,
             ChangeOutbox changes,
-            AdminProperties properties) {
+            AdminProperties properties,
+            TransactionOperations transactions) {
         this.endpoints = endpoints;
         this.projects = projects;
         this.changes = changes;
-        this.destinations = new Destinations(properties.allowedDestinationHosts());
+        this.destinations =
+                new Destinations(properties.allowedDestinationHosts(), properties.allowPrivateDestinations());
+        this.transactions = transactions;
     }
 
     @Transactional(readOnly = true)
@@ -53,29 +62,29 @@ public class EndpointService {
     }
 
     /** A new, active Generic endpoint with a new ingest token (GitHub arrives in M2). */
-    @Transactional
     public EndpointView create(UUID projectId, @Nullable String name, @Nullable String destinationUrl) {
         String validName = Names.require(name);
         String validDestination = destinations.require(destinationUrl);
-        requireProject(projectId);
-        Endpoint created = endpoints.insert(new EndpointSettings(
-                UUID.randomUUID(),
-                projectId,
-                validName,
-                SourceType.GENERIC,
-                EndpointStatus.ACTIVE,
-                IngestTokens.next(),
-                validDestination));
-        changes.record(created);
-        return EndpointView.of(created);
+        return inTransaction(() -> {
+            requireProject(projectId);
+            Endpoint created = endpoints.insert(new EndpointSettings(
+                    UUID.randomUUID(),
+                    projectId,
+                    validName,
+                    SourceType.GENERIC,
+                    EndpointStatus.ACTIVE,
+                    IngestTokens.next(),
+                    validDestination));
+            changes.record(created);
+            return EndpointView.of(created);
+        });
     }
 
     /** Changes the name, the destination, or both; a value left out stays as it is. */
-    @Transactional
     public EndpointView edit(UUID id, long expectedVersion, @Nullable String name, @Nullable String destinationUrl) {
         String validName = name == null ? null : Names.require(name);
         String validDestination = destinationUrl == null ? null : destinations.require(destinationUrl);
-        return change(
+        return inTransaction(() -> change(
                 id,
                 expectedVersion,
                 current -> new EndpointSettings(
@@ -85,7 +94,7 @@ public class EndpointService {
                         current.sourceType(),
                         current.status(),
                         current.ingestToken(),
-                        validDestination == null ? current.destinationUrl() : validDestination));
+                        validDestination == null ? current.destinationUrl() : validDestination)));
     }
 
     @Transactional
@@ -114,6 +123,14 @@ public class EndpointService {
     @Transactional
     public void delete(UUID id, long expectedVersion) {
         change(id, expectedVersion, current -> withStatus(current, EndpointStatus.DELETED));
+    }
+
+    private EndpointView inTransaction(Supplier<EndpointView> work) {
+        EndpointView view = transactions.execute(status -> work.get());
+        if (view == null) {
+            throw new IllegalStateException("The transaction returned no endpoint");
+        }
+        return view;
     }
 
     private EndpointView change(UUID id, long expectedVersion, UnaryOperator<EndpointSettings> changed) {

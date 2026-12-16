@@ -58,7 +58,7 @@ An endpoint is `{"id", "projectId", "name", "sourceType", "status", "ingestToken
 | Value | Rule |
 | --- | --- |
 | `name` | 1 to 100 characters after trimming, no control characters |
-| `destinationUrl` | An absolute `http` or `https` URL with a host, a port from 1 to 65535 if given, no user name or password, at most 2,048 characters, to a host in `HOOKFERRY_DELIVERY_ALLOWED_HOSTS`, the list Delivery also checks before every attempt. M1-6 replaces the list with the SSRF guard |
+| `destinationUrl` | An absolute `http` or `https` URL with a host, a port from 1 to 65535 if given, no user name or password, at most 2,048 characters, whose host resolves to no address the SSRF guard refuses (M1-6): never a metadata, multicast or reserved address, and no loopback, private or link-local address unless `HOOKFERRY_ALLOW_PRIVATE_DESTINATIONS=true`. If `HOOKFERRY_DELIVERY_ALLOWED_HOSTS` lists hosts, the host must be one of them. A host that does not resolve yet is saved: Delivery checks every address again before each attempt |
 
 ## Errors
 
