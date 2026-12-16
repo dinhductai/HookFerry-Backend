@@ -7,12 +7,12 @@ The OpenAPI 3.1 document at `/v3/api-docs` (JSON) and `/v3/api-docs.yaml` (YAML)
 ## Access
 
 - Run from the IDE: on Delivery's own port, `127.0.0.1:8093`, with a token from a running Keycloak.
-- In containers (S13): only through the edge's dashboard listener, `127.0.0.1:8080` by default. The edge routes exactly `GET` and `HEAD` for `/api/delivery/events` and `/api/delivery/events/{eventId}` (one path segment), streams the answers, and refuses any `Host` but `localhost` and `127.0.0.1`. Delivery publishes no port.
+- In containers (S13): only through the edge's dashboard listener, `127.0.0.1:8080` by default. The edge routes `/api/` to the BFF, which relays exactly `GET` and `HEAD` for `/api/delivery/events` and `/api/delivery/events/{eventId}` (one path segment), and `POST` for `/api/delivery/events/{eventId}/reveal` (M1-7). The answers are streamed, and the edge refuses any `Host` but `localhost` and `127.0.0.1`. Delivery publishes no port.
 - **A Keycloak access token is required** (M1-4, [ADR 0010](../adr/0010-service-accounts-for-the-internal-api.md)): `Authorization: Bearer <token>`, never in a query or form parameter. Delivery checks it as an OAuth2 resource server: the signature against the realm's keys (fetched from `HOOKFERRY_JWK_SET_URI`, cached), the issuer `HOOKFERRY_ISSUER_URI` (the public one), the audience `hookferry-delivery`, and the expiry and not-before times with 30 seconds of skew. Then the realm role `hookferry-admin` from `realm_access.roles` is required; a scope grants nothing. The OpenAPI documents need the same.
   - In practice the token is the operator's, which the BFF relays from the session (and refreshes) on every request it passes on. A service account's token names Management, never Delivery, and is refused.
   - Only `GET /actuator/health` and its groups are open, and the RFC 9728 metadata at `/.well-known/oauth-protected-resource`, which Spring Security 7 serves to anyone (Delivery's own address and `bearer_methods_supported` only). Every other path is refused: `401` without a valid token, `403` with one. Within `/api/delivery/**` a caller with the role gets Spring MVC's own `404` and `405`; anyone else gets the refusal only.
-- Through the edge, only the BFF reaches these two routes (M1-1, [ADR 0007](../adr/0007-the-bff-relays-the-dashboard-api-to-delivery.md)). `/v3/api-docs`, `/v3/api-docs.yaml` and every other Delivery path get the edge's or the BFF's `404`. Delivery is on Compose's `default` network only, where Management, Ingestion and the BFF can still reach it directly, but none of them holds an operator's token but the BFF (TD-46, partly resolved).
-- Through the edge, another method gets the edge's `405` Problem Details with `Allow: GET, HEAD` before reaching Delivery, and every answer also carries the dashboard's security headers (`Content-Security-Policy` and others). Delivery's own answers, errors included, pass through unchanged. If Delivery is down, the edge answers `502` with the type `urn:hookferry:problem:upstream-unavailable`.
+- Through the edge, only the BFF reaches these routes (M1-1, [ADR 0007](../adr/0007-the-bff-relays-the-dashboard-api-to-delivery.md)). `/v3/api-docs`, `/v3/api-docs.yaml` and every other Delivery path get the edge's or the BFF's `404`. Delivery is on Compose's `default` network only, where Management, Ingestion and the BFF can still reach it directly, but none of them holds an operator's token but the BFF (TD-46, partly resolved).
+- Through the edge, a method other than `GET`, `HEAD`, `POST`, `PATCH` and `DELETE` gets the edge's `405` Problem Details before reaching the BFF, and the BFF answers `405` to any method its routes above do not take, and every answer also carries the dashboard's security headers (`Content-Security-Policy` and others). Delivery's own answers, errors included, pass through unchanged. If Delivery is down, the edge answers `502` with the type `urn:hookferry:problem:upstream-unavailable`.
 - No CORS: a browser on another origin cannot read the answers.
 - Every answer, errors included, carries `Cache-Control: no-store` and an `X-Correlation-ID`. Requests that Tomcat refuses while parsing them, such as a path with an encoded slash or NUL or an unencoded `{`, get Tomcat's own HTML `400` without either.
 - No log line quotes a request's path or query. Spring MVC's `PageNotFound` logger (`No mapping for GET <path>`) runs at `error` and Tomcat's `Http11Processor` (which quotes a request target it refuses) at `warn`, as in Ingestion; their other lines at lower levels are lost with them.
@@ -23,6 +23,7 @@ The OpenAPI 3.1 document at `/v3/api-docs` (JSON) and `/v3/api-docs.yaml` (YAML)
 | --- | --- |
 | `GET /api/delivery/events?limit=50` | `200` with `{"events": [event summary, …]}`, newest first |
 | `GET /api/delivery/events/{eventId}` | `200` with one event detail |
+| `POST /api/delivery/events/{eventId}/reveal` | `200` with the event's masked values, unmasked (M1-7) |
 
 - `limit` is a whole number from 1 to 200, 50 when absent. An empty, repeated, signed or zero-padded value is a `400`.
 - `eventId` is a UUID in its 8-4-4-4-12 form, in either case.
@@ -99,7 +100,25 @@ A masked value becomes `***`. An empty value stays empty.
 
 The whole query string becomes `***` when a name or value has a malformed percent-escape or bytes that are no UTF-8, and when a name is malformed at a deeper level or still holds `%` after three levels (`%25FF`, `%25252574oken`, `100%2525`): it fails closed and never falls back to the raw text.
 
+**Listed by the administrator** (M1-7): the header names in `HOOKFERRY_MASKED_HEADERS`, comma-separated and compared without case, are masked in requests and responses too. Delivery refuses to start with an entry that is not a header name.
+
 **Limits of masking.** It is a heuristic by name. It cannot find every secret in arbitrary webhook content: a secret under an innocent header or parameter name, a URL in another header, or a secret in a format other than `name=value` stays visible. Header values are not decoded at all. Bodies and response excerpts are never masked and may hold anything the sender or destination put there.
+
+## Reveal (M1-7)
+
+`POST /api/delivery/events/{eventId}/reveal`, with no body, answers what the detail masks, exactly as stored (FR-50):
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `eventId` | UUID | |
+| `headers` | `[{"name", "value"}, …]` | Every request header line in the order received, unmasked |
+| `queryString` | string or `null` | As received; `null` when the request had none |
+| `attempts` | list | One entry, `{"runId", "attemptNumber", "responseHeaders"}`, for each attempt that received a response, by run and then by number; its header lines unmasked |
+
+- It is a POST so that nothing prefetches, caches or bookmarks it, and so that the BFF checks the CSRF token before relaying it. It changes nothing.
+- The same rule as the detail: the operator's token with the role `hookferry-admin`. It answers `400 invalid-event-id` and `404 event-not-found` like the detail, and `405` to any other method.
+- Each reveal logs one line, `Masked values revealed`, with the `eventId`, the operator's subject (`operator`) and the correlation ID, never a value. A stored audit history comes with M3.
+- Bodies and response excerpts are never masked, so they are not part of the answer.
 
 ## Errors
 
