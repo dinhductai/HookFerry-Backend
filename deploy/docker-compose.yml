@@ -66,7 +66,7 @@ x-web-healthcheck: &web-healthcheck
 
 services:
   postgres:
-    image: postgres:18.7-alpine@sha256:0115267ab5a509022df9319c77be365cef335adb71556c75f60f5360ee247e71
+    image: postgres:18.7-alpine@sha256:160c9d77c84f677c94b26bd4756374f9e5a482a2d225b727776e4d8ad864bf58
     restart: unless-stopped
     logging: *logging
     # Keeps stored values out of PostgreSQL's own log (TD-14). terse drops the DETAIL lines, which quote a
@@ -372,7 +372,7 @@ services:
   # command shows it; the script refuses to start Redis without one.
   redis:
     profiles: [app]
-    image: redis:8.10.3-alpine@sha256:7958cfbb9d152f87dadfbc89f1b0b15938f0b81ff8982feb327476f4911935c3
+    image: redis:8.12.2-alpine@sha256:7c001f908c1ff6b7cb87fabf75dce17abea4de0f4a4a1e26d94a43a7c2a4ddb2
     restart: unless-stopped
     user: "999:1000" # the image's redis user
     read_only: true
@@ -409,7 +409,7 @@ services:
   # existing PostgreSQL volume, and exits; Keycloak starts only if it succeeded.
   keycloak-database:
     profiles: [app]
-    image: postgres:18.7-alpine@sha256:0115267ab5a509022df9319c77be365cef335adb71556c75f60f5360ee247e71
+    image: postgres:18.7-alpine@sha256:160c9d77c84f677c94b26bd4756374f9e5a482a2d225b727776e4d8ad864bf58
     restart: "no"
     user: "70:70"
     read_only: true
