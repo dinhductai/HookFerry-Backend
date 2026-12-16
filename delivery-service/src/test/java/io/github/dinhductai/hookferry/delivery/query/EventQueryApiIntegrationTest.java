@@ -42,7 +42,9 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
 /** The query API over real HTTP, against its own PostgreSQL, with every answer checked against the API document. */
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
+@SpringBootTest(
+        webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
+        properties = "hookferry.query.masked-headers=X-Test-Listed")
 @Testcontainers
 @ExtendWith(OutputCaptureExtension.class)
 class EventQueryApiIntegrationTest {
@@ -236,7 +238,7 @@ class EventQueryApiIntegrationTest {
                 T0,
                 """
                 [["Authorization", "Bearer %1$s"], ["authorization", "Basic %1$s"], ["X-API-KEY", "%1$s"],
-                 ["X-Test-Only", "first"], ["x-test-only", "second"], ["Cookie", "sid=%2$s"],
+                 ["X-Test-Only", "first"], ["x-test-only", "second"], ["Cookie", "sid=%2$s"], ["x-test-listed", "%1$s"],
                  ["Referer", "https://user:%3$s@x.test/p"], ["Content-Type", "application/json"]]""".formatted(API_SECRET, COOKIE_SECRET, DESTINATION_SECRET),
                 "token=%1$s&%%61pi_key=%1$s&page=2&page=3&sig=%1$s&next=%%2Fcb%%3Faccess_token%%3D%1$s"
                         .formatted(QUERY_SECRET),
@@ -267,6 +269,7 @@ class EventQueryApiIntegrationTest {
                         "X-Test-Only: first",
                         "x-test-only: second",
                         "Cookie: ***",
+                        "x-test-listed: ***",
                         "Referer: ***",
                         "Content-Type: application/json");
         assertThat(detail.get("queryString").asString())
@@ -300,6 +303,68 @@ class EventQueryApiIntegrationTest {
                 .doesNotContain(QUERY_SECRET)
                 .doesNotContain(DESTINATION_SECRET)
                 .doesNotContain(BODY_MARKER);
+    }
+
+    @Test
+    void revealsTheMaskedValuesWithAPostAndLogsWhoAskedButNoValue(CapturedOutput output) throws Exception {
+        UUID eventId = UUID.randomUUID();
+        rows.event(
+                eventId,
+                ENDPOINT,
+                T0,
+                "[[\"Authorization\", \"Bearer %1$s\"], [\"Cookie\", \"sid=%2$s\"], [\"X-Test-Only\", \"kept\"]]"
+                        .formatted(API_SECRET, COOKIE_SECRET),
+                "token=%s&page=2".formatted(QUERY_SECRET),
+                ("{\"marker\":\"" + BODY_MARKER + "\"}").getBytes(StandardCharsets.UTF_8));
+        UUID runId = UUID.randomUUID();
+        rows.run(runId, eventId, "INITIAL", "SUCCEEDED", 1, T0);
+        rows.attempt(
+                runId,
+                1,
+                T0,
+                "SUCCEEDED",
+                200,
+                "[[\"set-cookie\", \"s=%s\"]]".formatted(COOKIE_SECRET),
+                "ok".getBytes(StandardCharsets.UTF_8),
+                null);
+
+        HttpResponse<String> response = post("/api/delivery/events/" + eventId + "/reveal", "reveal-1");
+        JsonNode revealed = json(response);
+
+        assertThat(response.statusCode()).isEqualTo(200);
+        assertThat(response.headers().firstValue("Cache-Control")).hasValue("no-store");
+        assertThat(revealed.get("eventId").asString()).isEqualTo(eventId.toString());
+        assertThat(headerLines(revealed.get("headers")))
+                .containsExactly(
+                        "Authorization: Bearer " + API_SECRET, "Cookie: sid=" + COOKIE_SECRET, "X-Test-Only: kept");
+        assertThat(revealed.get("queryString").asString()).isEqualTo("token=" + QUERY_SECRET + "&page=2");
+        JsonNode attempt = revealed.get("attempts").get(0);
+        assertThat(attempt.get("runId").asString()).isEqualTo(runId.toString());
+        assertThat(attempt.get("attemptNumber").asInt()).isEqualTo(1);
+        assertThat(headerLines(attempt.get("responseHeaders"))).containsExactly("set-cookie: s=" + COOKIE_SECRET);
+        assertThat(response.body()).as("never the body").doesNotContain(BODY_MARKER);
+        assertMatchesSchema(revealed, "RevealedEvent");
+        assertThat(output.getOut())
+                .contains("\"message\":\"Masked values revealed\"")
+                .contains("\"eventId\":\"" + eventId + "\"")
+                .contains("\"operator\":\"")
+                .contains("\"correlationId\":\"reveal-1\"")
+                .doesNotContain(API_SECRET)
+                .doesNotContain(COOKIE_SECRET)
+                .doesNotContain(QUERY_SECRET);
+    }
+
+    @Test
+    void refusesARevealOfAnUnknownOrMalformedEventOrWithAnotherMethod(CapturedOutput output) throws Exception {
+        assertProblem(
+                post("/api/delivery/events/" + UUID.randomUUID() + "/reveal", "reveal-2"),
+                404,
+                "event-not-found",
+                "reveal-2");
+        assertProblem(post("/api/delivery/events/not-a-uuid/reveal", "reveal-3"), 400, "invalid-event-id", "reveal-3");
+        assertThat(get("/api/delivery/events/" + UUID.randomUUID() + "/reveal").statusCode())
+                .isEqualTo(405);
+        assertThat(output.getOut()).doesNotContain("Masked values revealed");
     }
 
     @Test
@@ -412,7 +477,7 @@ class EventQueryApiIntegrationTest {
     }
 
     @Test
-    void describesBothOperationsTheirParametersAndErrorsInTheApiDocument() throws Exception {
+    void describesEveryOperationItsParametersAndErrorsInTheApiDocument() throws Exception {
         HttpResponse<String> response = get("/v3/api-docs");
         JsonNode document = json(response);
 
@@ -420,7 +485,10 @@ class EventQueryApiIntegrationTest {
         assertThat(document.get("openapi").asString()).isEqualTo("3.1.0");
         assertThat(document.get("servers").toString()).isEqualTo("[{\"url\":\"/\"}]");
         assertThat(names(document.get("paths")))
-                .containsExactlyInAnyOrder("/api/delivery/events", "/api/delivery/events/{eventId}");
+                .containsExactlyInAnyOrder(
+                        "/api/delivery/events",
+                        "/api/delivery/events/{eventId}",
+                        "/api/delivery/events/{eventId}/reveal");
         JsonNode list = document.get("paths").get("/api/delivery/events").get("get");
         JsonNode limit = list.get("parameters").get(0);
         assertThat(limit.get("name").asString()).isEqualTo("limit");
@@ -436,7 +504,16 @@ class EventQueryApiIntegrationTest {
         assertThat(eventId.get("required").asBoolean()).isTrue();
         assertThat(eventId.get("schema").toString()).isEqualTo("{\"type\":\"string\",\"format\":\"uuid\"}");
         assertThat(names(detail.get("responses"))).containsExactlyInAnyOrder("200", "400", "404", "500", "503");
-        for (JsonNode operation : List.of(list, detail)) {
+        JsonNode reveal = document.get("paths")
+                .get("/api/delivery/events/{eventId}/reveal")
+                .get("post");
+        assertThat(names(document.get("paths").get("/api/delivery/events/{eventId}/reveal")))
+                .containsExactly("post");
+        assertThat(reveal.get("parameters")).hasSize(1);
+        assertThat(reveal.get("parameters").get(0).get("in").asString()).isEqualTo("path");
+        assertThat(reveal.has("requestBody")).isFalse();
+        assertThat(names(reveal.get("responses"))).containsExactlyInAnyOrder("200", "400", "404", "500", "503");
+        for (JsonNode operation : List.of(list, detail, reveal)) {
             JsonNode responses = operation.get("responses");
             assertThat(responses.get("200").get("content").has("application/json"))
                     .isTrue();
@@ -472,6 +549,8 @@ class EventQueryApiIntegrationTest {
                         "EncodedBytes",
                         "RunDetail",
                         "AttemptDetail",
+                        "RevealedEvent",
+                        "RevealedAttempt",
                         "Problem");
     }
 
@@ -624,6 +703,13 @@ class EventQueryApiIntegrationTest {
     private HttpResponse<String> get(String path, String correlationId) throws Exception {
         return send(HttpRequest.newBuilder(uri(path))
                 .header(CorrelationIdFilter.HEADER, correlationId)
+                .build());
+    }
+
+    private HttpResponse<String> post(String path, String correlationId) throws Exception {
+        return send(HttpRequest.newBuilder(uri(path))
+                .header(CorrelationIdFilter.HEADER, correlationId)
+                .POST(HttpRequest.BodyPublishers.noBody())
                 .build());
     }
 
