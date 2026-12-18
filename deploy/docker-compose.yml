@@ -188,6 +188,9 @@ services:
       HOOKFERRY_INGESTION_CLIENT_SECRET: ${HOOKFERRY_INGESTION_CLIENT_SECRET:-}
       # X-Forwarded-For is trusted from the edge's own address only, never from the rest of its network (TD-22).
       SERVER_TOMCAT_REMOTEIP_INTERNAL_PROXIES: ${HOOKFERRY_EDGE_ADDRESS:-172.31.250.2}/32
+      # The operator's token on the status API only (M1-9), relayed by the BFF; webhooks never need Keycloak.
+      HOOKFERRY_ISSUER_URI: http://hookferry.localhost:${HOOKFERRY_DASHBOARD_PORT:-8080}/auth/realms/hookferry
+      HOOKFERRY_JWK_SET_URI: http://keycloak:8080/auth/realms/hookferry/protocol/openid-connect/certs
     networks: [default, edge]
     # The Management dependency orders the first start only, so the configuration copy fills at once. A later
     # Management or RabbitMQ outage does not stop Ingestion (S4, S6).
@@ -266,6 +269,8 @@ services:
       SERVER_ADDRESS: 0.0.0.0
       SERVER_PORT: "8080"
       HOOKFERRY_DELIVERY_URL: http://delivery-service:8080
+      # Ingestion's pending-ingestion status, relayed at /api/ingestion/status (M1-9).
+      HOOKFERRY_INGESTION_URL: http://ingestion-service:8080
       # Sign-in through Keycloak, sessions in Redis (M1-3). The issuer and the dashboard are the addresses the browser
       # uses; the BFF reaches the issuer through the edge, by its alias on the edge network (ADR 0008). Without the
       # client secret the BFF refuses to start: deploy/keycloak/install.sh sets the same value in Keycloak.

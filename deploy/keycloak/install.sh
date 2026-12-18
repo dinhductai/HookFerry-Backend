@@ -205,6 +205,13 @@ if ! kcadm get "clients/$client/protocol-mappers/models" -r hookferry --fields n
   printf '%s' '{"name":"realm roles in ID token","protocol":"openid-connect","protocolMapper":"oidc-usermodel-realm-role-mapper","config":{"claim.name":"realm_access.roles","jsonType.label":"String","multivalued":"true","id.token.claim":"true","access.token.claim":"false","userinfo.token.claim":"false","introspection.token.claim":"false"}}' \
     | kcadm create "clients/$client/protocol-mappers/models" -r hookferry -f - >/dev/null
 fi
+# Ingestion's audience in the BFF's access tokens, for its status API (M1-9). Installs older than M1-9 imported the
+# realm without it.
+if ! kcadm get "clients/$client/protocol-mappers/models" -r hookferry --fields name --format csv --noquotes \
+    | grep -qx 'audience hookferry-ingestion'; then
+  printf '%s' '{"name":"audience hookferry-ingestion","protocol":"openid-connect","protocolMapper":"oidc-audience-mapper","config":{"included.client.audience":"hookferry-ingestion","access.token.claim":"true","id.token.claim":"false","introspection.token.claim":"true"}}' \
+    | kcadm create "clients/$client/protocol-mappers/models" -r hookferry -f - >/dev/null
+fi
 
 # The service accounts' secrets (M1-4), in JSON on standard input. Their clients, scopes and audience come from the
 # realm file.
