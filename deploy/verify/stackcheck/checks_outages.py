@@ -77,6 +77,8 @@ def ingestion_crash(ctx: Context) -> None:
     ctx.report.check("D1", "at the 200, the event and a PENDING outbox record are committed",
                      ctx.intake_rows(accepted.event_id) == 1 and [s for _, s in outbox] == ["PENDING"], outbox)
     message_id = outbox[0][0]
+    pending_status(ctx, "D1", "the pending-ingestion status shows the waiting webhook and its age",
+                   lambda status: status.get("pendingCount", 0) >= 1 and status.get("oldestPendingSince") is not None)
 
     ctx.docker.run(["kill", "--signal", "KILL", ctx.stack.container("ingestion-service")])
     state = wait_stopped(ctx, "ingestion-service")
@@ -111,6 +113,17 @@ def ingestion_crash(ctx: Context) -> None:
                           "received it intact", accepted, message_id)
     ctx.report.check("D2", "no service was restarted to recover: Ingestion's container and start time are unchanged",
                      _started(ctx, "ingestion-service") == restarted)
+    pending_status(ctx, "D2", "the pending-ingestion status clears: nothing waits, no oldest age",
+                   lambda status: status.get("pendingCount") == 0 and status.get("oldestPendingSince") is None)
+
+
+def pending_status(ctx: Context, check_id: str, name: str, expected) -> None:
+    """M1-9: Ingestion's status API through the BFF, as the Operations banner reads it."""
+    def read():
+        response = ctx.dashboard_get("/api/ingestion/status")
+        return response.status, response.json() if response.status == 200 else {}
+    status, body = wait_until("the pending-ingestion status", read, 30, until=lambda found: expected(found[1]))
+    ctx.report.check(check_id, name, status == 200 and expected(body), f"{status} {body}")
 
 
 def queued_while_delivery_down(ctx: Context) -> None:

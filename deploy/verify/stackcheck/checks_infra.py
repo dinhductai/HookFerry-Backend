@@ -39,7 +39,9 @@ EXPECTED_VARIABLES = {
                                              "HOOKFERRY_ALLOW_PRIVATE_DESTINATIONS"} | _BROKER_USER,
     "ingestion-service": _SERVICE_COMMON | _BROKER_CLIENT | {"INGESTION_DB_PASSWORD",
                                                              "SERVER_TOMCAT_REMOTEIP_INTERNAL_PROXIES",
-                                                             "HOOKFERRY_INGESTION_CLIENT_SECRET"},
+                                                             "HOOKFERRY_INGESTION_CLIENT_SECRET",
+                                                             # The status API's token checks (M1-9).
+                                                             "HOOKFERRY_ISSUER_URI", "HOOKFERRY_JWK_SET_URI"},
     "delivery-service": _SERVICE_COMMON | _BROKER_CLIENT | {"DELIVERY_DB_PASSWORD", "HOOKFERRY_INSTALLATION_KEY",
                                                             "HOOKFERRY_DELIVERY_ALLOWED_HOSTS",
                                                             "HOOKFERRY_ALLOW_PRIVATE_DESTINATIONS",
@@ -48,6 +50,7 @@ EXPECTED_VARIABLES = {
                                                             "HOOKFERRY_JWK_SET_URI"},
     # No database or broker: where Delivery is, and since M1-3 its sign-in through Keycloak and its sessions in Redis.
     "bff-service": {"SERVER_ADDRESS", "SERVER_PORT", "HOOKFERRY_DELIVERY_URL", "HOOKFERRY_MANAGEMENT_URL", "HOOKFERRY_ISSUER_URI",
+                    "HOOKFERRY_INGESTION_URL",
                     "HOOKFERRY_DASHBOARD_URL", "HOOKFERRY_BFF_CLIENT_SECRET", "HOOKFERRY_REDIS_HOST", "REDIS_PASSWORD",
                     "HOOKFERRY_SESSION_IDLE_TIMEOUT", "HOOKFERRY_SESSION_ABSOLUTE_TIMEOUT", "HOOKFERRY_COOKIE_SECURE"},
     # Redis (M1-3): its password only, under the name redis-cli reads.
