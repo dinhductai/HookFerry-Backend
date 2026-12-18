@@ -36,8 +36,13 @@
             <groupId>org.springframework.boot</groupId>
             <artifactId>spring-boot-starter-flyway</artifactId>
         </dependency>
-        <!-- Client credentials for Management's internal API (M1-4). The library, not the starter: the starter would
-             also bring Spring Boot's web security, which would put the webhook path behind a login. -->
+        <!-- The operator's token on the status API (M1-9). Ingestion's own security chain covers /api/ingestion/**
+             only, so the webhook path never needs a token (security/SecurityConfiguration). -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-security-oauth2-resource-server</artifactId>
+        </dependency>
+        <!-- Client credentials for Management's internal API (M1-4). The library, not the starter. -->
         <dependency>
             <groupId>org.springframework.security</groupId>
             <artifactId>spring-security-oauth2-client</artifactId>

@@ -96,6 +96,12 @@ hookferry:
   ingestion:
     # Bytes; a larger body gets 413 and is not stored (FR-13). 1 MiB.
     max-body-size: ${HOOKFERRY_INGESTION_MAX_BODY_BYTES:1048576}
+  tokens:
+    # The dashboard's tokens on the status API, relayed by the BFF (M1-9): the issuer they must name, the public one,
+    # compared and never fetched; and the realm's signing keys, fetched at the first token from Keycloak on the Compose
+    # network. Webhooks never need them.
+    issuer-uri: ${HOOKFERRY_ISSUER_URI:http://hookferry.localhost:8080/auth/realms/hookferry}
+    jwk-set-uri: ${HOOKFERRY_JWK_SET_URI:http://keycloak:8080/auth/realms/hookferry/protocol/openid-connect/certs}
   service-account:
     # Ingestion's Keycloak service account (M1-4): its token is sent to Management's internal API.
     client-id: hookferry-ingestion
