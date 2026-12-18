@@ -66,7 +66,7 @@ class SecurityConfiguration {
                         .permitAll()
                         .requestMatchers("/actuator/health", "/actuator/health/**", "/error")
                         .permitAll()
-                        .requestMatchers("/api/delivery/**", "/api/management/**")
+                        .requestMatchers("/api/delivery/**", "/api/ingestion/**", "/api/management/**")
                         .access(SecurityConfiguration::requireAdminRole)
                         .anyRequest()
                         .authenticated())

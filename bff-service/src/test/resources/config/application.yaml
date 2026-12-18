@@ -5,6 +5,9 @@ hookferry:
     issuer: http://127.0.0.1:9/auth/realms/hookferry
     client-secret: test-only-client-secret
     dashboard-url: http://hookferry.localhost:8080
+  ingestion:
+    # Nothing listens on the discard port; tests that relay point this at their own stand-in for Ingestion.
+    url: http://127.0.0.1:9
   delivery:
     # Nothing listens on the discard port, so no test reaches a Delivery running on this machine. Tests that relay
     # point this at their own stand-in for Delivery.

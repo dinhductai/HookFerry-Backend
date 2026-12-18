@@ -81,6 +81,11 @@ hookferry:
     url: ${HOOKFERRY_MANAGEMENT_URL:http://127.0.0.1:8091}
     connect-timeout: 2s
     response-timeout: 30s
+  ingestion:
+    # Ingestion's status API (M1-9), for runs on this machine; containers set HOOKFERRY_INGESTION_URL.
+    url: ${HOOKFERRY_INGESTION_URL:http://127.0.0.1:8092}
+    connect-timeout: 2s
+    response-timeout: 10s
   delivery:
     # Delivery's query API, for runs on this machine; containers set HOOKFERRY_DELIVERY_URL (M1-1).
     url: ${HOOKFERRY_DELIVERY_URL:http://127.0.0.1:8093}
