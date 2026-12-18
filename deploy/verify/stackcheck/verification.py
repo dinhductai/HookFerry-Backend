@@ -212,6 +212,7 @@ class Verification:
         checks_infra.check_isolation(ctx)
         checks_infra.check_connections(ctx)
         checks_infra.check_rabbitmq(ctx)
+        checks_infra.check_broker_users(ctx)
         checks_infra.check_destination(ctx)
         checks_infra.check_ready(ctx)
         checks_infra.check_new_volume_brokers(ctx)

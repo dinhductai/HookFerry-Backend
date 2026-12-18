@@ -64,11 +64,11 @@ class VersionTest(unittest.TestCase):
         self.assertIsNotNone(version_problem("24.0.9", linux_host=False))
         self.assertIsNotNone(version_problem("", linux_host=False))
 
-    def test_requires_compose_2_20_2_for_start_interval(self):
-        for accepted in ("2.20.2", "v2.29.7", "2.38.1-desktop.1", "5.0.0"):
+    def test_requires_compose_2_23_1_for_inline_config_content(self):
+        for accepted in ("2.23.1", "v2.29.7", "2.38.1-desktop.1", "5.0.0"):
             with self.subTest(accepted=accepted):
                 self.assertIsNone(compose_problem(accepted))
-        for refused in ("2.20.1", "2.20", "v2.0.0", "1.29.2", "", "unknown"):
+        for refused in ("2.23.0", "2.20.2", "2.20", "v2.0.0", "1.29.2", "", "unknown"):
             with self.subTest(refused=refused):
                 self.assertIsNotNone(compose_problem(refused))
 

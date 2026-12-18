@@ -417,6 +417,11 @@ def run_management_checks(ctx: Context) -> None:
     if seconds_until_status(ctx, survivor["ingestToken"], 200, "M6-ready", 30) is None:
         raise Abort("M6: the new endpoint's token was never accepted")
     survivor = check_reconciliation(ctx, admin, survivor)
+    # M6 just saw the relay publish; M8 recreates Management's database, after which it has published nothing yet.
+    connected = {item["user"] for item in ctx.stack.rabbitmqctl("list_connections", "user")}
+    ctx.report.check("M6", "Management's relay published as its own broker user, management_svc (TD-50)",
+                     "management_svc" in connected and ctx.values["RABBITMQ_DEFAULT_USER"] not in connected,
+                     sorted(connected))
     # M7 deletes the rotated endpoint and a project of its own; the survivor's project stays for M8.
     other = admin.project(f"m7 {ctx.run_id}")
     doomed = admin.endpoint(other["id"], "m7 deleted")

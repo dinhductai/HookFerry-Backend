@@ -17,9 +17,10 @@ spring:
     # relay talks to it (M1-5): the admin API keeps working while it is down, and the replicas reconcile every 60 s.
     host: localhost
     port: 5672
-    # Required: the service does not start without them (RequiredSecrets). The values Compose gives RabbitMQ.
-    username: ${RABBITMQ_DEFAULT_USER:}
-    password: ${RABBITMQ_DEFAULT_PASS:}
+    # Required: the service does not start without them (RequiredSecrets). Its own broker user (management_svc, TD-50),
+    # allowed only its own exchanges and queues by the broker definitions in deploy/docker-compose.yml.
+    username: ${RABBITMQ_USERNAME:}
+    password: ${RABBITMQ_PASSWORD:}
     virtual-host: ${RABBITMQ_DEFAULT_VHOST:}
     connection-timeout: 5s
     channel-rpc-timeout: 5s

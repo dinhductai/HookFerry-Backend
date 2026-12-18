@@ -21,7 +21,7 @@ from .settings import Settings
 
 MINIMUM_ENGINE = (25, 0, 0)  # health checks use start_interval
 MINIMUM_ENGINE_LINUX = (28, 0, 0)  # earlier engines let other hosts reach ports published on 127.0.0.1
-MINIMUM_COMPOSE = (2, 20, 2)  # start_interval in a Compose file (Compose file reference, healthcheck)
+MINIMUM_COMPOSE = (2, 23, 1)  # a config's inline content, RabbitMQ's definitions (TD-50); start_interval since 2.20.2
 LOCAL_ENDPOINTS = ("unix://", "npipe://")  # this machine's daemon: a Unix socket or a Windows named pipe
 ROUTE_TYPES = {"unicast", "local", "broadcast", "multicast", "throw", "unreachable", "prohibit", "blackhole", "nat",
                "anycast"}

@@ -110,10 +110,14 @@ services:
     # RabbitMQ names its node, and the node's data directory, after the hostname. A fixed hostname lets a
     # recreated container find its existing queues, messages and users in the volume.
     hostname: rabbitmq
-    environment:
-      RABBITMQ_DEFAULT_USER: ${RABBITMQ_DEFAULT_USER:?set RABBITMQ_DEFAULT_USER in deploy/.env}
-      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_DEFAULT_PASS:?set RABBITMQ_DEFAULT_PASS in deploy/.env}
-      RABBITMQ_DEFAULT_VHOST: ${RABBITMQ_DEFAULT_VHOST:?set RABBITMQ_DEFAULT_VHOST in deploy/.env}
+    # Its users, virtual host and permissions come from the definitions below at every start (TD-50): the
+    # administrator, and one user per service allowed only its own exchanges and queues. RabbitMQ then seeds no
+    # default user; a changed password in deploy/.env takes effect at the next start.
+    configs:
+      - source: rabbitmq-definitions-setting
+        target: /etc/rabbitmq/conf.d/90-definitions.conf
+      - source: rabbitmq-definitions
+        target: /etc/rabbitmq/definitions.json
     volumes:
       - rabbitmq-data:/var/lib/rabbitmq
     healthcheck:
@@ -146,8 +150,8 @@ services:
       HOOKFERRY_INSTALLATION_KEY: ${HOOKFERRY_INSTALLATION_KEY:?set HOOKFERRY_INSTALLATION_KEY in deploy/.env}
       # The endpoint.changed relay (M1-5). Management starts without RabbitMQ; its notifications wait in its outbox.
       SPRING_RABBITMQ_HOST: rabbitmq
-      RABBITMQ_DEFAULT_USER: ${RABBITMQ_DEFAULT_USER:?set RABBITMQ_DEFAULT_USER in deploy/.env}
-      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_DEFAULT_PASS:?set RABBITMQ_DEFAULT_PASS in deploy/.env}
+      RABBITMQ_USERNAME: management_svc
+      RABBITMQ_PASSWORD: ${MANAGEMENT_RABBITMQ_PASSWORD:?set MANAGEMENT_RABBITMQ_PASSWORD in deploy/.env}
       RABBITMQ_DEFAULT_VHOST: ${RABBITMQ_DEFAULT_VHOST:?set RABBITMQ_DEFAULT_VHOST in deploy/.env}
       # Service-account tokens (M1-4): the issuer they must name, the public one, and the realm's keys, fetched from
       # Keycloak on the default network.
@@ -174,8 +178,8 @@ services:
       SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/hookferry_ingestion
       INGESTION_DB_PASSWORD: ${INGESTION_DB_PASSWORD:?set INGESTION_DB_PASSWORD in deploy/.env}
       SPRING_RABBITMQ_HOST: rabbitmq
-      RABBITMQ_DEFAULT_USER: ${RABBITMQ_DEFAULT_USER:?set RABBITMQ_DEFAULT_USER in deploy/.env}
-      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_DEFAULT_PASS:?set RABBITMQ_DEFAULT_PASS in deploy/.env}
+      RABBITMQ_USERNAME: ingestion_svc
+      RABBITMQ_PASSWORD: ${INGESTION_RABBITMQ_PASSWORD:?set INGESTION_RABBITMQ_PASSWORD in deploy/.env}
       RABBITMQ_DEFAULT_VHOST: ${RABBITMQ_DEFAULT_VHOST:?set RABBITMQ_DEFAULT_VHOST in deploy/.env}
       HOOKFERRY_MANAGEMENT_URL: http://management-service:8080
       # The service account whose token Management requires (M1-4). Without the secret the service refuses to start;
@@ -214,8 +218,8 @@ services:
       # Encrypts the destinations Delivery stores (M1-8, ADR 0014): the same key as Management's.
       HOOKFERRY_INSTALLATION_KEY: ${HOOKFERRY_INSTALLATION_KEY:?set HOOKFERRY_INSTALLATION_KEY in deploy/.env}
       SPRING_RABBITMQ_HOST: rabbitmq
-      RABBITMQ_DEFAULT_USER: ${RABBITMQ_DEFAULT_USER:?set RABBITMQ_DEFAULT_USER in deploy/.env}
-      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_DEFAULT_PASS:?set RABBITMQ_DEFAULT_PASS in deploy/.env}
+      RABBITMQ_USERNAME: delivery_svc
+      RABBITMQ_PASSWORD: ${DELIVERY_RABBITMQ_PASSWORD:?set DELIVERY_RABBITMQ_PASSWORD in deploy/.env}
       RABBITMQ_DEFAULT_VHOST: ${RABBITMQ_DEFAULT_VHOST:?set RABBITMQ_DEFAULT_VHOST in deploy/.env}
       HOOKFERRY_MANAGEMENT_URL: http://management-service:8080
       # The service account whose token Management requires (M1-4). Without the secret the service refuses to start;
@@ -497,6 +501,43 @@ services:
     depends_on:
       keycloak-database:
         condition: service_completed_successfully
+
+
+configs:
+  rabbitmq-definitions-setting:
+    file: ./rabbitmq/90-definitions.conf
+  # RabbitMQ's definitions, with the passwords from deploy/.env (TD-50). Each service's permissions are regular
+  # expressions over the names in contracts' Messaging: configure to declare an exchange or queue, write to publish
+  # or to bind a queue, read to consume or to bind from an exchange. Nobody consumes delivery.events.dlq: an operator
+  # reads it as the administrator. "$$" is a literal "$". The services' passwords are required in their own blocks.
+  rabbitmq-definitions:
+    content: |
+      {
+        "vhosts": [{"name": "${RABBITMQ_DEFAULT_VHOST:?set RABBITMQ_DEFAULT_VHOST in deploy/.env}"}],
+        "users": [
+          {"name": "${RABBITMQ_DEFAULT_USER:?set RABBITMQ_DEFAULT_USER in deploy/.env}", "tags": ["administrator"],
+           "password": "${RABBITMQ_DEFAULT_PASS:?set RABBITMQ_DEFAULT_PASS in deploy/.env}"},
+          {"name": "management_svc", "tags": [], "password": "${MANAGEMENT_RABBITMQ_PASSWORD}"},
+          {"name": "ingestion_svc", "tags": [], "password": "${INGESTION_RABBITMQ_PASSWORD}"},
+          {"name": "delivery_svc", "tags": [], "password": "${DELIVERY_RABBITMQ_PASSWORD}"}
+        ],
+        "permissions": [
+          {"user": "${RABBITMQ_DEFAULT_USER}", "vhost": "${RABBITMQ_DEFAULT_VHOST}",
+           "configure": ".*", "write": ".*", "read": ".*"},
+          {"user": "management_svc", "vhost": "${RABBITMQ_DEFAULT_VHOST}",
+           "configure": "^hookferry\\.config$$",
+           "write": "^hookferry\\.config$$",
+           "read": "^$$"},
+          {"user": "ingestion_svc", "vhost": "${RABBITMQ_DEFAULT_VHOST}",
+           "configure": "^(hookferry\\.(events|config)|ingestion\\.config)$$",
+           "write": "^(hookferry\\.events|ingestion\\.config)$$",
+           "read": "^(hookferry\\.config|ingestion\\.config)$$"},
+          {"user": "delivery_svc", "vhost": "${RABBITMQ_DEFAULT_VHOST}",
+           "configure": "^(hookferry\\.(events|dlx|config)|delivery\\.(events|events\\.dlq|config))$$",
+           "write": "^(hookferry\\.dlx|delivery\\.(events|events\\.dlq|config))$$",
+           "read": "^(hookferry\\.(events|dlx|config)|delivery\\.(events|config))$$"}
+        ]
+      }
 
 networks:
   # PostgreSQL, RabbitMQ, Management and Delivery are on the default network only; the Shell, Operations and

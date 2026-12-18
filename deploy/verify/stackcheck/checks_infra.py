@@ -27,16 +27,16 @@ MIB = 1024 * 1024
 # The variables Compose gives each container (names only, TD-17); everything else comes from the image.
 _SERVICE_COMMON = {"SERVER_ADDRESS", "SERVER_PORT", "SPRING_DATASOURCE_URL"}
 # Since M1-4 the services that call Management ask Keycloak for their service account's token.
-_BROKER_CLIENT = {"SPRING_RABBITMQ_HOST", "RABBITMQ_DEFAULT_USER", "RABBITMQ_DEFAULT_PASS", "RABBITMQ_DEFAULT_VHOST",
-                  "HOOKFERRY_MANAGEMENT_URL", "HOOKFERRY_TOKEN_URI"}
+# Each service has its own broker user (TD-50): never the administrator's name or password.
+_BROKER_USER = {"SPRING_RABBITMQ_HOST", "RABBITMQ_USERNAME", "RABBITMQ_PASSWORD", "RABBITMQ_DEFAULT_VHOST"}
+_BROKER_CLIENT = _BROKER_USER | {"HOOKFERRY_MANAGEMENT_URL", "HOOKFERRY_TOKEN_URI"}
 EXPECTED_VARIABLES = {
     "management-service": _SERVICE_COMMON | {"MANAGEMENT_DB_PASSWORD", "HOOKFERRY_INSTALLATION_KEY",
                                              "HOOKFERRY_DEV_SEED_ENABLED",
                                              "HOOKFERRY_DEV_SEED_TOKEN", "HOOKFERRY_DEV_SEED_DESTINATION",
                                              "HOOKFERRY_ISSUER_URI", "HOOKFERRY_JWK_SET_URI",
                                              "HOOKFERRY_DELIVERY_ALLOWED_HOSTS",
-                                             "HOOKFERRY_ALLOW_PRIVATE_DESTINATIONS", "SPRING_RABBITMQ_HOST",
-                                             "RABBITMQ_DEFAULT_USER", "RABBITMQ_DEFAULT_PASS", "RABBITMQ_DEFAULT_VHOST"},
+                                             "HOOKFERRY_ALLOW_PRIVATE_DESTINATIONS"} | _BROKER_USER,
     "ingestion-service": _SERVICE_COMMON | _BROKER_CLIENT | {"INGESTION_DB_PASSWORD",
                                                              "SERVER_TOMCAT_REMOTEIP_INTERNAL_PROXIES",
                                                              "HOOKFERRY_INGESTION_CLIENT_SECRET"},
@@ -259,7 +259,7 @@ def check_connections(ctx: Context) -> None:
 
 
 # --------------------------------------------------------------------------------------------------------------------
-# RabbitMQ (I5, I6, I10, I11) and the test destination (I8)
+# RabbitMQ (I5, I6, I10, I11, I14) and the test destination (I8)
 
 
 def cookie_owner(ctx: Context, container: str) -> str:
@@ -292,6 +292,51 @@ def check_rabbitmq(ctx: Context) -> None:
                      and exchanges.get("hookferry.dlx", {}).get("type") == "direct"
                      and all(exchanges.get(name, {}).get("durable") is True for name in ("hookferry.events", "hookferry.dlx")),
                      sorted(exchanges))
+
+
+# Each service's broker user and what it may touch (TD-50): the definitions in deploy/docker-compose.yml.
+BROKER_PERMISSIONS = {
+    "management_svc": (r"^hookferry\.config$", r"^hookferry\.config$", r"^$"),
+    "ingestion_svc": (r"^(hookferry\.(events|config)|ingestion\.config)$", r"^(hookferry\.events|ingestion\.config)$",
+                      r"^(hookferry\.config|ingestion\.config)$"),
+    "delivery_svc": (r"^(hookferry\.(events|dlx|config)|delivery\.(events|events\.dlq|config))$",
+                     r"^(hookferry\.dlx|delivery\.(events|events\.dlq|config))$",
+                     r"^(hookferry\.(events|dlx|config)|delivery\.(events|config))$"),
+}
+SERVICE_BROKER_USERS = {"management-service": "management_svc", "ingestion-service": "ingestion_svc",
+                        "delivery-service": "delivery_svc"}
+
+
+def broker_permission_problems(rows: list[dict], administrator: str) -> list[str]:
+    """How rabbitmqctl's permissions differ from the definitions: every service user only its own names, the
+    administrator everything, and nobody else."""
+    found = {row["user"]: (row["configure"], row["write"], row["read"]) for row in rows}
+    expected = {**BROKER_PERMISSIONS, administrator: (".*", ".*", ".*")}
+    return [f"{user}: {found.get(user)} instead of {wanted}" for user, wanted in expected.items()
+            if found.get(user) != wanted] + [f"unexpected user {user}" for user in found if user not in expected]
+
+
+def check_broker_users(ctx: Context) -> None:
+    """I14 (TD-50): RabbitMQ's users come from the definitions, and each service connects as its own user."""
+    vhost, administrator = ctx.values["RABBITMQ_DEFAULT_VHOST"], ctx.values["RABBITMQ_DEFAULT_USER"]
+    users = {item["user"]: item["tags"] for item in ctx.stack.rabbitmqctl("list_users")}
+    expected_users = {administrator: ["administrator"], **{user: [] for user in BROKER_PERMISSIONS}}
+    ctx.report.check("I14", "the broker's users are the administrator and one untagged user per service, no guest",
+                     users == expected_users, sorted(users))
+    problems = broker_permission_problems(ctx.stack.rabbitmqctl("list_permissions", "-p", vhost), administrator)
+    ctx.report.check("I14", "each service user may configure, write and read only its own exchanges and queues",
+                     not problems, problems)
+    # The consumers connect at start; Management's relay only once it publishes, checked by the management phase (M2).
+    consumers = {SERVICE_BROKER_USERS["ingestion-service"], SERVICE_BROKER_USERS["delivery-service"]}
+    connected = wait_until("Ingestion and Delivery to connect to the broker", lambda: broker_connections(ctx), 120,
+                           until=lambda found: consumers <= found)
+    ctx.report.check("I14", "Ingestion and Delivery connect as their own users; nothing connects as the administrator",
+                     consumers <= connected <= set(SERVICE_BROKER_USERS.values()), sorted(connected))
+
+
+def broker_connections(ctx: Context) -> set[str]:
+    """The users of the broker's open connections."""
+    return {item["user"] for item in ctx.stack.rabbitmqctl("list_connections", "user")}
 
 
 def check_new_volume_brokers(ctx: Context, count: int = 3) -> None:
