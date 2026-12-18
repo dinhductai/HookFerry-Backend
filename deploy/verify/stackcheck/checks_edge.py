@@ -9,10 +9,12 @@ import itertools
 import json
 import os
 import re
+from concurrent.futures import ThreadPoolExecutor
 
 from . import checks_login
 from .context import INGESTION_DB, Context
 from .httpraw import Response, exchange, request
+from .poll import wait_until
 
 CSP_DASHBOARD = ("default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; "
                  "connect-src 'self'; manifest-src 'self'; form-action 'self'; base-uri 'none'; object-src 'none'; "
@@ -513,10 +515,27 @@ class EdgeChecks:
                           f"{len(webhook)} webhook lines")
 
 
+    def rate_limit(self) -> None:
+        """E9 (TD-54): a burst from one client past 50 requests a second (bursts of 100) is answered 429 by the edge."""
+        target = "/hooks/" + "x" * 43  # a well-formed token nobody holds: Ingestion answers it without storing
+        with ThreadPoolExecutor(max_workers=10) as pool:
+            responses = list(pool.map(lambda _: request(self.hook, "POST", target, body=b"{}"), range(200)))
+        limited = [response for response in responses if response.status == 429]
+        problems = self.problem(limited[0], 429, "too-many-requests", "webhook") if limited else ["no 429"]
+        self.report.check("E9", "a burst of 200 webhooks from one client: some are refused 429 by the edge",
+                          not problems and limited[0].first("retry-after") == "1",
+                          f"{len(limited)} of 200 refused; " + "; ".join(problems))
+        after = wait_until("the edge to let the client through again",
+                           lambda: request(self.hook, "POST", target, body=b"{}").status, 10,
+                           until=lambda status: status != 429)
+        self.report.check("E9", "within seconds the same client is answered by Ingestion again", after != 429, after)
+
+
 def run_edge_checks(ctx: Context) -> None:
     checks = EdgeChecks(ctx)
     checks.webhook_listener()
     checks.bodies_and_framing()
     checks.forwarding()
+    checks.rate_limit()
     checks.dashboard()
     checks.logs()
