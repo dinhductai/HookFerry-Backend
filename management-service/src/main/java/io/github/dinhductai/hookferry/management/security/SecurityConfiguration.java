@@ -70,7 +70,8 @@ class SecurityConfiguration {
                         // The container's forward to the error page, after a request was already handled or refused.
                         .dispatcherTypeMatchers(DispatcherType.ERROR)
                         .permitAll()
-                        .requestMatchers(HttpMethod.GET, "/actuator/health", "/actuator/health/**")
+                        .requestMatchers(
+                                HttpMethod.GET, "/actuator/health", "/actuator/health/**", "/actuator/prometheus")
                         .permitAll()
                         .requestMatchers(HttpMethod.GET, INTERNAL_API)
                         .hasAuthority(CONFIG_READ)

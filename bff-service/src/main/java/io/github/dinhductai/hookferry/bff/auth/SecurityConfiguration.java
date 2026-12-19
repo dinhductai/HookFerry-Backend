@@ -64,7 +64,7 @@ class SecurityConfiguration {
         KeycloakSignOut signOut = new KeycloakSignOut(properties, authorizedClients);
         http.authorizeHttpRequests(requests -> requests.requestMatchers(HttpMethod.GET, "/api/session")
                         .permitAll()
-                        .requestMatchers("/actuator/health", "/actuator/health/**", "/error")
+                        .requestMatchers("/actuator/health", "/actuator/health/**", "/actuator/prometheus", "/error")
                         .permitAll()
                         .requestMatchers("/api/delivery/**", "/api/ingestion/**", "/api/management/**")
                         .access(SecurityConfiguration::requireAdminRole)
