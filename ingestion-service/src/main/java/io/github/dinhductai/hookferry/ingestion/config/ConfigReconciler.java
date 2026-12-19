@@ -2,6 +2,7 @@ package io.github.dinhductai.hookferry.ingestion.config;
 
 import io.github.dinhductai.hookferry.ingestion.config.EndpointReplicaRepository.ReplicaSummary;
 import io.github.dinhductai.hookferry.ingestion.correlation.CorrelationIdFilter;
+import io.micrometer.core.instrument.Metrics;
 import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.locks.ReentrantLock;
@@ -95,6 +96,12 @@ public class ConfigReconciler {
             log.atInfo().log("Configuration reconciliation interrupted; the replica is unchanged");
             return;
         }
+        // M1-10: a label of the reason only, from a fixed set; never an ID.
+        Metrics.counter(
+                        "hookferry.config.sync.failures",
+                        "reason",
+                        failure.reason().name())
+                .increment();
         ReplicaSummary state = readStateOrNull();
         LoggingEventBuilder warning =
                 log.atWarn().addKeyValue("reason", failure.reason()).addKeyValue("errorType", failure.errorType());
