@@ -7,6 +7,7 @@ import io.github.dinhductai.hookferry.delivery.dispatch.OutgoingHeaders.Header;
 import io.github.dinhductai.hookferry.delivery.dispatch.OutgoingHeaders.UnsendableHeaderException;
 import io.github.dinhductai.hookferry.delivery.dispatch.RunDispatchStore.Claim;
 import io.github.dinhductai.hookferry.delivery.dispatch.RunDispatchStore.Recorded;
+import io.micrometer.core.instrument.Metrics;
 import java.util.List;
 import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
@@ -128,6 +129,14 @@ class RunWorker {
                     .addKeyValue("errorType", e.getClass().getName())
                     .log("Attempt outcome not stored; the run is sent again once its lease expires");
             return Pass.NOT_RECORDED;
+        }
+        if (recorded != Recorded.STALE) {
+            // M1-10: a label of the outcome only, from a fixed set; never an ID.
+            Metrics.counter(
+                            "hookferry.delivery.attempts",
+                            "outcome",
+                            result.outcome().name())
+                    .increment();
         }
         if (recorded == Recorded.STALE) {
             fields(log.atWarn(), attempt, result)

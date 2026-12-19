@@ -68,6 +68,14 @@ class DashboardTokenIntegrationTest {
     @LocalServerPort
     private int port;
 
+    @Test
+    void servesMetricsWithoutATokenForPrometheus() throws Exception {
+        HttpResponse<String> response = get("/actuator/prometheus", null);
+
+        assertThat(response.statusCode()).isEqualTo(200);
+        assertThat(response.body()).contains("jvm_memory_used_bytes");
+    }
+
     @ParameterizedTest
     @ValueSource(strings = {EVENTS, EVENT, "/v3/api-docs", "/v3/api-docs.yaml"})
     void answersTheOperatorsToken(String path) throws Exception {

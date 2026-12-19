@@ -89,6 +89,18 @@ class IngestionStatusIntegrationTest {
     }
 
     @Test
+    void exposesTheOutboxAsMetricsWithoutAToken() throws Exception {
+        insert("PENDING", OffsetDateTime.now(ZoneOffset.UTC).minusMinutes(2));
+
+        HttpResponse<String> response = get("/actuator/prometheus", null);
+
+        assertThat(response.statusCode()).isEqualTo(200);
+        assertThat(response.body())
+                .contains("hookferry_outbox_pending 1.0")
+                .containsPattern("hookferry_outbox_oldest_age_seconds 1[0-9]{2}\\.");
+    }
+
+    @Test
     void refusesARequestWithoutAToken() throws Exception {
         HttpResponse<String> response = get(STATUS, null);
 

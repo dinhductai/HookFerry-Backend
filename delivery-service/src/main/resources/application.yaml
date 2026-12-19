@@ -47,7 +47,8 @@ management:
   endpoints:
     web:
       exposure:
-        include: health
+        # Prometheus scrapes the metrics on the Compose network (M1-10); the edge never routes /actuator.
+        include: health,prometheus
   health:
     rabbit:
       # RabbitMQ being down stops new events from arriving, not Delivery's other work, so it must not turn the

@@ -46,7 +46,8 @@ management:
   endpoints:
     web:
       exposure:
-        include: health
+        # Prometheus scrapes the metrics on the Compose network (M1-10); the edge never routes /actuator.
+        include: health,prometheus
   endpoint:
     health:
       group:

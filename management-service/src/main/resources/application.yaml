@@ -38,7 +38,8 @@ management:
   endpoints:
     web:
       exposure:
-        include: health
+        # Prometheus scrapes the metrics on the Compose network (M1-10); the edge never routes /actuator.
+        include: health,prometheus
   health:
     rabbit:
       # Management's admin and internal APIs work while RabbitMQ is down, and replicas reconcile every 60 s, so the
