@@ -508,6 +508,73 @@ services:
         condition: service_completed_successfully
 
 
+  # The observability profile (M1-10), off by default: docker compose --profile app --profile observability up -d.
+  # Alloy ships the containers' JSON logs to Loki, redacted; Prometheus scrapes each service's Actuator and RabbitMQ's
+  # queues; Grafana shows one dashboard. No product service depends on any of them, so stopping the profile changes
+  # nothing for webhooks. They sit on the default network only, and only Grafana is published, on loopback.
+  alloy:
+    profiles: [observability]
+    image: grafana/alloy:v1.22.0@sha256:9acc2529bc1edb7f5b2bd801dd8334ebc80c158e3a9e5526ecd7c9a273d43189
+    restart: unless-stopped
+    mem_limit: 256m
+    logging: *logging
+    command: ["run", "--server.http.listen-addr=127.0.0.1:12345", "--storage.path=/var/lib/alloy/data",
+              "/etc/alloy/config.alloy"]
+    environment:
+      # Only this project's containers are read.
+      HOOKFERRY_PROJECT: ${COMPOSE_PROJECT_NAME}
+    volumes:
+      - ./observability/alloy.alloy:/etc/alloy/config.alloy:ro
+      # Read-only: Alloy lists this project's containers and reads their logs; it changes nothing.
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - alloy-data:/var/lib/alloy/data
+
+  loki:
+    profiles: [observability]
+    image: grafana/loki:3.7.11@sha256:4c86f2ad5003304c8da84d29da2279b04eb999d716f8089c88e4fa4a44b0781e
+    restart: unless-stopped
+    mem_limit: 256m
+    logging: *logging
+    command: ["-config.file=/etc/loki/hookferry.yaml"]
+    volumes:
+      - ./observability/loki.yaml:/etc/loki/hookferry.yaml:ro
+      - loki-data:/loki
+
+  prometheus:
+    profiles: [observability]
+    image: prom/prometheus:v3.16.0@sha256:e04987641b57704f408e31f6373ba4138ecf27cb4a165d24aabb6c38fddd0f06
+    restart: unless-stopped
+    mem_limit: 256m
+    logging: *logging
+    command: ["--config.file=/etc/prometheus/prometheus.yml", "--storage.tsdb.path=/prometheus",
+              "--storage.tsdb.retention.time=7d"]
+    volumes:
+      - ./observability/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus-data:/prometheus
+
+  grafana:
+    profiles: [observability]
+    image: grafana/grafana:13.3.2@sha256:81556409ba48b2b922e0adb69a2511337d8ba7578f11962eefa6149a2d815101
+    restart: unless-stopped
+    mem_limit: 256m
+    logging: *logging
+    environment:
+      # Read-only dashboards on loopback: anonymous viewers, no sign-in form, no basic authentication, so there is no
+      # password to set or to leak. The provisioned dashboard and datasources cannot be changed from the UI.
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
+      GF_AUTH_DISABLE_LOGIN_FORM: "true"
+      GF_AUTH_BASIC_ENABLED: "false"
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      GF_NEWS_NEWS_FEED_ENABLED: "false"
+    volumes:
+      - ./observability/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./observability/grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - grafana-data:/var/lib/grafana
+    ports:
+      - "127.0.0.1:${HOOKFERRY_GRAFANA_PORT:-3000}:3000"
+
 configs:
   rabbitmq-definitions-setting:
     file: ./rabbitmq/90-definitions.conf
@@ -558,3 +625,7 @@ networks:
 volumes:
   postgres-data:
   rabbitmq-data:
+  alloy-data:
+  loki-data:
+  prometheus-data:
+  grafana-data:

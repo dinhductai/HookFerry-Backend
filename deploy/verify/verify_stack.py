@@ -22,7 +22,8 @@ from pathlib import Path
 
 MINIMUM_PYTHON = (3, 10)
 EXIT_PASSED, EXIT_FAILED, EXIT_REFUSED, EXIT_ENVIRONMENT = 0, 1, 2, 3
-PHASES = ("infra", "auth", "flow", "edge", "outages", "management", "ssrf", "privacy", "persistence")
+PHASES = ("infra", "auth", "flow", "edge", "outages", "management", "ssrf", "privacy", "persistence",
+          "observability")
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
@@ -36,7 +37,7 @@ def parse_arguments(argv):
     for name in ("preflight", "run"):
         command = commands.add_parser(name, help="check, create nothing" if name == "preflight" else "build, start, "
                                       "check and remove a disposable stack")
-        command.add_argument("--port-base", type=int, default=DEFAULT_PORT_BASE, help="eight ports from here (32100)")
+        command.add_argument("--port-base", type=int, default=DEFAULT_PORT_BASE, help="nine ports from here (32100)")
         command.add_argument("--edge-subnet", default=DEFAULT_EDGE_SUBNET, help="a free /28 (172.31.252.0/28)")
     run = commands.choices["run"]
     run.add_argument("--frontend", type=Path, required=True, help="a HookFerry-Frontend checkout")

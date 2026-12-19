@@ -1,0 +1,57 @@
+// The observability profile's log shipper (M1-10): the JSON logs of this Compose project's containers, read through
+// the Docker socket (read-only), redacted, then sent to Loki. Labels are the Compose service and the log level only:
+// a correlation ID stays in the line and is found with a line filter, never as a label.
+
+discovery.docker "project" {
+  host = "unix:///var/run/docker.sock"
+  filter {
+    name   = "label"
+    values = ["com.docker.compose.project=" + sys.env("HOOKFERRY_PROJECT")]
+  }
+}
+
+discovery.relabel "project" {
+  targets = discovery.docker.project.targets
+  rule {
+    source_labels = ["__meta_docker_container_label_com_docker_compose_service"]
+    target_label  = "service"
+  }
+}
+
+loki.source.docker "project" {
+  host          = "unix:///var/run/docker.sock"
+  targets       = discovery.relabel.project.output
+  relabel_rules = discovery.relabel.project.rules
+  forward_to    = [loki.process.redact.receiver]
+}
+
+loki.process "redact" {
+  // A second line of defence after the services' own rules: a webhook's ingest token in a path, and the values of
+  // Authorization, Cookie and token parameters, never reach Loki.
+  stage.replace {
+    expression = "/hooks/([A-Za-z0-9_-]+)"
+    replace    = "***"
+  }
+  stage.replace {
+    expression = "(?i)(?:authorization|cookie|set-cookie)\"?\\s*[:=]\\s*\"?([^\",}\\r\\n]+)"
+    replace    = "***"
+  }
+  stage.replace {
+    expression = "(?i)[?&\"\\s](?:access_token|refresh_token|id_token|token|code|client_secret|password)=([^&\"\\s]+)"
+    replace    = "***"
+  }
+  // The services log in Elastic Common Schema: {"log": {"level": "INFO"}, ...}. Other lines keep no level.
+  stage.json {
+    expressions = { level = "log.level" }
+  }
+  stage.labels {
+    values = { level = "" }
+  }
+  forward_to = [loki.write.local.receiver]
+}
+
+loki.write "local" {
+  endpoint {
+    url = "http://loki:3100/loki/api/v1/push"
+  }
+}

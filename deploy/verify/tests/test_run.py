@@ -113,7 +113,8 @@ class IdentityTest(unittest.TestCase):
 
         self.assertEqual(document["services"]["postgres"], {"labels": {LABEL: RUN}})
         self.assertEqual(document["services"]["delivery-service"]["build"], {"labels": {LABEL: RUN}})
-        self.assertEqual(set(document["volumes"]), {"postgres-data", "rabbitmq-data"})
+        self.assertEqual(set(document["volumes"]), {"postgres-data", "rabbitmq-data", "alloy-data", "loki-data",
+                                                  "prometheus-data", "grafana-data"})
         self.assertEqual(set(document["networks"]), {"default", "edge"})
 
 
