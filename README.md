@@ -605,6 +605,19 @@ python deploy/verify/verify_stack.py run --frontend ../HookFerry-Frontend
 
 The frontend checkout must be at the revision in `deploy/verify/frontend-revision`.
 
+### Logs and metrics (observability profile)
+
+Off by default (M1-10). Add the profile to see the services' logs and metrics in Grafana:
+
+```bash
+docker compose -f deploy/docker-compose.yml --profile app --profile observability up -d
+```
+
+- **Grafana** at `http://127.0.0.1:3000` (`HOOKFERRY_GRAFANA_PORT`), read-only for anonymous viewers, with no sign-in. The *HookFerry* dashboard shows the outbox's waiting webhooks and the oldest one's age, delivery outcomes, RabbitMQ's queue depth and configuration sync failures. In Explore, `{service=~".+"} |= "<correlation ID>"` finds one webhook's logs in every service.
+- **Alloy** reads this project's container logs through the Docker socket, mounted read-only. It masks ingest tokens in `/hooks/` paths and `Authorization`, `Cookie` and token values, then sends the lines to **Loki** labelled with the service and level only. Logs are kept for 7 days.
+- **Prometheus** scrapes each service's `/actuator/prometheus` and RabbitMQ's queue metrics every 15 s, keeping 7 days. Labels come from fixed sets (outcome, reason, queue): never an ID.
+- No product service depends on the profile: `docker compose --profile observability stop` changes nothing for webhooks. Each of the four containers is limited to 256 MiB.
+
 ### Memory
 
 | Container | Limit (variable) |
