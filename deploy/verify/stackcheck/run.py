@@ -52,6 +52,13 @@ def image_variables(run_id: str) -> dict[str, str]:
     return {f"HOOKFERRY_{app.upper().replace('-', '_')}_IMAGE": image_ref(app, run_id) for app in APP_IMAGES}
 
 
+# Every named volume, the observability profile's included (M1-10), so cleanup finds each by the run's label.
+VOLUMES = ("postgres-data", "rabbitmq-data", "alloy-data", "loki-data", "prometheus-data", "grafana-data")
+
+# The observability profile's services (M1-10): started only by its own phase.
+OBSERVABILITY_SERVICES = ("alloy", "loki", "prometheus", "grafana")
+
+
 def override_document(run_id: str, services: Iterable[str], built: Iterable[str]) -> dict:
     """A Compose file that labels every container, volume, network and built image of the project with the run ID."""
     labels = {LABEL: run_id}
@@ -63,7 +70,7 @@ def override_document(run_id: str, services: Iterable[str], built: Iterable[str]
         service_entries[service] = entry
     return {
         "services": service_entries,
-        "volumes": {"postgres-data": {"labels": labels}, "rabbitmq-data": {"labels": labels}},
+        "volumes": {volume: {"labels": labels} for volume in VOLUMES},
         "networks": {"default": {"labels": labels}, "edge": {"labels": labels}},
     }
 
@@ -362,9 +369,11 @@ class Stack:
     def profiles() -> list[str]:
         return ["--profile", "app"]
 
-    def services(self, with_override: bool = True) -> list[str]:
-        """Service names only; never the resolved configuration, which holds the secrets."""
-        return self.compose("config", "--services", with_override=with_override).stdout.split()
+    def services(self, with_override: bool = True, observability: bool = False) -> list[str]:
+        """Service names only; never the resolved configuration, which holds the secrets. With observability, the
+        observability profile's services too (M1-10)."""
+        extra = ["--profile", "observability"] if observability else []
+        return self.compose(*extra, "config", "--services", with_override=with_override).stdout.split()
 
     def container(self, service: str) -> str:
         return f"{self.project}-{service}-1"

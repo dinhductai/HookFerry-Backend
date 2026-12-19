@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Optional
 
 from . import (checks_auth, checks_dashboard_tokens, checks_edge, checks_flow, checks_infra, checks_login,
-               checks_management, checks_outages, checks_persistence, checks_privacy, checks_ssrf,
+               checks_management, checks_observability, checks_outages, checks_persistence, checks_privacy, checks_ssrf,
                checks_tokens)
 from .context import Abort, Context
 from .docker import Docker, DockerError, SecretInArgument
@@ -162,7 +162,7 @@ class Verification:
         self.ctx = Context(self.report, self.docker, self.stack, self.settings, self.run_id, self.values, self.redactor,
                            self.repo_root, self.frontend, self.compose_digests)
         try:
-            services = self.stack.services(with_override=False)
+            services = self.stack.services(with_override=False, observability=True)
             self.stack.override_file.write_text(json.dumps(override_document(self.run_id, services, BACKEND_SERVICES)),
                                                 encoding="utf-8")
             built = self._build()
@@ -189,6 +189,7 @@ class Verification:
             "ssrf": lambda: checks_ssrf.run_ssrf_checks(self.ctx, self.state_dir),
             "privacy": lambda: checks_privacy.run_privacy_checks(self.ctx),
             "persistence": lambda: checks_persistence.check_persistence(self.ctx),
+            "observability": lambda: checks_observability.run_observability_checks(self.ctx),
         }
         aborted = None
         for name in self.phases:
