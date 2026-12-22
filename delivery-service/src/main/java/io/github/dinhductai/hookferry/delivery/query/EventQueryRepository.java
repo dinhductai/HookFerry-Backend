@@ -2,6 +2,7 @@ package io.github.dinhductai.hookferry.delivery.query;
 
 import java.time.Instant;
 import java.time.OffsetDateTime;
+import java.time.ZoneOffset;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Optional;
@@ -27,7 +28,14 @@ class EventQueryRepository {
      * one statement, whatever the limit. The indexes of V4 and the unique key on {@code (run_id, attempt_number)} serve
      * each part.
      */
-    static final String LATEST_EVENTS = """
+    static final String LATEST_EVENTS = eventsWhere("true");
+
+    /** The same for the events after a cursor in the list's order; {@code event_newest_first} serves this too. */
+    static final String EVENTS_BEFORE = eventsWhere("(received_at, event_id) < (:receivedAt, :eventId)");
+
+    /** @param condition fixed SQL from this class, never input */
+    private static String eventsWhere(String condition) {
+        return """
             select e.event_id, e.endpoint_id, replica.name as endpoint_name, e.received_at, e.content_type, e.body_size,
                    latest_run.run_id, latest_run.kind, latest_run.status, latest_run.cancel_reason,
                    latest_run.attempt_count,
@@ -35,6 +43,7 @@ class EventQueryRepository {
                    latest_attempt.outcome, latest_attempt.status_code
             from (select event_id, endpoint_id, received_at, content_type, body_size
                   from event
+                  where %s
                   order by received_at desc, event_id desc
                   limit :limit) e
             left join endpoint_replica replica on replica.endpoint_id = e.endpoint_id
@@ -49,7 +58,8 @@ class EventQueryRepository {
                                order by attempt_number desc
                                limit 1) latest_attempt on true
             order by e.received_at desc, e.event_id desc
-            """;
+            """.formatted(condition);
+    }
 
     static final String EVENT = """
             select e.event_id, e.endpoint_id, replica.name as endpoint_name, e.received_at, e.correlation_id,
@@ -88,8 +98,18 @@ class EventQueryRepository {
     }
 
     List<EventSummary> findLatest(int limit) {
-        return jdbc.sql(LATEST_EVENTS)
-                .param("limit", limit)
+        return summaries(jdbc.sql(LATEST_EVENTS).param("limit", limit));
+    }
+
+    List<EventSummary> findBefore(EventCursor cursor, int limit) {
+        return summaries(jdbc.sql(EVENTS_BEFORE)
+                .param("receivedAt", cursor.receivedAt().atOffset(ZoneOffset.UTC))
+                .param("eventId", cursor.eventId())
+                .param("limit", limit));
+    }
+
+    private static List<EventSummary> summaries(JdbcClient.StatementSpec statement) {
+        return statement
                 .query((row, rowNumber) -> {
                     UUID runId = row.getObject("run_id", UUID.class);
                     Integer attemptNumber = row.getObject("attempt_number", Integer.class);
