@@ -77,7 +77,7 @@ def check_demonstration(ctx: Context) -> Optional[Accepted]:
                      and not headers & FORBIDDEN_AT_DESTINATION, f"{len(received)} requests, {sorted(headers & FORBIDDEN_AT_DESTINATION)}")
 
     status = wait_until("the run to succeed", lambda: ctx.run_status(event_id), 60,
-                        until=lambda value: value in ("SUCCEEDED", "FAILED"))
+                        until=lambda value: value in ("SUCCEEDED", "FAILED", "EXHAUSTED"))
     attempts = ctx.attempts(event_id)
     ctx.report.check("S12", "12. one attempt with status 200 is stored; the run SUCCEEDED",
                      status == "SUCCEEDED" and attempts == [("SUCCEEDED", "200")], f"{status} {attempts}")

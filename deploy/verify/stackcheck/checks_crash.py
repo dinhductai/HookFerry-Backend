@@ -121,7 +121,8 @@ def run_crash_checks(ctx: Context) -> None:
     accepted = set(sent.accepted)
     runs = wait_until("every accepted webhook to have a finished run", lambda: _runs(ctx), SETTLE_TIMEOUT_SECONDS,
                       until=lambda found: accepted <= {event for event, status in found.items()
-                                                       if status in ("SUCCEEDED", "FAILED", "CANCELLED")},
+                                                       if status in ("SUCCEEDED", "FAILED", "EXHAUSTED",
+                                                                      "CANCELLED")},
                       interval_seconds=2)
     ctx.report.info(f"OBSERVE crash check: everything was delivered {time.monotonic() - settled:.0f} s after the last "
                     "webhook was sent")

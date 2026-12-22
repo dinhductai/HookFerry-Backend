@@ -45,7 +45,7 @@ def accept(ctx: Context, check_id: str, name: str, suffix: str) -> Accepted:
 def delivered(ctx: Context, check_id: str, name: str, accepted: Accepted, message_id: str) -> None:
     """The event reached Delivery under its Broker Message ID, its run succeeded and the destination received it."""
     status = wait_until(f"event {accepted.event_id[:8]}'s run to finish", lambda: ctx.run_status(accepted.event_id), 120,
-                        until=lambda value: value in ("SUCCEEDED", "FAILED"))
+                        until=lambda value: value in ("SUCCEEDED", "FAILED", "EXHAUSTED"))
     processed = ctx.processed(message_id)
     received = ctx.destination_requests(accepted.event_id)
     intact = all(ctx.request_body_sha256(item) == accepted.body_sha256 for item in received)
