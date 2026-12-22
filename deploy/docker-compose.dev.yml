@@ -22,7 +22,7 @@ services:
       - "127.0.0.1:${HOOKFERRY_REDIS_PORT:-6379}:6379" # for a BFF run from the IDE
 
   test-destination:
-    image: wiremock/wiremock:3.13.2@sha256:0d4ecb3e4dc8213fd7a4d37d6a78f6e6b553a6d2e15bd51b0999781282ac61b3
+    image: wiremock/wiremock:3.13.3-1@sha256:69813a9bda7dc3b9761d009a93bc7ea1cd716d148eb0616572faba9b6cc079a3
     restart: unless-stopped
     user: "65534:65534" # nobody; the image would otherwise run as root
     command: ["--disable-banner", "--max-request-journal-entries=5000"]

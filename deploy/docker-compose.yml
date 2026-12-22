@@ -66,7 +66,7 @@ x-web-healthcheck: &web-healthcheck
 
 services:
   postgres:
-    image: postgres:18.7-alpine@sha256:0115267ab5a509022df9319c77be365cef335adb71556c75f60f5360ee247e71
+    image: postgres:18.7-alpine@sha256:8b91ad9fee480dd9c050dd82285299bd6922db2a7cf19afb00fdb936ec561ce5
     restart: unless-stopped
     logging: *logging
     # Keeps stored values out of PostgreSQL's own log (TD-14). terse drops the DETAIL lines, which quote a
@@ -100,7 +100,7 @@ services:
       start_period: 30s
 
   rabbitmq:
-    image: rabbitmq:4.4.1-management-alpine@sha256:e5912b7339fb6562df504f7c3f82da41848890eb587f349980a3576a57c79f44
+    image: rabbitmq:4.4.1-management-alpine@sha256:b5a3e82ef53a56a0dc58584ccc9dac4bcf475078475fe023c13ed8abe26a7aae
     restart: unless-stopped
     # The image's rabbitmq user. The broker and the healthcheck's docker exec then run as the same user, so whichever
     # creates /var/lib/rabbitmq/.erlang.cookie on a new volume, the other can read it (TD-41). A new named volume gets
@@ -347,7 +347,7 @@ services:
   # serves its page, and stops before the containers it routes to.
   edge:
     <<: *web
-    image: nginx:1.30.8-alpine@sha256:8eb04fe3b385090e9aa02961f77398ad09b6bf33ab07f6669a5bb7acce22c0d3
+    image: nginx:1.30.9-alpine@sha256:83cc137be6094da4a311e2882a048eb15d463ff06250f4c05dd611d27468bdce
     command: ["nginx", "-c", "/etc/nginx/hookferry/edge.conf", "-g", "daemon off;"]
     mem_limit: ${HOOKFERRY_EDGE_MEMORY:-128m}
     # The dashboard listens on the published port inside the container too (M1-2): the image's start step writes its
@@ -395,7 +395,7 @@ services:
   # command shows it; the script refuses to start Redis without one.
   redis:
     profiles: [app]
-    image: redis:8.10.3-alpine@sha256:7958cfbb9d152f87dadfbc89f1b0b15938f0b81ff8982feb327476f4911935c3
+    image: redis:8.12.2-alpine@sha256:7c001f908c1ff6b7cb87fabf75dce17abea4de0f4a4a1e26d94a43a7c2a4ddb2
     restart: unless-stopped
     user: "999:1000" # the image's redis user
     read_only: true
@@ -432,7 +432,7 @@ services:
   # existing PostgreSQL volume, and exits; Keycloak starts only if it succeeded.
   keycloak-database:
     profiles: [app]
-    image: postgres:18.7-alpine@sha256:0115267ab5a509022df9319c77be365cef335adb71556c75f60f5360ee247e71
+    image: postgres:18.7-alpine@sha256:8b91ad9fee480dd9c050dd82285299bd6922db2a7cf19afb00fdb936ec561ce5
     restart: "no"
     user: "70:70"
     read_only: true
@@ -537,7 +537,7 @@ services:
   # nothing for webhooks. They sit on the default network only, and only Grafana is published, on loopback.
   alloy:
     profiles: [observability]
-    image: grafana/alloy:v1.22.0@sha256:9acc2529bc1edb7f5b2bd801dd8334ebc80c158e3a9e5526ecd7c9a273d43189
+    image: grafana/alloy:v1.23.0@sha256:b209f37fad4426ba7ce4bc9911a5b4db3d369502543558845c7d3699fd48fb74
     restart: unless-stopped
     mem_limit: 256m
     logging: *logging
@@ -565,7 +565,7 @@ services:
 
   prometheus:
     profiles: [observability]
-    image: prom/prometheus:v3.16.0@sha256:e04987641b57704f408e31f6373ba4138ecf27cb4a165d24aabb6c38fddd0f06
+    image: prom/prometheus:v3.17.0@sha256:a6f2ddb4d32d78318cb4b13444db5bc15121785be19b74599ae1067a9a20761c
     restart: unless-stopped
     mem_limit: 256m
     logging: *logging
@@ -577,7 +577,7 @@ services:
 
   grafana:
     profiles: [observability]
-    image: grafana/grafana:13.3.2@sha256:81556409ba48b2b922e0adb69a2511337d8ba7578f11962eefa6149a2d815101
+    image: grafana/grafana:13.4.0@sha256:0dcf4655bb133fe9f477dadc16c89b28d3da234b4598221ea693c391ac0d68b2
     restart: unless-stopped
     mem_limit: 256m
     logging: *logging

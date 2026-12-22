@@ -12,9 +12,9 @@ import org.testcontainers.utility.DockerImageName;
  */
 public final class TestRedis {
 
-    /** redis:8.10.3-alpine. Testcontainers refuses a tag together with a digest, so the digest alone. */
-    private static final DockerImageName REDIS_8_10_3_ALPINE =
-            DockerImageName.parse("redis@sha256:7958cfbb9d152f87dadfbc89f1b0b15938f0b81ff8982feb327476f4911935c3");
+    /** redis:8.12.2-alpine. Testcontainers refuses a tag together with a digest, so the digest alone. */
+    private static final DockerImageName REDIS_8_12_2_ALPINE =
+            DockerImageName.parse("redis@sha256:7c001f908c1ff6b7cb87fabf75dce17abea4de0f4a4a1e26d94a43a7c2a4ddb2");
 
     public static final String PASSWORD = "test-only-redis-password";
 
@@ -24,7 +24,7 @@ public final class TestRedis {
 
     @SuppressWarnings("resource") // stopped by Testcontainers' Ryuk when the JVM ends, or by the test that owns it
     public static GenericContainer<?> create() {
-        return new GenericContainer<>(REDIS_8_10_3_ALPINE)
+        return new GenericContainer<>(REDIS_8_12_2_ALPINE)
                 .withCommand("redis-server", "--requirepass", PASSWORD, "--save", "", "--appendonly", "no")
                 .withExposedPorts(6379)
                 .waitingFor(Wait.forLogMessage(".*Ready to accept connections.*", 1));
