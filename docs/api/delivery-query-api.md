@@ -21,14 +21,14 @@ The OpenAPI 3.1 document at `/v3/api-docs` (JSON) and `/v3/api-docs.yaml` (YAML)
 
 | Request | Answer |
 | --- | --- |
-| `GET /api/delivery/events?limit=50` | `200` with `{"events": [event summary, …]}`, newest first |
+| `GET /api/delivery/events?limit=50&before=<cursor>` | `200` with `{"events": [event summary, …], "nextCursor": …}`, newest first |
 | `GET /api/delivery/events/{eventId}` | `200` with one event detail |
 | `POST /api/delivery/events/{eventId}/reveal` | `200` with the event's masked values, unmasked (M1-7) |
 
 - `limit` is a whole number from 1 to 200, 50 when absent. An empty, repeated, signed or zero-padded value is a `400`.
 - `eventId` is a UUID in its 8-4-4-4-12 form, in either case.
-- Events are ordered by received time, newest first, the event ID breaking a tie (PostgreSQL's order: the bytes of the UUID). There is no cursor or total count yet (TD-42).
-- A list is an object, so a cursor can be added later.
+- Events are ordered by received time, newest first, the event ID breaking a tie (PostgreSQL's order: the bytes of the UUID). There is no total count, which would scan the table.
+- `nextCursor` is the `before` of the next, older page, or `null` when no older event is stored (M1-12). It is opaque: send it back unchanged. Events that arrive while you page appear only on the first page, so no event is repeated or skipped. Anything the API did not return, or a repeated or empty `before`, is a `400`.
 - Timestamps are ISO-8601 in UTC, such as `2026-11-30T10:00:00.123456Z`.
 - A field that is unknown or does not apply is `null`, never left out. An empty value stays empty: `null` and `""`, or `null` and an empty list, mean different things.
 
@@ -130,6 +130,7 @@ RFC 9457 Problem Details, `application/problem+json`, with `type`, `title`, `sta
 | 403 | `urn:hookferry:problem:forbidden` | A valid token without the role `hookferry-admin`, or any token on a path outside the API |
 | 503 | `urn:hookferry:problem:token-keys-unavailable` | Keycloak's keys could not be fetched to check the token; logged as a warning. Retry later |
 | 400 | `urn:hookferry:problem:invalid-limit` | `limit` is malformed, empty, repeated or out of range |
+| 400 | `urn:hookferry:problem:invalid-cursor` | `before` is not a `nextCursor` this API returned, or was sent empty or more than once |
 | 400 | `urn:hookferry:problem:invalid-event-id` | The event ID is not a UUID in its 8-4-4-4-12 form |
 | 404 | `urn:hookferry:problem:event-not-found` | No event with this ID is stored |
 | 404, 405, 406 | `urn:hookferry:problem:not-found`, `method-not-allowed`, `not-acceptable` | Another path under `/api/delivery/`, method or media type, for a caller with the role |
