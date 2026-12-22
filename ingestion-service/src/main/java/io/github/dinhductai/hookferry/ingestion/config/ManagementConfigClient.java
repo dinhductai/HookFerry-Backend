@@ -1,6 +1,7 @@
 package io.github.dinhductai.hookferry.ingestion.config;
 
 import io.github.dinhductai.hookferry.ingestion.correlation.CorrelationIdFilter;
+import io.github.dinhductai.hookferry.ingestion.discovery.DiscoveryRouting;
 import java.net.http.HttpClient;
 import java.util.List;
 import java.util.UUID;
@@ -62,7 +63,8 @@ public class ManagementConfigClient implements DisposableBean {
      * @throws IllegalStateException if the service account's secret is malformed; the message names the variable,
      *     never the value
      */
-    public ManagementConfigClient(ManagementClientProperties properties, ServiceAccountProperties serviceAccount) {
+    public ManagementConfigClient(
+            ManagementClientProperties properties, ServiceAccountProperties serviceAccount, DiscoveryRouting routing) {
         this.httpClient = HttpClient.newBuilder()
                 // HTTP/1.1 only: the JDK would otherwise offer Management an h2c upgrade on every plain-HTTP call.
                 .version(HttpClient.Version.HTTP_1_1)
@@ -71,7 +73,8 @@ public class ManagementConfigClient implements DisposableBean {
                 .build();
         JdkClientHttpRequestFactory requestFactory = new JdkClientHttpRequestFactory(httpClient);
         requestFactory.setReadTimeout(properties.readTimeout());
-        this.restClient = RestClient.builder()
+        // With discovery on, the URL names Management and LoadBalancer picks an instance per call (M1-11).
+        this.restClient = routing.apply(RestClient.builder())
                 .requestFactory(requestFactory)
                 .baseUrl(properties.url())
                 .configureMessageConverters(
