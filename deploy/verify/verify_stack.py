@@ -23,7 +23,7 @@ from pathlib import Path
 MINIMUM_PYTHON = (3, 10)
 EXIT_PASSED, EXIT_FAILED, EXIT_REFUSED, EXIT_ENVIRONMENT = 0, 1, 2, 3
 PHASES = ("infra", "auth", "flow", "edge", "outages", "management", "ssrf", "privacy", "persistence",
-          "observability")
+          "observability", "discovery")
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
