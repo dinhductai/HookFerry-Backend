@@ -46,6 +46,12 @@ class ProblemDetailsAdvice extends ResponseEntityExceptionHandler {
                         "invalid-limit",
                         "limit must be a whole number from 1 to 200, without leading zeros, sent once.",
                         request);
+            case BEFORE ->
+                Problems.response(
+                        HttpStatus.BAD_REQUEST,
+                        "invalid-cursor",
+                        "before must be a nextCursor this API returned, sent once.",
+                        request);
             case EVENT_ID ->
                 Problems.response(
                         HttpStatus.BAD_REQUEST,
