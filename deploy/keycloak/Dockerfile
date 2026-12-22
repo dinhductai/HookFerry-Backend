@@ -6,13 +6,13 @@
 
 # Keycloak's documented production build: the build-time options are fixed here, so the server starts with --optimized
 # and does not rebuild itself at every start.
-FROM quay.io/keycloak/keycloak:26.8.2@sha256:7e66a96e4739239070aeaf72e4c5decf0f7f682cfc725b9f7ea2b336eaba38b3 AS build
+FROM quay.io/keycloak/keycloak:26.8.3@sha256:d4b6ba7b426d96b94d4b47d631d6eaa435c86a4857785491522aec92c51bc222 AS build
 ENV KC_DB=postgres \
     KC_HEALTH_ENABLED=true \
     KC_HTTP_RELATIVE_PATH=/auth
 RUN /opt/keycloak/bin/kc.sh build
 
-FROM quay.io/keycloak/keycloak:26.8.2@sha256:7e66a96e4739239070aeaf72e4c5decf0f7f682cfc725b9f7ea2b336eaba38b3
+FROM quay.io/keycloak/keycloak:26.8.3@sha256:d4b6ba7b426d96b94d4b47d631d6eaa435c86a4857785491522aec92c51bc222
 COPY --from=build /opt/keycloak/ /opt/keycloak/
 # The hookferry realm, imported by start --import-realm when it does not exist yet: a realm that exists is never
 # changed by it, so a later edit of this file reaches only new installs.

@@ -11,6 +11,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import org.jspecify.annotations.Nullable;
 import org.springframework.stereotype.Service;
 
 /**
@@ -28,8 +29,14 @@ public class EventQueries {
         this.listedHeaders = properties.maskedHeaderNames();
     }
 
-    public EventList latest(int limit) {
-        return new EventList(store.latest(limit));
+    /** A page of events, read with one event more than asked for, which tells whether an older page exists. */
+    EventList page(int limit, @Nullable EventCursor before) {
+        List<EventSummary> read = before == null ? store.latest(limit + 1) : store.before(before, limit + 1);
+        if (read.size() <= limit) {
+            return new EventList(read, null);
+        }
+        List<EventSummary> page = List.copyOf(read.subList(0, limit));
+        return new EventList(page, EventCursor.after(page.getLast()).encode());
     }
 
     public Optional<EventDetail> detail(UUID eventId) {

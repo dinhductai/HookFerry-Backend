@@ -43,15 +43,16 @@ class EventQueryController {
 
     @GetMapping
     @Operation(
-            summary = "List the newest events",
+            summary = "List events, newest first",
             description =
                     "Newest first by received time, the event ID breaking a tie, each with its latest run and that"
-                            + " run's latest attempt. No headers, query strings or bodies.")
-    @ApiResponse(responseCode = "200", description = "The newest events; an empty list when none is stored")
+                            + " run's latest attempt. No headers, query strings or bodies. Older"
+                            + " pages follow nextCursor.")
+    @ApiResponse(responseCode = "200", description = "One page of events; an empty list when none is stored")
     @ApiResponse(
             responseCode = "400",
             description = "invalid-limit: limit is not a whole number from 1 to 200 without leading zeros, or was sent"
-                    + " empty or more than once",
+                    + " empty or more than once; invalid-cursor: before is not a nextCursor this API returned",
             content =
                     @Content(mediaType = "application/problem+json", schema = @Schema(implementation = Problem.class)))
     @ProblemResponses
@@ -66,8 +67,11 @@ class EventQueryController {
                                             maximum = "200",
                                             defaultValue = "50"))
                     @RequestParam(required = false)
-                    @Nullable String limit) {
-        return queries.latest(QueryParameters.limit(limit));
+                    @Nullable String limit,
+            @Parameter(description = "The nextCursor of the page before this one; absent for the newest events")
+                    @RequestParam(required = false)
+                    @Nullable String before) {
+        return queries.page(QueryParameters.limit(limit), QueryParameters.before(before));
     }
 
     @GetMapping("/{eventId}")

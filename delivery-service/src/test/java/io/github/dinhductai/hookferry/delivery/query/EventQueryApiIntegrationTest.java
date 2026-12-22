@@ -98,7 +98,7 @@ class EventQueryApiIntegrationTest {
         assertThat(response.statusCode()).isEqualTo(200);
         assertThat(response.headers().firstValue("Content-Type")).hasValue("application/json");
         assertThat(response.headers().firstValue("Cache-Control")).hasValue("no-store");
-        assertThat(response.body()).isEqualTo("{\"events\":[]}");
+        assertThat(response.body()).isEqualTo("{\"events\":[],\"nextCursor\":null}");
     }
 
     @Test
@@ -131,6 +131,46 @@ class EventQueryApiIntegrationTest {
                         .sorted(Comparator.reverseOrder())
                         .toList());
         assertThat(most.get("events").get(3).get("receivedAt").asString()).isEqualTo("2026-11-30T09:59:57Z");
+    }
+
+    @Test
+    void followsTheCursorThroughEveryEventOnceWhileNewOnesArrive() throws Exception {
+        List<String> stored = new ArrayList<>();
+        for (int i = 0; i < 7; i++) {
+            UUID eventId = UUID.randomUUID();
+            // Five share one time, so pages end inside a tie.
+            rows.event(eventId, ENDPOINT, i < 5 ? T0 : T0.minusSeconds(i));
+            stored.add(eventId.toString());
+        }
+
+        List<String> seen = new ArrayList<>();
+        List<Integer> sizes = new ArrayList<>();
+        String before = "";
+        while (true) {
+            JsonNode page = json(get("/api/delivery/events?limit=3" + before));
+            page.get("events").forEach(event -> seen.add(event.get("eventId").asString()));
+            sizes.add(page.get("events").size());
+            if (page.get("nextCursor").isNull()) {
+                break;
+            }
+            before = "&before=" + page.get("nextCursor").asString();
+            rows.event(UUID.randomUUID(), ENDPOINT, T0.plusSeconds(1));
+        }
+
+        assertThat(sizes).containsExactly(3, 3, 1);
+        assertThat(seen).containsExactlyInAnyOrderElementsOf(stored);
+        assertThat(json(get("/api/delivery/events?limit=9")).get("nextCursor").isNull())
+                .as("a page that ends with the oldest event")
+                .isTrue();
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"before=", "before", "before=five", "before=five&before=five"})
+    void refusesACursorItDidNotReturn(String query) throws Exception {
+        HttpResponse<String> response = get("/api/delivery/events?" + query, "query-api-cursor");
+
+        assertProblem(response, 400, "invalid-cursor", "query-api-cursor");
+        assertThat(response.body()).doesNotContain("five");
     }
 
     @ParameterizedTest

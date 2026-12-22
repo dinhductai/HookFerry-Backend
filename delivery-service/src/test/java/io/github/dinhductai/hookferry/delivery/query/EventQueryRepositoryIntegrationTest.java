@@ -154,7 +154,7 @@ class EventQueryRepositoryIntegrationTest {
                         "IN_PROGRESS",
                         null,
                         2,
-                        new LastAttempt(2, T0.plusSeconds(70), null, null, null)));
+                        new LastAttempt(2, T0.plusSeconds(70), null, null, null, null)));
     }
 
     @Test
@@ -212,6 +212,7 @@ class EventQueryRepositoryIntegrationTest {
             } else {
                 assertThat(run.lastAttempt().outcome()).isEqualTo(c.lastOutcome());
                 assertThat(run.lastAttempt().statusCode()).isEqualTo(c.lastStatus());
+                assertThat(run.lastAttempt().durationMillis()).isEqualTo(c.lastOutcome() == null ? null : 25);
                 assertThat(run.lastAttempt().finishedAt() == null).isEqualTo(c.lastOutcome() == null);
             }
         }
@@ -352,6 +353,10 @@ class EventQueryRepositoryIntegrationTest {
                 .single();
 
         String list = explain(EventQueryRepository.LATEST_EVENTS.replace(":limit", "50"));
+        String older = explain(EventQueryRepository.EVENTS_BEFORE
+                .replace(":receivedAt", "now() - interval '2 hours'")
+                .replace(":eventId", "'" + someEvent + "'::uuid")
+                .replace(":limit", "50"));
         String runs = explain(EventQueryRepository.RUNS.replace(":eventId", "'" + someEvent + "'"));
         String event = explain(EventQueryRepository.EVENT.replace(":eventId", "'" + someEvent + "'"));
         String attempts = explain(EventQueryRepository.ATTEMPTS.replace(":eventId", "'" + someEvent + "'"));
@@ -360,6 +365,10 @@ class EventQueryRepositoryIntegrationTest {
                 .satisfies(plan -> assertUsesIndex(plan, "event_newest_first"))
                 .satisfies(plan -> assertUsesIndex(plan, "runs_of_event_newest_first"))
                 .satisfies(plan -> assertUsesIndex(plan, "delivery_attempt_run_id_attempt_number_key"))
+                .doesNotContain("Seq Scan on event")
+                .doesNotContain("Seq Scan on delivery_run");
+        assertThat(older)
+                .satisfies(plan -> assertUsesIndex(plan, "event_newest_first"))
                 .doesNotContain("Seq Scan on event")
                 .doesNotContain("Seq Scan on delivery_run");
         assertThat(runs)

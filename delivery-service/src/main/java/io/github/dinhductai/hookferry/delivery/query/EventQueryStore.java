@@ -29,6 +29,12 @@ public class EventQueryStore {
         return events.findLatest(limit);
     }
 
+    /** The newest events older than the cursor, one statement too. */
+    @Transactional(readOnly = true)
+    List<EventSummary> before(EventCursor cursor, int limit) {
+        return events.findBefore(cursor, limit);
+    }
+
     /**
      * An event with every run and attempt, in three statements that see one snapshot of the database: PostgreSQL's
      * default, READ COMMITTED, would let a run recorded between two of them show a finished attempt under a run still

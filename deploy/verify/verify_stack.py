@@ -23,7 +23,8 @@ from pathlib import Path
 MINIMUM_PYTHON = (3, 10)
 EXIT_PASSED, EXIT_FAILED, EXIT_REFUSED, EXIT_ENVIRONMENT = 0, 1, 2, 3
 PHASES = ("infra", "auth", "flow", "edge", "outages", "management", "ssrf", "privacy", "persistence",
-          "observability")
+          "observability", "discovery", "crash")
+ON_REQUEST = {"crash"}  # minutes of load and crashes: a release check, not one for every pull request
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
@@ -41,7 +42,8 @@ def parse_arguments(argv):
         command.add_argument("--edge-subnet", default=DEFAULT_EDGE_SUBNET, help="a free /28 (172.31.252.0/28)")
     run = commands.choices["run"]
     run.add_argument("--frontend", type=Path, required=True, help="a HookFerry-Frontend checkout")
-    run.add_argument("--phases", default=",".join(PHASES), help=f"a subset of {','.join(PHASES)}, run in that order")
+    run.add_argument("--phases", default=",".join(p for p in PHASES if p not in ON_REQUEST),
+                     help=f"a subset of {','.join(PHASES)}, run in that order; {', '.join(ON_REQUEST)} only when named")
     run.add_argument("--keep", action="store_true", help="leave the stack running; print the cleanup command")
     run.add_argument("--evidence", type=Path, help="write the redacted results to this directory")
     run.add_argument("--any-frontend-revision", action="store_true",
