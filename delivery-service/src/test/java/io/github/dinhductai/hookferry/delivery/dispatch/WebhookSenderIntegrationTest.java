@@ -340,7 +340,7 @@ class WebhookSenderIntegrationTest {
         AttemptResult result = sender.send(selfSigned, HEADERS, new byte[0]);
 
         assertThat(result.outcome()).isEqualTo(AttemptOutcome.CONNECTION_ERROR);
-        assertThat(result.errorDetail()).isEqualTo(ErrorDetail.TLS_FAILED);
+        assertThat(result.errorDetail()).isEqualTo(ErrorDetail.TLS_CERTIFICATE_INVALID);
         assertThat(DESTINATION.findAll(anyRequestedFor(anyUrl()))).isEmpty();
     }
 

@@ -36,7 +36,9 @@ enum ErrorDetail {
     DNS_FAILED,
     /** The connection could not be opened: refused or unreachable. */
     CONNECT_FAILED,
-    /** The TLS handshake failed, for example on an untrusted certificate or a wrong host name. */
+    /** The destination's certificate is untrusted, expired or for another host name (M2-1; TLS_FAILED before). */
+    TLS_CERTIFICATE_INVALID,
+    /** The TLS handshake failed for a reason other than the certificate. */
     TLS_FAILED,
     /** The connection failed before a response status arrived; the destination may have processed the request. */
     CONNECTION_LOST,

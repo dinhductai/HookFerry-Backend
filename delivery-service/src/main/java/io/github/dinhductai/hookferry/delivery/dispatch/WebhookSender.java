@@ -8,6 +8,7 @@ import java.net.ConnectException;
 import java.net.SocketTimeoutException;
 import java.net.URI;
 import java.net.UnknownHostException;
+import java.security.cert.CertificateException;
 import java.time.Duration;
 import java.util.List;
 import java.util.Locale;
@@ -20,6 +21,7 @@ import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import javax.net.ssl.SSLException;
+import javax.net.ssl.SSLPeerUnverifiedException;
 import org.apache.hc.client5.http.ConnectTimeoutException;
 import org.apache.hc.client5.http.DnsResolver;
 import org.apache.hc.client5.http.classic.methods.HttpPost;
@@ -208,10 +210,16 @@ final class WebhookSender implements AutoCloseable {
     }
 
     private static AttemptResult classify(Throwable failure, int durationMillis) {
+        boolean tls = false;
         for (Throwable cause = failure; cause != null; cause = cause.getCause()) {
-            if (cause instanceof SSLException) {
-                return AttemptResult.failed(AttemptOutcome.CONNECTION_ERROR, ErrorDetail.TLS_FAILED, durationMillis);
+            if (cause instanceof CertificateException || cause instanceof SSLPeerUnverifiedException) {
+                return AttemptResult.failed(
+                        AttemptOutcome.CONNECTION_ERROR, ErrorDetail.TLS_CERTIFICATE_INVALID, durationMillis);
             }
+            tls |= cause instanceof SSLException;
+        }
+        if (tls) {
+            return AttemptResult.failed(AttemptOutcome.CONNECTION_ERROR, ErrorDetail.TLS_FAILED, durationMillis);
         }
         return switch (failure) {
             case ConnectTimeoutException timeout ->
