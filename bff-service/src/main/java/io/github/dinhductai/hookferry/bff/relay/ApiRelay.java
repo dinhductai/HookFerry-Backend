@@ -1,6 +1,7 @@
 package io.github.dinhductai.hookferry.bff.relay;
 
 import io.github.dinhductai.hookferry.bff.correlation.CorrelationIdFilter;
+import io.github.dinhductai.hookferry.bff.discovery.DiscoveryRouting;
 import io.github.dinhductai.hookferry.bff.relay.UpstreamFailedException.Failure;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
@@ -75,8 +76,14 @@ public class ApiRelay implements DisposableBean {
      * @param origin the service's {@code scheme://host:port}
      * @param connectTimeout the longest wait for the connection
      * @param responseTimeout the longest wait for the whole answer, body included
+     * @param routing with discovery on, the origin names the service and LoadBalancer picks an instance (M1-11)
      */
-    public ApiRelay(String upstream, String origin, Duration connectTimeout, Duration responseTimeout) {
+    public ApiRelay(
+            String upstream,
+            String origin,
+            Duration connectTimeout,
+            Duration responseTimeout,
+            DiscoveryRouting routing) {
         this.upstream = upstream;
         this.origin = origin;
         this.httpClient = HttpClient.newBuilder()
@@ -91,7 +98,9 @@ public class ApiRelay implements DisposableBean {
         requestFactory.enableCompression(false);
         // Spring applies it to the whole exchange: the status line, and then the body, which it closes on expiry.
         requestFactory.setReadTimeout(responseTimeout);
-        this.restClient = RestClient.builder().requestFactory(requestFactory).build();
+        this.restClient = routing.apply(RestClient.builder())
+                .requestFactory(requestFactory)
+                .build();
     }
 
     /**

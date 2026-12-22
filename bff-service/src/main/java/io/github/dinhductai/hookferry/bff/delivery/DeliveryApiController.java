@@ -1,5 +1,6 @@
 package io.github.dinhductai.hookferry.bff.delivery;
 
+import io.github.dinhductai.hookferry.bff.discovery.DiscoveryRouting;
 import io.github.dinhductai.hookferry.bff.relay.ApiRelay;
 import io.github.dinhductai.hookferry.bff.relay.RelayTokens;
 import jakarta.annotation.PreDestroy;
@@ -39,9 +40,9 @@ class DeliveryApiController {
     private final ApiRelay relay;
     private final RelayTokens tokens;
 
-    DeliveryApiController(DeliveryApiProperties properties, RelayTokens tokens) {
+    DeliveryApiController(DeliveryApiProperties properties, RelayTokens tokens, DiscoveryRouting routing) {
         this.relay = new ApiRelay(
-                "Delivery", properties.origin(), properties.connectTimeout(), properties.responseTimeout());
+                "Delivery", properties.origin(), properties.connectTimeout(), properties.responseTimeout(), routing);
         this.tokens = tokens;
     }
 

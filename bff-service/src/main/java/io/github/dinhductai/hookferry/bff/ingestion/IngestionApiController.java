@@ -1,5 +1,6 @@
 package io.github.dinhductai.hookferry.bff.ingestion;
 
+import io.github.dinhductai.hookferry.bff.discovery.DiscoveryRouting;
 import io.github.dinhductai.hookferry.bff.relay.ApiRelay;
 import io.github.dinhductai.hookferry.bff.relay.RelayTokens;
 import jakarta.annotation.PreDestroy;
@@ -23,9 +24,9 @@ class IngestionApiController {
     private final ApiRelay relay;
     private final RelayTokens tokens;
 
-    IngestionApiController(IngestionApiProperties properties, RelayTokens tokens) {
+    IngestionApiController(IngestionApiProperties properties, RelayTokens tokens, DiscoveryRouting routing) {
         this.relay = new ApiRelay(
-                "Ingestion", properties.origin(), properties.connectTimeout(), properties.responseTimeout());
+                "Ingestion", properties.origin(), properties.connectTimeout(), properties.responseTimeout(), routing);
         this.tokens = tokens;
     }
 
