@@ -508,6 +508,21 @@ services:
         condition: service_completed_successfully
 
 
+  # The discovery profile (M1-11), off by default: the Eureka registry. With HOOKFERRY_DISCOVERY_ENABLED=true in
+  # deploy/.env the services register and find each other through it; otherwise they use their static URLs. Default
+  # network only, never published. When it stops, the services keep routing with the registry they last fetched.
+  discovery-server:
+    <<: *service
+    profiles: [discovery]
+    image: ${HOOKFERRY_DISCOVERY_IMAGE:-hookferry-discovery:local}
+    build:
+      context: ..
+      dockerfile: discovery-server/Dockerfile
+    mem_limit: ${HOOKFERRY_DISCOVERY_MEMORY:-384m}
+    environment:
+      SERVER_ADDRESS: 0.0.0.0
+      SERVER_PORT: "8080"
+
   # The observability profile (M1-10), off by default: docker compose --profile app --profile observability up -d.
   # Alloy ships the containers' JSON logs to Loki, redacted; Prometheus scrapes each service's Actuator and RabbitMQ's
   # queues; Grafana shows one dashboard. No product service depends on any of them, so stopping the profile changes

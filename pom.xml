@@ -26,6 +26,7 @@
         <module>ingestion-service</module>
         <module>delivery-service</module>
         <module>bff-service</module>
+        <module>discovery-server</module>
     </modules>
 
     <properties>
@@ -38,10 +39,20 @@
         <wiremock.version>3.13.2</wiremock.version>
         <!-- Delivery's OpenAPI description (S9): the API document only, with no UI. Built against Spring Boot 4.2.0. -->
         <springdoc.version>3.2.1</springdoc.version>
+        <!-- Eureka and LoadBalancer for the discovery profile (M1-11): the 2026.0 release train, built for Spring Boot
+             4.2, at its current patch. -->
+        <spring-cloud.version>2026.0.1</spring-cloud.version>
     </properties>
 
     <dependencyManagement>
         <dependencies>
+            <dependency>
+                <groupId>org.springframework.cloud</groupId>
+                <artifactId>spring-cloud-dependencies</artifactId>
+                <version>${spring-cloud.version}</version>
+                <type>pom</type>
+                <scope>import</scope>
+            </dependency>
             <dependency>
                 <groupId>io.github.dinhductai.hookferry</groupId>
                 <artifactId>contracts</artifactId>

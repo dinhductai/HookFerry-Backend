@@ -1,0 +1,29 @@
+spring:
+  application:
+    name: discovery-server
+
+server:
+  # Loopback for runs on this machine; the container sets SERVER_ADDRESS=0.0.0.0 and SERVER_PORT=8761.
+  address: 127.0.0.1
+  port: 8761
+
+eureka:
+  client:
+    # A single registry: it neither registers with nor fetches from another one.
+    register-with-eureka: false
+    fetch-registry: false
+  dashboard:
+    # No web page: the stack check and the operator read the registry from the REST API.
+    enabled: false
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,prometheus
+
+logging:
+  structured:
+    format:
+      # JSON log lines in Elastic Common Schema, like the services'.
+      console: ecs

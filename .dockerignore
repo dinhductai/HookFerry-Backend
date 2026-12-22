@@ -10,6 +10,7 @@
 !ingestion-service/
 !delivery-service/
 !bff-service/
+!discovery-server/
 
 # Build output, tests and local files inside the modules.
 **/target/
