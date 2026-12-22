@@ -618,6 +618,19 @@ docker compose -f deploy/docker-compose.yml --profile app --profile observabilit
 - **Prometheus** scrapes each service's `/actuator/prometheus` and RabbitMQ's queue metrics every 15 s, keeping 7 days. Labels come from fixed sets (outcome, reason, queue): never an ID.
 - No product service depends on the profile: `docker compose --profile observability stop` changes nothing for webhooks. Each of the four containers is limited to 256 MiB.
 
+### Service discovery (discovery profile)
+
+Off by default (M1-11). The services then call each other at the static URLs Compose gives them. To route through Eureka instead, set `HOOKFERRY_DISCOVERY_ENABLED=true` in `deploy/.env`, then add the profile:
+
+```bash
+docker compose -f deploy/docker-compose.yml --profile app --profile discovery up -d
+```
+
+- **discovery-server** is a single Eureka registry on the Compose network, never published and without a dashboard.
+- Each service registers by address. The BFF's relays and the configuration syncs from Ingestion and Delivery go through LoadBalancer, which picks a registered instance for each call. Keycloak calls never do.
+- With two Management instances (`--scale management-service=2`), calls spread across both. If Eureka stops, the services keep using the registry they last fetched, and webhooks keep flowing.
+- Only Management is meant to be scaled: V1 runs one Delivery dispatcher, because per-endpoint concurrency limits are held per instance.
+
 ### Memory
 
 | Container | Limit (variable) |
