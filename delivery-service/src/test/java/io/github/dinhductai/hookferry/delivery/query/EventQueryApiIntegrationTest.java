@@ -247,6 +247,9 @@ class EventQueryApiIntegrationTest {
 
         assertThat(events.get(0).get("latestRun").get("status").asString()).isEqualTo("QUEUED");
         assertThat(events.get(0).get("latestRun").get("lastAttempt").isNull()).isTrue();
+        assertThat(events.get(0).get("latestRun").get("nextAttemptAt").asString())
+                .isEqualTo("2026-11-30T09:59:59Z");
+        assertThat(events.get(1).get("latestRun").get("nextAttemptAt").isNull()).isTrue();
         JsonNode inFlight = events.get(1).get("latestRun").get("lastAttempt");
         assertThat(inFlight.get("finishedAt").isNull()).isTrue();
         assertThat(inFlight.get("outcome").isNull()).isTrue();

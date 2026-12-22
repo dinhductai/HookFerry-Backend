@@ -4,6 +4,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import java.time.Duration;
+import java.util.Collections;
 import java.util.List;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -55,6 +56,7 @@ class DispatcherPropertiesTest {
                         Duration.ofSeconds(10),
                         Duration.ofSeconds(15),
                         Duration.ofSeconds(60),
+                        List.of(Duration.ofSeconds(10)),
                         Duration.ofSeconds(15),
                         List.of("localhost"),
                         false,
@@ -73,6 +75,7 @@ class DispatcherPropertiesTest {
                         Duration.ofSeconds(10),
                         Duration.ofSeconds(61),
                         Duration.ofSeconds(60),
+                        List.of(Duration.ofSeconds(10)),
                         Duration.ofSeconds(15),
                         List.of("localhost"),
                         false,
@@ -91,6 +94,7 @@ class DispatcherPropertiesTest {
                         Duration.ofSeconds(10),
                         Duration.ofSeconds(15),
                         Duration.ofSeconds(60),
+                        List.of(Duration.ofSeconds(10)),
                         Duration.ofSeconds(15),
                         List.of("localhost"),
                         false,
@@ -109,6 +113,7 @@ class DispatcherPropertiesTest {
                 Duration.ofSeconds(10),
                 Duration.ofSeconds(15),
                 Duration.ofSeconds(60),
+                List.of(Duration.ofSeconds(10)),
                 Duration.ofSeconds(15),
                 null,
                 false,
@@ -127,6 +132,37 @@ class DispatcherPropertiesTest {
                 .containsExactly(1L, 2L, 4L, 8L, 16L, 30L, 30L, 30L);
     }
 
+    @Test
+    void boundsTheRetryDelays() {
+        withRetryDelays(List.of());
+        withRetryDelays(Collections.nCopies(19, Duration.ofHours(3)));
+
+        for (List<Duration> refused : List.of(
+                Collections.nCopies(20, Duration.ofSeconds(1)),
+                List.of(Duration.ofMillis(99)),
+                List.of(Duration.ofHours(72), Duration.ofSeconds(1)))) {
+            assertThatThrownBy(() -> withRetryDelays(refused))
+                    .isInstanceOf(IllegalStateException.class)
+                    .hasMessageContaining("HOOKFERRY_DELIVERY_RETRY_DELAYS");
+        }
+    }
+
+    private static DispatcherProperties withRetryDelays(List<Duration> retryDelays) {
+        return new DispatcherProperties(
+                4,
+                Duration.ofMillis(250),
+                Duration.ofSeconds(60),
+                Duration.ofSeconds(5),
+                Duration.ofSeconds(10),
+                Duration.ofSeconds(15),
+                Duration.ofSeconds(60),
+                retryDelays,
+                Duration.ofSeconds(15),
+                List.of("localhost"),
+                false,
+                true);
+    }
+
     private static DispatcherProperties properties(int workers, Duration lease, Duration requestTimeout) {
         return new DispatcherProperties(
                 workers,
@@ -136,6 +172,7 @@ class DispatcherPropertiesTest {
                 requestTimeout,
                 Duration.ofSeconds(15),
                 Duration.ofSeconds(60),
+                List.of(Duration.ofSeconds(10)),
                 Duration.ofSeconds(15),
                 List.of("localhost"),
                 false,

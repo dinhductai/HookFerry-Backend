@@ -108,7 +108,7 @@ class RunWorker {
                     .addKeyValue("eventId", attempt.eventId())
                     .addKeyValue("attempt", attempt.attemptNumber())
                     .addKeyValue("errorType", e.getClass().getName())
-                    .log("Sending the attempt failed unexpectedly; the run fails");
+                    .log("Sending the attempt failed unexpectedly");
             return AttemptResult.unexpected();
         }
     }
@@ -144,7 +144,12 @@ class RunWorker {
         } else if (result.outcome() == AttemptOutcome.SUCCEEDED) {
             fields(log.atInfo(), attempt, result).log("Webhook delivered");
         } else {
-            fields(log.atWarn(), attempt, result).log("Webhook not delivered; the run failed");
+            fields(log.atWarn(), attempt, result)
+                    .addKeyValue("runStatus", recorded == Recorded.RETRYING ? "QUEUED" : recorded)
+                    .log(
+                            recorded == Recorded.RETRYING
+                                    ? "Webhook not delivered; it will be sent again"
+                                    : "Webhook not delivered; the run has ended");
         }
         return Pass.WORKED;
     }

@@ -154,6 +154,7 @@ class EventQueryRepositoryIntegrationTest {
                         "IN_PROGRESS",
                         null,
                         2,
+                        null,
                         new LastAttempt(2, T0.plusSeconds(70), null, null, null, null)));
     }
 
@@ -184,7 +185,8 @@ class EventQueryRepositoryIntegrationTest {
                 new Case("QUEUED", 0, null, null),
                 new Case("IN_PROGRESS", 1, null, null),
                 new Case("SUCCEEDED", 1, "SUCCEEDED", 200),
-                new Case("FAILED", 1, "HTTP_ERROR", 503),
+                new Case("FAILED", 1, "HTTP_ERROR", 404),
+                new Case("EXHAUSTED", 1, "HTTP_ERROR", 503),
                 // Interrupted, then queued again by lease recovery.
                 new Case("QUEUED", 1, "INTERRUPTED", null));
         for (int i = 0; i < cases.size(); i++) {
@@ -207,6 +209,9 @@ class EventQueryRepositoryIntegrationTest {
             LatestRun run = listed.get(i).latestRun();
             assertThat(run.status()).isEqualTo(c.status());
             assertThat(run.attemptCount()).isEqualTo(c.attempts());
+            assertThat(run.nextAttemptAt())
+                    .as("only a queued run has one")
+                    .isEqualTo(c.status().equals("QUEUED") ? T0.minusSeconds(i) : null);
             if (c.attempts() == 0) {
                 assertThat(run.lastAttempt()).isNull();
             } else {

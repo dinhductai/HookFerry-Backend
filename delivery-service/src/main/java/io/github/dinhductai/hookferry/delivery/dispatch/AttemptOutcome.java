@@ -1,8 +1,8 @@
 package io.github.dinhductai.hookferry.delivery.dispatch;
 
 /**
- * How an attempt ended, stored in {@code delivery_attempt.outcome}. Only {@link #SUCCEEDED} makes its run SUCCEEDED;
- * any other recorded outcome makes it FAILED, because S8 makes one attempt per run (retries arrive in M2).
+ * How an attempt ended, stored in {@code delivery_attempt.outcome}. {@link RetryPolicy} decides what it means for the
+ * run.
  * {@link #INTERRUPTED} is written only by lease recovery, which queues the run again.
  */
 enum AttemptOutcome {

@@ -55,11 +55,6 @@ record AttemptResult(
         return new AttemptResult(outcome, statusCode, durationMillis, responseHeaders, excerpt, bodyProblem);
     }
 
-    /** The run's status once this attempt is recorded. */
-    String runStatus() {
-        return outcome == AttemptOutcome.SUCCEEDED ? "SUCCEEDED" : "FAILED";
-    }
-
     /** Names no header value and no body byte: either may be sensitive. */
     @Override
     public String toString() {

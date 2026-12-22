@@ -17,6 +17,8 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
  *     {@code HOOKFERRY_DELIVERY_REQUEST_TIMEOUT}
  * @param recoveryInterval the time between two runs of lease recovery
  * @param missingDestinationDelay how long a run waits before Delivery looks again for a destination it lacks
+ * @param retryDelays the waits between a run's attempts, in order, from {@code HOOKFERRY_DELIVERY_RETRY_DELAYS}: one more
+ *     attempt than waits is allowed, at most {@value #MAX_ATTEMPTS}, and together they last at most 72 hours (FR-24)
  * @param shutdownTimeout how long stopping waits for requests in flight before it cancels them
  * @param allowedHosts if not empty, the only hosts attempts may call, from {@code HOOKFERRY_DELIVERY_ALLOWED_HOSTS};
  *     empty, the default since M1-6, means any host the SSRF guard allows. A listed host must pass the guard too.
@@ -35,12 +37,15 @@ public record DispatcherProperties(
         Duration requestTimeout,
         Duration recoveryInterval,
         Duration missingDestinationDelay,
+        List<Duration> retryDelays,
         Duration shutdownTimeout,
         List<String> allowedHosts,
         boolean allowPrivateDestinations,
         boolean autoStartup) {
 
     static final int MAX_WORKERS = 16;
+
+    static final int MAX_ATTEMPTS = 20;
 
     /**
      * What a claimed run may need on top of its request deadline before its outcome is recorded: waiting for a
@@ -49,6 +54,7 @@ public record DispatcherProperties(
     static final Duration LEASE_MARGIN = Duration.ofSeconds(30);
 
     private static final Duration MAX_REQUEST_TIMEOUT = Duration.ofMinutes(5);
+    private static final Duration MAX_RETRY_WINDOW = Duration.ofHours(72);
     private static final Duration MAX_LEASE = Duration.ofHours(1);
 
     public DispatcherProperties {
@@ -63,6 +69,13 @@ public record DispatcherProperties(
         requireBetween(recoveryInterval, Duration.ofSeconds(1), lease, "recovery-interval");
         requireBetween(
                 missingDestinationDelay, Duration.ofSeconds(1), Duration.ofHours(1), "missing-destination-delay");
+        retryDelays = retryDelays == null ? List.of() : List.copyOf(retryDelays);
+        if (retryDelays.size() >= MAX_ATTEMPTS
+                || retryDelays.stream().anyMatch(delay -> delay.compareTo(Duration.ofMillis(100)) < 0)
+                || retryDelays.stream().reduce(Duration.ZERO, Duration::plus).compareTo(MAX_RETRY_WINDOW) > 0) {
+            throw new IllegalStateException("hookferry.dispatcher.retry-delays (HOOKFERRY_DELIVERY_RETRY_DELAYS) must"
+                    + " hold fewer than " + MAX_ATTEMPTS + " waits of at least 100ms, together at most 72h");
+        }
         requireBetween(shutdownTimeout, Duration.ofSeconds(1), Duration.ofMinutes(1), "shutdown-timeout");
         allowedHosts = allowedHosts == null ? List.of() : List.copyOf(allowedHosts);
     }

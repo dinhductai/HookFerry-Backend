@@ -3,13 +3,16 @@ package io.github.dinhductai.hookferry.delivery.dispatch;
 import io.github.dinhductai.hookferry.delivery.config.EndpointReplicaRepository;
 import io.github.dinhductai.hookferry.delivery.config.EndpointReplicaRepository.Routing;
 import io.github.dinhductai.hookferry.delivery.config.EndpointStatus;
+import io.github.dinhductai.hookferry.delivery.dispatch.DispatchRepository.CurrentRun;
 import io.github.dinhductai.hookferry.delivery.dispatch.DispatchRepository.DueRun;
 import io.github.dinhductai.hookferry.delivery.dispatch.DispatchRepository.EventContent;
 import io.github.dinhductai.hookferry.delivery.dispatch.DispatchRepository.ExpiredRun;
+import io.github.dinhductai.hookferry.delivery.dispatch.RetryPolicy.Decision;
 import io.github.dinhductai.hookferry.delivery.run.CancelReason;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.OffsetDateTime;
+import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
@@ -33,16 +36,28 @@ public class RunDispatchStore {
     /** Expired runs recovered per transaction; recovery repeats until fewer are left. */
     static final int RECOVERY_BATCH = 100;
 
+    /** A run interrupted this often ends FAILED, so a run that stops Delivery every time cannot do so for ever. */
+    static final int MAX_INTERRUPTIONS = 10;
+
+    /** How long after its creation a run whose endpoint the replica still lacks is given up (TD-38). */
+    static final Duration UNKNOWN_ENDPOINT_EXPIRY = Duration.ofHours(24);
+
     private final DispatchRepository runs;
     private final EndpointReplicaRepository replica;
+    private final RetryPolicy retries;
     private final Clock clock;
     private final Duration lease;
     private final Duration missingDestinationDelay;
 
     RunDispatchStore(
-            DispatchRepository runs, EndpointReplicaRepository replica, Clock clock, DispatcherProperties properties) {
+            DispatchRepository runs,
+            EndpointReplicaRepository replica,
+            RetryPolicy retries,
+            Clock clock,
+            DispatcherProperties properties) {
         this.runs = runs;
         this.replica = replica;
+        this.retries = retries;
         this.clock = clock;
         this.lease = properties.lease();
         this.missingDestinationDelay = properties.missingDestinationDelay();
@@ -52,7 +67,7 @@ public class RunDispatchStore {
      * Claims the earliest due run, skipping runs other workers hold: marks it IN_PROGRESS with a lease, counts the
      * attempt and inserts its row, all in one transaction that commits before anything is sent. A run created
      * without a destination takes it from the replica now; if the replica still lacks the endpoint, the run waits
-     * {@code missing-destination-delay} with no attempt.
+     * {@code missing-destination-delay} with no attempt, and is cancelled a day after its creation.
      */
     @Transactional
     public Claim claimNext() {
@@ -67,6 +82,12 @@ public class RunDispatchStore {
         // M1-5: the replica's writer cancels these runs too; this catches a change applied after the run was created
         // from an older replica row, or one that commits while the run is being selected.
         CancelReason cancel = cancelReason(destination, routing);
+        if (cancel == null
+                && destination == null
+                && routing.isEmpty()
+                && !run.createdAt().plus(UNKNOWN_ENDPOINT_EXPIRY).isAfter(now)) {
+            cancel = CancelReason.ENDPOINT_UNKNOWN;
+        }
         if (cancel != null) {
             runs.cancel(run.runId(), cancel, now);
             return new Claim.Cancelled(run.runId(), run.eventId(), run.correlationId(), cancel);
@@ -112,25 +133,45 @@ public class RunDispatchStore {
     }
 
     /**
-     * Records the attempt's outcome and finishes its run, SUCCEEDED or FAILED, in one transaction. Nothing changes if
-     * the run is no longer IN_PROGRESS with this attempt: recovery interrupted it, perhaps already starting another.
+     * Records the attempt's outcome and what becomes of its run, in one transaction: finished, or queued again for a
+     * retry. A run whose endpoint changed during the attempt is cancelled instead of waiting for a retry that would
+     * never be sent. Nothing changes if the run is no longer IN_PROGRESS with this attempt: recovery interrupted it,
+     * perhaps already starting another.
      */
     @Transactional
     public Recorded record(ClaimedAttempt attempt, AttemptResult result) {
         OffsetDateTime now = OffsetDateTime.now(clock);
-        if (!runs.finishRun(attempt.runId(), attempt.attemptNumber(), result.runStatus(), now)) {
+        Optional<CurrentRun> current = runs.lockCurrent(attempt.runId(), attempt.attemptNumber());
+        if (current.isEmpty()) {
             return Recorded.STALE;
         }
+        CurrentRun run = current.get();
         runs.finishAttempt(attempt.runId(), attempt.attemptNumber(), result, now);
-        return Recorded.FINISHED;
+        return switch (retries.after(result, run.attemptsUsed(), now.toInstant())) {
+            case Decision.Finish finish -> {
+                runs.finishRun(attempt.runId(), attempt.attemptNumber(), finish.status(), now);
+                yield Recorded.valueOf(finish.status());
+            }
+            case Decision.RetryAt retry -> {
+                runs.requeue(
+                        attempt.runId(), attempt.attemptNumber(), retry.time().atOffset(ZoneOffset.UTC));
+                CancelReason cancel = cancelReason(attempt.destinationUrl(), replica.findRouting(run.endpointId()));
+                if (cancel != null) {
+                    runs.cancel(attempt.runId(), cancel, now);
+                    yield Recorded.CANCELLED;
+                }
+                yield Recorded.RETRYING;
+            }
+        };
     }
 
     /**
      * Interrupts the unfinished attempt of up to {@value #RECOVERY_BATCH} runs whose lease has expired, and queues
-     * those runs again, due at once, in one transaction. Runs being recorded or recovered elsewhere at the same time
+     * those runs again, due at once, in one transaction; a run interrupted {@value #MAX_INTERRUPTIONS} times ends
+     * FAILED instead. Runs being recorded or recovered elsewhere at the same time
      * are skipped, so each run is recovered once.
      *
-     * @return the runs recovered; as many as the batch means more may be left
+     * @return the runs recovered or given up; as many as the batch means more may be left
      */
     @Transactional
     public List<ExpiredRun> recoverExpired() {
@@ -139,7 +180,12 @@ public class RunDispatchStore {
         List<ExpiredRun> recovered = new ArrayList<>(expired.size());
         for (ExpiredRun run : expired) {
             runs.interruptAttempt(run.runId(), run.attemptNumber(), now);
-            runs.requeue(run.runId(), run.attemptNumber(), now);
+            runs.countInterruption(run.runId());
+            if (run.gaveUp()) {
+                runs.finishRun(run.runId(), run.attemptNumber(), "FAILED", now);
+            } else {
+                runs.requeue(run.runId(), run.attemptNumber(), now);
+            }
             recovered.add(run);
         }
         return List.copyOf(recovered);
@@ -163,8 +209,14 @@ public class RunDispatchStore {
 
     /** What {@link #record} did. */
     public enum Recorded {
-        /** The attempt and its run are finished. */
-        FINISHED,
+        /** The attempt is stored, and its run ended with this status. */
+        SUCCEEDED,
+        FAILED,
+        EXHAUSTED,
+        /** The attempt is stored, and its run is queued again for a later attempt. */
+        RETRYING,
+        /** The attempt is stored; its run would be retried, but its endpoint changed meanwhile. */
+        CANCELLED,
         /** The run had moved on; the result was discarded. */
         STALE
     }

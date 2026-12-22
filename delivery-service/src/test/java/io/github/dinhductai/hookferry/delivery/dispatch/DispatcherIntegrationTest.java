@@ -132,8 +132,12 @@ class DispatcherIntegrationTest {
     @Autowired
     private HikariDataSource pool;
 
+    @Autowired
+    private MutableClock clock;
+
     @BeforeEach
-    void emptyTablesAndNoTriggers() {
+    void emptyTablesNoTriggersAndTheClockAtNow() {
+        clock.set(NOW);
         jdbc.sql("drop trigger if exists test_only_fail on delivery_run").update();
         jdbc.sql("truncate delivery_attempt, delivery_run, event, processed_message, endpoint_replica")
                 .update();
@@ -204,9 +208,9 @@ class DispatcherIntegrationTest {
     }
 
     @Test
-    void failsAnErrorStatusWithItsExcerptAndNeverSendsAgain() throws Exception {
+    void failsAClientErrorWithItsExcerptAndNeverSendsAgain() throws Exception {
         DESTINATION.stubFor(
-                post(anyUrl()).willReturn(aResponse().withStatus(500).withBody("test-only failure")));
+                post(anyUrl()).willReturn(aResponse().withStatus(404).withBody("test-only failure")));
         UUID runId = queue(UUID.randomUUID(), TestRuns.HEADERS, new byte[] {1}, destination("/hook"));
 
         dispatcher.start();
@@ -215,11 +219,44 @@ class DispatcherIntegrationTest {
         Thread.sleep(1000);
         assertThat(TestRuns.attempts(jdbc, runId)).singleElement().satisfies(attempt -> {
             assertThat(attempt.outcome()).isEqualTo("HTTP_ERROR");
-            assertThat(attempt.statusCode()).isEqualTo(500);
+            assertThat(attempt.statusCode()).isEqualTo(404);
             assertThat(attempt.responseExcerpt()).asString().isEqualTo("test-only failure");
         });
         assertThat(status(runId)).isEqualTo("FAILED");
         assertThat(DESTINATION.findAll(anyRequestedFor(anyUrl()))).hasSize(1);
+    }
+
+    @Test
+    void sendsTheSameWebhookAgainOnceItsRetryIsDue() throws Exception {
+        DESTINATION.stubFor(post(anyUrl())
+                .inScenario("recovers")
+                .willReturn(aResponse().withStatus(503))
+                .willSetStateTo("up"));
+        DESTINATION.stubFor(post(anyUrl())
+                .inScenario("recovers")
+                .whenScenarioStateIs("up")
+                .willReturn(aResponse().withStatus(200)));
+        UUID runId = queue(UUID.randomUUID(), TestRuns.HEADERS, new byte[] {1, 2}, destination("/hook"));
+
+        dispatcher.start();
+
+        await().atMost(Duration.ofSeconds(2))
+                .until(() -> status(runId).equals("QUEUED")
+                        && TestRuns.run(jdbc, runId).attemptCount() == 1);
+        Thread.sleep(500);
+        assertThat(DESTINATION.findAll(anyRequestedFor(anyUrl()))).hasSize(1);
+
+        clock.set(NOW.plusSeconds(11));
+        await().atMost(Duration.ofSeconds(2)).until(() -> status(runId).equals("SUCCEEDED"));
+
+        assertThat(DESTINATION.findAll(anyRequestedFor(anyUrl())))
+                .hasSize(2)
+                .allSatisfy(request -> {
+                    assertThat(request.getBody()).containsExactly(1, 2);
+                    assertThat(request.getHeader("X-HookFerry-Run-Id")).isEqualTo(runId.toString());
+                })
+                .extracting(request -> request.getHeader("X-HookFerry-Attempt"))
+                .containsExactlyInAnyOrder("1", "2");
     }
 
     @Test

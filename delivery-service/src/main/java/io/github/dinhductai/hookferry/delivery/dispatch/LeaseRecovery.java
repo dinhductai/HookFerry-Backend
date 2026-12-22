@@ -50,8 +50,12 @@ class LeaseRecovery {
                     .addKeyValue("runId", run.runId())
                     .addKeyValue("eventId", run.eventId())
                     .addKeyValue("attempt", run.attemptNumber())
-                    .log("Run recovered after its lease expired; its attempt is interrupted and the run is queued"
-                            + " again");
+                    .addKeyValue("interruptions", run.interruptions())
+                    .log(
+                            run.gaveUp()
+                                    ? "Run failed: its attempts were interrupted too often"
+                                    : "Run recovered after its lease expired; its attempt is interrupted and the run"
+                                            + " is queued again");
         } finally {
             RunWorker.restore(previous);
         }

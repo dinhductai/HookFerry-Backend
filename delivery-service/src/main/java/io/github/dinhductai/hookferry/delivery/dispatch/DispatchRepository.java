@@ -24,7 +24,7 @@ class DispatchRepository {
 
     // One due run, locked; a run another worker has locked is skipped, not waited for. Only the run row is locked.
     private static final String LOCK_NEXT_DUE = """
-            select r.run_id, r.event_id, r.kind, r.destination_url, e.endpoint_id, e.correlation_id
+            select r.run_id, r.event_id, r.kind, r.destination_url, r.created_at, e.endpoint_id, e.correlation_id
             from delivery_run r
             join event e using (event_id)
             where r.status = 'QUEUED' and r.next_attempt_at <= :now
@@ -64,7 +64,16 @@ class DispatchRepository {
             select headers::text as headers, body from event where event_id = :eventId
             """;
 
-    // The fence: only the worker of the run's current attempt, while the run is still IN_PROGRESS, may finish it.
+    // The fence: only the worker of the run's current attempt, while the run is still IN_PROGRESS, may record it. Waits
+    // for a recovery that holds the run, and then finds nothing.
+    private static final String LOCK_CURRENT = """
+            select e.endpoint_id, r.attempt_count - r.interrupted_count as attempts_used
+            from delivery_run r
+            join event e using (event_id)
+            where r.run_id = :runId and r.status = 'IN_PROGRESS' and r.attempt_count = :attemptNumber
+            for update of r
+            """;
+
     private static final String FINISH_RUN = """
             update delivery_run set status = :status, finished_at = :finishedAt, lease_expires_at = null
             where run_id = :runId and status = 'IN_PROGRESS' and attempt_count = :attemptNumber
@@ -80,7 +89,7 @@ class DispatchRepository {
 
     // Runs whose lease has expired, locked; a run whose outcome is being recorded right now is skipped.
     private static final String LOCK_EXPIRED = """
-            select r.run_id, r.event_id, r.attempt_count, e.correlation_id
+            select r.run_id, r.event_id, r.attempt_count, r.interrupted_count, e.correlation_id
             from delivery_run r
             join event e using (event_id)
             where r.status = 'IN_PROGRESS' and r.lease_expires_at <= :now
@@ -98,6 +107,10 @@ class DispatchRepository {
     private static final String REQUEUE = """
             update delivery_run set status = 'QUEUED', lease_expires_at = null, next_attempt_at = :nextAttemptAt
             where run_id = :runId and status = 'IN_PROGRESS' and attempt_count = :attemptNumber
+            """;
+
+    private static final String COUNT_INTERRUPTION = """
+            update delivery_run set interrupted_count = interrupted_count + 1 where run_id = :runId
             """;
 
     private static final TypeReference<List<List<String>>> HEADER_PAIRS = new TypeReference<>() {};
@@ -124,7 +137,8 @@ class DispatchRepository {
                             row.getString("kind"),
                             stored == null ? null : secretBox.decrypt(stored, DestinationContexts.run(runId)),
                             row.getObject("endpoint_id", UUID.class),
-                            row.getString("correlation_id"));
+                            row.getString("correlation_id"),
+                            row.getObject("created_at", OffsetDateTime.class));
                 })
                 .optional();
     }
@@ -186,15 +200,25 @@ class DispatchRepository {
                 .single();
     }
 
-    /** @return {@code false} if the run is no longer IN_PROGRESS with this attempt: a stale worker */
-    boolean finishRun(UUID runId, int attemptNumber, String status, OffsetDateTime finishedAt) {
-        return jdbc.sql(FINISH_RUN)
+    /** @return empty if the run is no longer IN_PROGRESS with this attempt: a stale worker */
+    Optional<CurrentRun> lockCurrent(UUID runId, int attemptNumber) {
+        return jdbc.sql(LOCK_CURRENT)
+                .param("runId", runId)
+                .param("attemptNumber", attemptNumber)
+                .query((row, rowNumber) ->
+                        new CurrentRun(row.getObject("endpoint_id", UUID.class), row.getInt("attempts_used")))
+                .optional();
+    }
+
+    void finishRun(UUID runId, int attemptNumber, String status, OffsetDateTime finishedAt) {
+        requireOne(
+                jdbc.sql(FINISH_RUN)
                         .param("runId", runId)
                         .param("attemptNumber", attemptNumber)
                         .param("status", status)
                         .param("finishedAt", finishedAt)
-                        .update()
-                == 1;
+                        .update(),
+                "finish");
     }
 
     void finishAttempt(UUID runId, int attemptNumber, AttemptResult result, OffsetDateTime finishedAt) {
@@ -223,8 +247,13 @@ class DispatchRepository {
                         row.getObject("run_id", UUID.class),
                         row.getObject("event_id", UUID.class),
                         row.getInt("attempt_count"),
+                        row.getInt("interrupted_count") + 1,
                         row.getString("correlation_id")))
                 .list();
+    }
+
+    void countInterruption(UUID runId) {
+        requireOne(jdbc.sql(COUNT_INTERRUPTION).param("runId", runId).update(), "count the interruption of");
     }
 
     /**
@@ -270,13 +299,21 @@ class DispatchRepository {
             String kind,
             @Nullable String destinationUrl,
             UUID endpointId,
-            String correlationId) {
+            String correlationId,
+            OffsetDateTime createdAt) {
 
         @Override
         public String toString() {
             return "DueRun[runId=" + runId + ", eventId=" + eventId + "]";
         }
     }
+
+    /**
+     * The run of the attempt being recorded, locked by this transaction.
+     *
+     * @param attemptsUsed its attempts so far, this one included, without the interrupted ones
+     */
+    record CurrentRun(UUID endpointId, int attemptsUsed) {}
 
     /** What an attempt sends of the stored event. */
     record EventContent(List<List<String>> headers, byte[] body) {
@@ -287,6 +324,16 @@ class DispatchRepository {
         }
     }
 
-    /** An IN_PROGRESS run whose lease has expired, locked by this transaction. */
-    record ExpiredRun(UUID runId, UUID eventId, int attemptNumber, String correlationId) {}
+    /**
+     * An IN_PROGRESS run whose lease has expired, locked by this transaction.
+     *
+     * @param interruptions how many of its attempts were interrupted, this one included
+     */
+    record ExpiredRun(UUID runId, UUID eventId, int attemptNumber, int interruptions, String correlationId) {
+
+        /** Whether the run ends here instead of being sent again (TD-37). */
+        boolean gaveUp() {
+            return interruptions >= RunDispatchStore.MAX_INTERRUPTIONS;
+        }
+    }
 }
