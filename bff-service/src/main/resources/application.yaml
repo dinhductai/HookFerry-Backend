@@ -1,4 +1,7 @@
 spring:
+  cloud:
+    discovery:
+      enabled: ${hookferry.discovery.enabled}
   application:
     name: bff-service
   mvc:
@@ -68,6 +71,10 @@ logging:
     org.apache.coyote.http11.Http11Processor: warn
 
 hookferry:
+  discovery:
+    # The discovery profile (M1-11), off by default. On, the service registers with Eureka and finds the other
+    # services through it; off, every URL is static. Compose sets HOOKFERRY_DISCOVERY_ENABLED from deploy/.env.
+    enabled: ${HOOKFERRY_DISCOVERY_ENABLED:false}
   auth:
     # The realm's issuer and the dashboard's address, as the browser sees them (ADR 0008). Containers set both from
     # HOOKFERRY_DASHBOARD_PORT.
@@ -94,3 +101,15 @@ hookferry:
     # Delivery's whole answer, body included: Spring's JDK client closes the body when it runs out. Under the edge's
     # 60 s read timeout, so a Delivery that sends nothing gets the BFF's 504 rather than the edge's.
     response-timeout: 30s
+
+eureka:
+  client:
+    enabled: ${hookferry.discovery.enabled}
+    service-url:
+      defaultZone: ${HOOKFERRY_DISCOVERY_URL:http://discovery-server:8080/eureka/}
+    # A new instance is seen within about 10 s; while Eureka is down the last fetched registry stays in use.
+    registry-fetch-interval-seconds: 10
+  instance:
+    # Registered by address, so that two instances of one service on the Compose network are told apart.
+    prefer-ip-address: true
+    lease-renewal-interval-in-seconds: 10

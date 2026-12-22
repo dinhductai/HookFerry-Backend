@@ -34,6 +34,12 @@
             <groupId>io.micrometer</groupId>
             <artifactId>micrometer-registry-prometheus</artifactId>
         </dependency>
+        <!-- The discovery profile (M1-11): registers with Eureka and routes internal calls with LoadBalancer when
+             HOOKFERRY_DISCOVERY_ENABLED is true; off by default, when the static URLs apply. -->
+        <dependency>
+            <groupId>org.springframework.cloud</groupId>
+            <artifactId>spring-cloud-starter-netflix-eureka-client</artifactId>
+        </dependency>
         <dependency>
             <groupId>org.springframework.boot</groupId>
             <artifactId>spring-boot-starter-security-oauth2-resource-server</artifactId>

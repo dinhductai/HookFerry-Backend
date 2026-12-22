@@ -143,6 +143,8 @@ services:
       HOOKFERRY_DELIVERY_ALLOWED_HOSTS: ${HOOKFERRY_DELIVERY_ALLOWED_HOSTS:-}
       HOOKFERRY_ALLOW_PRIVATE_DESTINATIONS: ${HOOKFERRY_ALLOW_PRIVATE_DESTINATIONS:-false}
       SERVER_ADDRESS: 0.0.0.0
+      # The discovery profile (M1-11): true registers with Eureka and routes calls to the other services through it.
+      HOOKFERRY_DISCOVERY_ENABLED: ${HOOKFERRY_DISCOVERY_ENABLED:-false}
       SERVER_PORT: "8080"
       SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/hookferry_management
       MANAGEMENT_DB_PASSWORD: ${MANAGEMENT_DB_PASSWORD:?set MANAGEMENT_DB_PASSWORD in deploy/.env}
@@ -174,6 +176,8 @@ services:
     mem_limit: ${HOOKFERRY_INGESTION_MEMORY:-512m}
     environment:
       SERVER_ADDRESS: 0.0.0.0
+      # The discovery profile (M1-11): true registers with Eureka and routes calls to the other services through it.
+      HOOKFERRY_DISCOVERY_ENABLED: ${HOOKFERRY_DISCOVERY_ENABLED:-false}
       SERVER_PORT: "8080"
       SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/hookferry_ingestion
       INGESTION_DB_PASSWORD: ${INGESTION_DB_PASSWORD:?set INGESTION_DB_PASSWORD in deploy/.env}
@@ -215,6 +219,8 @@ services:
     mem_limit: ${HOOKFERRY_DELIVERY_MEMORY:-512m}
     environment:
       SERVER_ADDRESS: 0.0.0.0
+      # The discovery profile (M1-11): true registers with Eureka and routes calls to the other services through it.
+      HOOKFERRY_DISCOVERY_ENABLED: ${HOOKFERRY_DISCOVERY_ENABLED:-false}
       SERVER_PORT: "8080"
       SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/hookferry_delivery
       DELIVERY_DB_PASSWORD: ${DELIVERY_DB_PASSWORD:?set DELIVERY_DB_PASSWORD in deploy/.env}
@@ -267,6 +273,8 @@ services:
       # Management's admin API, relayed at /api/management/** (M1-5).
       HOOKFERRY_MANAGEMENT_URL: http://management-service:8080
       SERVER_ADDRESS: 0.0.0.0
+      # The discovery profile (M1-11): true registers with Eureka and routes calls to the other services through it.
+      HOOKFERRY_DISCOVERY_ENABLED: ${HOOKFERRY_DISCOVERY_ENABLED:-false}
       SERVER_PORT: "8080"
       HOOKFERRY_DELIVERY_URL: http://delivery-service:8080
       # Ingestion's pending-ingestion status, relayed at /api/ingestion/status (M1-9).
