@@ -1,4 +1,7 @@
 spring:
+  cloud:
+    discovery:
+      enabled: ${hookferry.discovery.enabled}
   application:
     name: delivery-service
   datasource:
@@ -77,6 +80,10 @@ logging:
     org.apache.coyote.http11.Http11Processor: warn
 
 hookferry:
+  discovery:
+    # The discovery profile (M1-11), off by default. On, the service registers with Eureka and finds the other
+    # services through it; off, every URL is static. Compose sets HOOKFERRY_DISCOVERY_ENABLED from deploy/.env.
+    enabled: ${HOOKFERRY_DISCOVERY_ENABLED:false}
   secrets:
     # Required (RequiredSecrets): 32 random bytes as 64 hexadecimal characters, the same key as Management's. Encrypts
     # the destinations stored in Delivery's database (M1-8, ADR 0014); a lost key cannot be recovered.
@@ -143,6 +150,18 @@ hookferry:
     prefetch: 10
     # Tests switch the consumer off and start it where they need it.
     auto-startup: true
+
+eureka:
+  client:
+    enabled: ${hookferry.discovery.enabled}
+    service-url:
+      defaultZone: ${HOOKFERRY_DISCOVERY_URL:http://discovery-server:8080/eureka/}
+    # A new instance is seen within about 10 s; while Eureka is down the last fetched registry stays in use.
+    registry-fetch-interval-seconds: 10
+  instance:
+    # Registered by address, so that two instances of one service on the Compose network are told apart.
+    prefer-ip-address: true
+    lease-renewal-interval-in-seconds: 10
 
 ---
 # Runs on this machine also read the git-ignored deploy/.env, so local secrets live in one file. The two paths cover
