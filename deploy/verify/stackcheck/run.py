@@ -25,7 +25,8 @@ LABEL = "io.github.dinhductai.hookferry.verify"
 COMPOSE_PROJECT_LABEL = "com.docker.compose.project"
 PROJECT_PREFIX = "hookferry-verify-"
 RUN_ID_PATTERN = re.compile(r"^\d{8}t\d{6}-[0-9a-f]{6}$")  # Compose project names are lower case
-APP_IMAGES = ("management", "ingestion", "delivery", "bff", "shell", "operations", "management-ui", "keycloak")
+APP_IMAGES = ("management", "ingestion", "delivery", "bff", "shell", "operations", "management-ui", "keycloak",
+              "discovery")
 STOP_TIMEOUT_SECONDS = 70  # the services' 60 s grace period, plus a margin
 
 
@@ -54,6 +55,9 @@ def image_variables(run_id: str) -> dict[str, str]:
 
 # Every named volume, the observability profile's included (M1-10), so cleanup finds each by the run's label.
 VOLUMES = ("postgres-data", "rabbitmq-data", "alloy-data", "loki-data", "prometheus-data", "grafana-data")
+
+# The discovery profile's registry (M1-11): built with the services, started only by its own phase.
+DISCOVERY_SERVER = "discovery-server"
 
 # The observability profile's services (M1-10): started only by its own phase.
 OBSERVABILITY_SERVICES = ("alloy", "loki", "prometheus", "grafana")
@@ -369,10 +373,10 @@ class Stack:
     def profiles() -> list[str]:
         return ["--profile", "app"]
 
-    def services(self, with_override: bool = True, observability: bool = False) -> list[str]:
-        """Service names only; never the resolved configuration, which holds the secrets. With observability, the
-        observability profile's services too (M1-10)."""
-        extra = ["--profile", "observability"] if observability else []
+    def services(self, with_override: bool = True, all_profiles: bool = False) -> list[str]:
+        """Service names only; never the resolved configuration, which holds the secrets. With all_profiles, the
+        observability (M1-10) and discovery (M1-11) profiles' services too."""
+        extra = ["--profile", "observability", "--profile", "discovery"] if all_profiles else []
         return self.compose(*extra, "config", "--services", with_override=with_override).stdout.split()
 
     def container(self, service: str) -> str:
