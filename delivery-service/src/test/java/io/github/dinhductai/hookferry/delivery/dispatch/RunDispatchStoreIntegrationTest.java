@@ -77,6 +77,15 @@ class RunDispatchStoreIntegrationTest {
     private static final String DESTINATION = "http://localhost:8099/test-only-hook?token=test-only";
     private static final String REPLICA_DESTINATION = "http://localhost:8099/test-only-replica";
 
+    private static final AttemptResult UNAVAILABLE = AttemptResult.responded(503, 1, List.of(), new byte[0], null);
+    private static final List<Duration> SCHEDULE = List.of(
+            Duration.ofSeconds(10),
+            Duration.ofMinutes(1),
+            Duration.ofMinutes(5),
+            Duration.ofMinutes(30),
+            Duration.ofHours(2),
+            Duration.ofHours(6));
+
     private final SingleConnectionDataSource connection = TestDatabase.singleConnection(POSTGRES);
     private final JdbcClient jdbc = JdbcClient.create(connection);
     private final ExecutorService threads = Executors.newCachedThreadPool();
@@ -222,7 +231,7 @@ class RunDispatchStoreIntegrationTest {
                 AttemptResult.responded(
                         200, 150, List.of(List.of("content-type", "text/plain")), new byte[] {9}, null));
 
-        assertThat(recorded).isEqualTo(Recorded.FINISHED);
+        assertThat(recorded).isEqualTo(Recorded.SUCCEEDED);
         assertThat(TestRuns.run(jdbc, runId))
                 .isEqualTo(new RunRow("SUCCEEDED", 1, null, NOW.minusSeconds(1), NOW.plusSeconds(2), DESTINATION));
         AttemptRow attempt = TestRuns.attempts(jdbc, runId).getFirst();
@@ -236,12 +245,11 @@ class RunDispatchStoreIntegrationTest {
     }
 
     @Test
-    void finishesTheRunAsFailedForEveryOtherOutcomeAndNeverQueuesItAgain() {
+    void finishesTheRunAsFailedWhenTryingAgainCannotHelpAndNeverQueuesItAgain() {
         List<AttemptResult> failures = List.of(
-                AttemptResult.responded(500, 10, List.of(), new byte[] {1}, null),
+                AttemptResult.responded(404, 10, List.of(), new byte[] {1}, null),
                 AttemptResult.responded(302, 10, List.of(), new byte[0], null),
-                AttemptResult.failed(AttemptOutcome.TIMEOUT, ErrorDetail.RESPONSE_TIMEOUT, 10_000),
-                AttemptResult.failed(AttemptOutcome.CONNECTION_ERROR, ErrorDetail.CONNECT_FAILED, 3),
+                AttemptResult.failed(AttemptOutcome.CONNECTION_ERROR, ErrorDetail.TLS_CERTIFICATE_INVALID, 3),
                 AttemptResult.blocked(ErrorDetail.HOST_NOT_ALLOWED));
         for (AttemptResult failure : failures) {
             UUID runId = queue(DESTINATION, NOW.minusSeconds(1));
@@ -260,6 +268,128 @@ class RunDispatchStoreIntegrationTest {
         clock.set(NOW.plus(LEASE).plusSeconds(60));
         assertThat(store.recoverExpired()).isEmpty();
         assertThat(store.claimNext()).isEqualTo(new Claim.None());
+    }
+
+    @Test
+    void retriesOnTheApprovedScheduleAndEndsExhausted() {
+        UUID runId = queue(DESTINATION, NOW);
+        Instant now = NOW;
+        for (Duration wait : SCHEDULE) {
+            assertThat(store.record(started(store.claimNext()), UNAVAILABLE)).isEqualTo(Recorded.RETRYING);
+
+            RunRow waiting = TestRuns.run(jdbc, runId);
+            assertThat(waiting.status()).isEqualTo("QUEUED");
+            assertThat(waiting.leaseExpiresAt()).isNull();
+            assertThat(waiting.finishedAt()).isNull();
+            assertThat(Duration.between(now, waiting.nextAttemptAt()).toMillis())
+                    .isBetween(wait.toMillis() * 9 / 10, wait.toMillis() * 11 / 10);
+            clock.set(waiting.nextAttemptAt().minusMillis(1));
+            assertThat(store.claimNext()).isEqualTo(new Claim.None());
+            now = waiting.nextAttemptAt();
+            clock.set(now);
+        }
+
+        assertThat(store.record(started(store.claimNext()), UNAVAILABLE)).isEqualTo(Recorded.EXHAUSTED);
+
+        RunRow exhausted = TestRuns.run(jdbc, runId);
+        assertThat(exhausted.status()).isEqualTo("EXHAUSTED");
+        assertThat(exhausted.attemptCount()).isEqualTo(7);
+        assertThat(exhausted.finishedAt()).isEqualTo(now);
+        assertThat(TestRuns.attempts(jdbc, runId)).hasSize(7).allMatch(attempt -> attempt.statusCode() == 503);
+        clock.set(now.plus(Duration.ofDays(1)));
+        assertThat(store.claimNext()).isEqualTo(new Claim.None());
+    }
+
+    @Test
+    void stopsAtTheFirstSuccess() {
+        UUID runId = queue(DESTINATION, NOW);
+        for (int i = 0; i < 2; i++) {
+            store.record(started(store.claimNext()), UNAVAILABLE);
+            clock.set(TestRuns.run(jdbc, runId).nextAttemptAt());
+        }
+
+        assertThat(store.record(
+                        started(store.claimNext()), AttemptResult.responded(200, 1, List.of(), new byte[0], null)))
+                .isEqualTo(Recorded.SUCCEEDED);
+
+        assertThat(TestRuns.run(jdbc, runId).status()).isEqualTo("SUCCEEDED");
+        assertThat(TestRuns.attempts(jdbc, runId))
+                .extracting(AttemptRow::outcome)
+                .containsExactly("HTTP_ERROR", "HTTP_ERROR", "SUCCEEDED");
+    }
+
+    @Test
+    void waitsAsLongAsRetryAfterAsks() {
+        UUID runId = queue(DESTINATION, NOW);
+
+        store.record(
+                started(store.claimNext()),
+                AttemptResult.responded(429, 1, List.of(List.of("retry-after", "30")), new byte[0], null));
+
+        assertThat(TestRuns.run(jdbc, runId).nextAttemptAt()).isEqualTo(NOW.plusSeconds(30));
+    }
+
+    @Test
+    void countsNoInterruptedAttemptAsOneOfTheAllowedOnes() {
+        UUID runId = queue(DESTINATION, NOW);
+        started(store.claimNext());
+        clock.set(NOW.plus(LEASE));
+        store.recoverExpired();
+
+        store.record(started(store.claimNext()), UNAVAILABLE);
+
+        // The first wait of the schedule, not the second.
+        assertThat(TestRuns.run(jdbc, runId).nextAttemptAt())
+                .isBetween(NOW.plus(LEASE).plusSeconds(9), NOW.plus(LEASE).plusSeconds(11));
+    }
+
+    @Test
+    void givesUpARunInterruptedTenTimes() {
+        UUID runId = queue(DESTINATION, NOW);
+        for (int i = 1; i <= RunDispatchStore.MAX_INTERRUPTIONS; i++) {
+            assertThat(TestRuns.run(jdbc, runId).status()).isEqualTo("QUEUED");
+            started(store.claimNext());
+            clock.set(NOW.plus(LEASE.multipliedBy(i)));
+            assertThat(store.recoverExpired())
+                    .extracting(ExpiredRun::interruptions)
+                    .containsExactly(i);
+        }
+
+        RunRow failed = TestRuns.run(jdbc, runId);
+        assertThat(failed.status()).isEqualTo("FAILED");
+        assertThat(failed.leaseExpiresAt()).isNull();
+        assertThat(failed.finishedAt()).isEqualTo(NOW.plus(LEASE.multipliedBy(10)));
+        assertThat(TestRuns.attempts(jdbc, runId))
+                .hasSize(10)
+                .allMatch(attempt -> "INTERRUPTED".equals(attempt.outcome()));
+        assertThat(store.claimNext()).isEqualTo(new Claim.None());
+    }
+
+    @Test
+    void cancelsInsteadOfRetryingWhenTheEndpointChangedDuringTheAttempt() {
+        TestEvents.replicate(jdbc, TestEvents.ENDPOINT, "ACTIVE", DESTINATION);
+        UUID runId = queue(DESTINATION, NOW);
+        ClaimedAttempt claimed = started(store.claimNext());
+        jdbc.sql("update endpoint_replica set status = 'DISABLED'").update();
+
+        assertThat(store.record(claimed, UNAVAILABLE)).isEqualTo(Recorded.CANCELLED);
+
+        assertThat(TestRuns.run(jdbc, runId).status()).isEqualTo("CANCELLED");
+        assertThat(cancelReason(runId)).isEqualTo("ENDPOINT_DISABLED");
+        assertThat(TestRuns.attempts(jdbc, runId).getFirst().statusCode()).isEqualTo(503);
+    }
+
+    @Test
+    void cancelsARunWhoseEndpointStaysUnknownForADay() {
+        UUID runId = queue(null, NOW);
+        clock.set(NOW.plus(Duration.ofHours(24)).minusMillis(1));
+        assertThat(store.claimNext()).isInstanceOf(Claim.Deferred.class);
+
+        clock.set(NOW.plus(Duration.ofHours(24)).plusSeconds(60));
+        assertThat(store.claimNext()).isInstanceOf(Claim.Cancelled.class);
+
+        assertThat(cancelReason(runId)).isEqualTo("ENDPOINT_UNKNOWN");
+        assertThat(TestRuns.attempts(jdbc, runId)).isEmpty();
     }
 
     @Test
@@ -333,8 +463,8 @@ class RunDispatchStoreIntegrationTest {
                 .extracting(AttemptRow::outcome)
                 .containsExactly("INTERRUPTED", null);
 
-        assertThat(store.record(current, AttemptResult.responded(500, 1, List.of(), new byte[0], null)))
-                .isEqualTo(Recorded.FINISHED);
+        assertThat(store.record(current, AttemptResult.responded(404, 1, List.of(), new byte[0], null)))
+                .isEqualTo(Recorded.FAILED);
         assertThat(TestRuns.run(jdbc, runId).status()).isEqualTo("FAILED");
         assertThat(TestRuns.attempts(jdbc, runId))
                 .extracting(AttemptRow::outcome)
@@ -361,7 +491,7 @@ class RunDispatchStoreIntegrationTest {
                 .as("the locked run is skipped, not waited for")
                 .isEmpty();
         commit.countDown();
-        assertThat(recording.get(5, TimeUnit.SECONDS)).isEqualTo(Recorded.FINISHED);
+        assertThat(recording.get(5, TimeUnit.SECONDS)).isEqualTo(Recorded.SUCCEEDED);
         assertThat(store.recoverExpired()).isEmpty();
         assertThat(TestRuns.run(jdbc, runId).status()).isEqualTo("SUCCEEDED");
         assertThat(TestRuns.attempts(jdbc, runId).getFirst().outcome()).isEqualTo("SUCCEEDED");

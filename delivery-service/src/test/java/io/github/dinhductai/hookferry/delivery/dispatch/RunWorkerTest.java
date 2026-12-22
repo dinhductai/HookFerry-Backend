@@ -55,7 +55,7 @@ class RunWorkerTest {
     @Test
     void finishesTheRunWhenSendingFailsUnexpectedlyInsteadOfLeavingItInProgress() throws Exception {
         when(sender.send(any(), any(), any())).thenThrow(new IllegalStateException("test-only bug"));
-        when(store.record(ATTEMPT, AttemptResult.unexpected())).thenReturn(Recorded.FINISHED);
+        when(store.record(ATTEMPT, AttemptResult.unexpected())).thenReturn(Recorded.SUCCEEDED);
 
         assertThat(worker.runOnce()).isEqualTo(Pass.WORKED);
 
@@ -100,7 +100,7 @@ class RunWorkerTest {
             assertThat(MDC.get(CorrelationIdFilter.MDC_KEY)).isEqualTo("test-correlation_worker");
             return AttemptResult.responded(200, 5, List.of(), new byte[0], null);
         });
-        when(store.record(any(), any())).thenReturn(Recorded.FINISHED);
+        when(store.record(any(), any())).thenReturn(Recorded.SUCCEEDED);
 
         worker.runOnce();
 
@@ -120,7 +120,7 @@ class RunWorkerTest {
                 TestRuns.HEADERS,
                 new byte[] {1});
         when(store.claimNext()).thenReturn(new Claim.Started(elsewhere));
-        when(store.record(any(), any())).thenReturn(Recorded.FINISHED);
+        when(store.record(any(), any())).thenReturn(Recorded.SUCCEEDED);
 
         worker.runOnce();
 
