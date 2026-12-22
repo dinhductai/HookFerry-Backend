@@ -2,11 +2,13 @@ package io.github.dinhductai.hookferry.delivery.run;
 
 import io.github.dinhductai.hookferry.delivery.config.EndpointStatus;
 
-/** Why a run was CANCELLED before it was sent (M1-5). */
+/** Why a QUEUED run was CANCELLED, before its first attempt or while it waited for a retry (M1-5, M2-1). */
 public enum CancelReason {
     ENDPOINT_DISABLED,
     ENDPOINT_DELETED,
-    DESTINATION_CHANGED;
+    DESTINATION_CHANGED,
+    /** Delivery did not learn of the run's endpoint within a day (TD-38). */
+    ENDPOINT_UNKNOWN;
 
     /**
      * The reason a run of an endpoint with this status is cancelled.
