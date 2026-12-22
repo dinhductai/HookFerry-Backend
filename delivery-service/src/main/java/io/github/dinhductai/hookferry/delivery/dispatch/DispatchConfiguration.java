@@ -1,9 +1,10 @@
 package io.github.dinhductai.hookferry.delivery.dispatch;
 
+import java.util.concurrent.ThreadLocalRandom;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 
-/** The dispatcher's HTTP client with its SSRF guard, and its destination check, built once from {@link DispatcherProperties}. */
+/** The dispatcher's HTTP client with its SSRF guard, its destination check and its retry policy, built once from {@link DispatcherProperties}. */
 @Configuration(proxyBeanMethods = false)
 class DispatchConfiguration {
 
@@ -14,6 +15,12 @@ class DispatchConfiguration {
                 properties.connectTimeout(),
                 properties.requestTimeout(),
                 new DestinationGuard(properties.allowPrivateDestinations()));
+    }
+
+    @Bean
+    RetryPolicy retryPolicy(DispatcherProperties properties) {
+        return new RetryPolicy(
+                properties.retryDelays(), () -> ThreadLocalRandom.current().nextDouble());
     }
 
     @Bean
