@@ -72,7 +72,7 @@ class ConsistencyTest(unittest.TestCase):
         ])
 
     def test_an_unpinned_image_and_diverging_service_dockerfiles_are_problems(self):
-        self.replace("deploy/docker-compose.dev.yml", "image: wiremock/wiremock:3.13.2@", "image: wiremock/wiremock:latest #")
+        self.replace("deploy/docker-compose.dev.yml", "image: wiremock/wiremock:3.13.3-1@", "image: wiremock/wiremock:latest #")
         dockerfile = (self.copy / "delivery-service/Dockerfile").read_text(encoding="utf-8")
         jre = dockerfile.split("-jre-alpine@", 1)[1].split()[0]
         self.replace("delivery-service/Dockerfile", jre, DIGEST_A)

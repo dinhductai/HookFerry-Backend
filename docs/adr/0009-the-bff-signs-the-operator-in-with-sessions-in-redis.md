@@ -34,7 +34,7 @@ Facts checked while building it, on 5 Dec 2026 with Spring Boot 4.2.0 (Spring Se
 
 **CSRF.** Spring Security's single-page-application support: the cookie `XSRF-TOKEN`, readable by the Shell, and the header `X-XSRF-TOKEN` on every `POST`, `PUT`, `PATCH` and `DELETE`; without it, 403 Problem Details `csrf-token-invalid`. `OPTIONS` gets 405 from the BFF as from the edge (TD-59).
 
-**Redis.** `redis:8.10.3-alpine`, pinned by digest, in the `auth` profile: its image's user, a read-only root, no capabilities, 64 MiB; no snapshot and no append-only file; `maxmemory 48mb` with `noeviction`, so a full Redis refuses new sessions rather than dropping existing ones. The password reaches `redis-server` on standard input, never as an argument. The BFF's readiness includes Redis; its liveness, the container's health check, does not.
+**Redis.** `redis:8.12.2-alpine`, pinned by digest, in the `auth` profile: its image's user, a read-only root, no capabilities, 64 MiB; no snapshot and no append-only file; `maxmemory 48mb` with `noeviction`, so a full Redis refuses new sessions rather than dropping existing ones. The password reaches `redis-server` on standard input, never as an argument. The BFF's readiness includes Redis; its liveness, the container's health check, does not.
 
 **Failures.**
 - Redis down: the API answers 503 `session-store-unavailable`, and the sign-in pages send the browser to `/login?error=session-store-unavailable`. The BFF stays up and recovers by itself. Webhooks never touch Redis.
