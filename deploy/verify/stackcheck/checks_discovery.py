@@ -8,6 +8,7 @@ import json
 import re
 from pathlib import Path
 
+from . import memory
 from .checks_login import ensure_signed_in
 from .checks_management import Admin
 from .checks_outages import accept, delivered
@@ -87,6 +88,7 @@ def spread(ctx: Context, admin: Admin) -> None:
 
 
 def registry_down(ctx: Context, admin: Admin) -> None:
+    memory.observe(ctx, "of the app and discovery profiles, with a second Management")
     ctx.stack.compose("--profile", "discovery", "stop", DISCOVERY_SERVER)
     statuses = {admin.send("GET", "/projects").status for _ in range(5)}
     ctx.report.check("Y4", "with Eureka stopped, the BFF still reaches Management from its cached registry",
