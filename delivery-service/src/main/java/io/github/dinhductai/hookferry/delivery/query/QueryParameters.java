@@ -37,6 +37,14 @@ final class QueryParameters {
         return Integer.parseInt(limit);
     }
 
+    /** @param before the parameter as Spring MVC gives it, like {@link #limit}'s; {@code null} for the first page */
+    static @Nullable EventCursor before(@Nullable String before) {
+        if (before == null) {
+            return null;
+        }
+        return EventCursor.decode(before).orElseThrow(() -> new InvalidQueryParameterException(Parameter.BEFORE));
+    }
+
     static UUID eventId(String eventId) {
         if (!UUID_TEXT.matcher(eventId).matches()) {
             throw new InvalidQueryParameterException(Parameter.EVENT_ID);

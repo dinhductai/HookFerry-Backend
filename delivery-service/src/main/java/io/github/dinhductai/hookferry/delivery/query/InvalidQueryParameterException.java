@@ -6,6 +6,7 @@ public final class InvalidQueryParameterException extends RuntimeException {
     /** The parameters the query API reads. */
     public enum Parameter {
         LIMIT,
+        BEFORE,
         EVENT_ID
     }
 
