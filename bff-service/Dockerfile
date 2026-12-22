@@ -6,7 +6,7 @@
 
 FROM eclipse-temurin:21.0.13.1_2-jdk-alpine@sha256:c07bb82e004a166b5d3d63b84ad70e2e822f228505e2e0c0b8dfdc2890d22f13 AS build
 WORKDIR /workspace
-# Maven reads every module's POM, even with -pl, so all five are copied; only the sources this service needs follow.
+# Maven reads every module's POM, even with -pl, so all six are copied; only the sources this service needs follow.
 COPY mvnw pom.xml ./
 COPY .mvn/ .mvn/
 COPY contracts/pom.xml contracts/
@@ -14,6 +14,7 @@ COPY management-service/pom.xml management-service/
 COPY ingestion-service/pom.xml ingestion-service/
 COPY delivery-service/pom.xml delivery-service/
 COPY bff-service/pom.xml bff-service/
+COPY discovery-server/pom.xml discovery-server/
 # The BFF needs no contracts: it relays HTTP and shares no message with the services.
 COPY bff-service/src/ bff-service/src/
 # CI runs the tests (./mvnw verify); the image only packages. The cache keeps Maven and the dependencies between builds.
