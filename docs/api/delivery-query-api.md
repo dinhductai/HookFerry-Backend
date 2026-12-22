@@ -46,7 +46,7 @@ The OpenAPI 3.1 document at `/v3/api-docs` (JSON) and `/v3/api-docs.yaml` (YAML)
 | `latestRun.cancelReason` | string or `null` | Only for a `CANCELLED` run: `ENDPOINT_DISABLED`, `ENDPOINT_DELETED` or `DESTINATION_CHANGED` |
 | `latestRun.lastAttempt` | object or `null` | The attempt with the highest number, finished or not; `null` before the first |
 | `lastAttempt.attemptNumber`, `.startedAt` | | |
-| `lastAttempt.finishedAt`, `.outcome`, `.statusCode` | or `null` | `null` while the attempt is in flight; `statusCode` is also `null` when no response arrived |
+| `lastAttempt.finishedAt`, `.outcome`, `.statusCode`, `.durationMillis` | or `null` | `null` while the attempt is in flight; `statusCode` is also `null` when no response arrived, and `durationMillis` when the attempt was interrupted (M1-12) |
 
 The list never holds headers, query strings, bodies, responses or destinations.
 

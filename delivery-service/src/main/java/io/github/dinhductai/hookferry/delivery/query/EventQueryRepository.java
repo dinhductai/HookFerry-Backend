@@ -40,7 +40,7 @@ class EventQueryRepository {
                    latest_run.run_id, latest_run.kind, latest_run.status, latest_run.cancel_reason,
                    latest_run.attempt_count,
                    latest_attempt.attempt_number, latest_attempt.started_at, latest_attempt.finished_at,
-                   latest_attempt.outcome, latest_attempt.status_code
+                   latest_attempt.outcome, latest_attempt.status_code, latest_attempt.duration_ms
             from (select event_id, endpoint_id, received_at, content_type, body_size
                   from event
                   where %s
@@ -52,7 +52,7 @@ class EventQueryRepository {
                                where event_id = e.event_id
                                order by created_at desc, run_id desc
                                limit 1) latest_run on true
-            left join lateral (select attempt_number, started_at, finished_at, outcome, status_code
+            left join lateral (select attempt_number, started_at, finished_at, outcome, status_code, duration_ms
                                from delivery_attempt
                                where run_id = latest_run.run_id
                                order by attempt_number desc
@@ -120,7 +120,8 @@ class EventQueryRepository {
                                     instant(row.getObject("started_at", OffsetDateTime.class)),
                                     nullableInstant(row.getObject("finished_at", OffsetDateTime.class)),
                                     row.getString("outcome"),
-                                    row.getObject("status_code", Integer.class));
+                                    row.getObject("status_code", Integer.class),
+                                    row.getObject("duration_ms", Integer.class));
                     LatestRun run = runId == null
                             ? null
                             : new LatestRun(

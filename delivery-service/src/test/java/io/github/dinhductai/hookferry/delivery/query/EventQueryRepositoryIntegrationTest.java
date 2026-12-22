@@ -154,7 +154,7 @@ class EventQueryRepositoryIntegrationTest {
                         "IN_PROGRESS",
                         null,
                         2,
-                        new LastAttempt(2, T0.plusSeconds(70), null, null, null)));
+                        new LastAttempt(2, T0.plusSeconds(70), null, null, null, null)));
     }
 
     @Test
@@ -212,6 +212,7 @@ class EventQueryRepositoryIntegrationTest {
             } else {
                 assertThat(run.lastAttempt().outcome()).isEqualTo(c.lastOutcome());
                 assertThat(run.lastAttempt().statusCode()).isEqualTo(c.lastStatus());
+                assertThat(run.lastAttempt().durationMillis()).isEqualTo(c.lastOutcome() == null ? null : 25);
                 assertThat(run.lastAttempt().finishedAt() == null).isEqualTo(c.lastOutcome() == null);
             }
         }
