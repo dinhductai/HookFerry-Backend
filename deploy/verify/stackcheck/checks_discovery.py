@@ -20,6 +20,9 @@ MANAGEMENT = "management-service"
 CLIENTS = ("management-service", "ingestion-service", "delivery-service", "bff-service")
 # Every 60 s each of Ingestion and Delivery syncs from Management; two rounds reach both instances.
 SYNC_SECONDS = 200
+# The BFF reads the registry every 10 s and LoadBalancer may keep the instances it found for another 35 s, so a
+# registered instance is not yet one the BFF can call.
+ROUTING_SECONDS = 120
 REQUESTS = re.compile(r'^http_server_requests_seconds_count\{[^}]*uri="([^"]+)"[^}]*\} ([0-9.eE+]+)$', re.MULTILINE)
 
 
@@ -71,8 +74,23 @@ def start(ctx: Context, enabled: Path) -> None:
                      registered.get(MANAGEMENT) == 2 and all(registered.get(c) for c in CLIENTS), registered)
 
 
+def _probe_routing(ctx: Context, admin: Admin, containers: list[str]) -> tuple[list[int], list[float]]:
+    """The statuses of a few BFF calls, and how many of them each Management instance served."""
+    before = {c: _served(ctx, c)["admin"] for c in containers}
+    statuses = sorted({admin.send("GET", "/projects").status for _ in range(4)})
+    return statuses, [_served(ctx, c)["admin"] - before[c] for c in containers]
+
+
+def _routes_to_all(probe: tuple[list[int], list[float]]) -> bool:
+    statuses, calls = probe
+    return statuses == [200] and all(n > 0 for n in calls)
+
+
 def spread(ctx: Context, admin: Admin) -> None:
     containers = _management_containers(ctx)
+    wait_until("the BFF to find both Management instances in the registry",
+               lambda: _probe_routing(ctx, admin, containers), ROUTING_SECONDS, until=_routes_to_all,
+               interval_seconds=2)
     before = {c: _served(ctx, c) for c in containers}
     statuses = {admin.send("GET", "/projects").status for _ in range(20)}
     after = {c: _served(ctx, c) for c in containers}
