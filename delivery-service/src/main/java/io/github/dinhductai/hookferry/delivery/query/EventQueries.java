@@ -81,6 +81,7 @@ public class EventQueries {
                     run.status(),
                     run.cancelReason(),
                     run.attemptCount(),
+                    run.nextAttemptAt(),
                     run.createdAt(),
                     run.finishedAt(),
                     List.copyOf(attemptsByRun.getOrDefault(run.runId(), List.of()))));

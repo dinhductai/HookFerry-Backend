@@ -42,8 +42,9 @@ The OpenAPI 3.1 document at `/v3/api-docs` (JSON) and `/v3/api-docs.yaml` (YAML)
 | `contentType` | string or `null` | The stored `Content-Type`, `null` if the webhook had none |
 | `bodySize` | integer | Bytes |
 | `latestRun` | object or `null` | The run created last, the run ID breaking a tie |
-| `latestRun.runId`, `.kind`, `.status`, `.attemptCount` | | `kind` is `INITIAL` until M2; `status` is `QUEUED`, `IN_PROGRESS`, `SUCCEEDED`, `FAILED` or `CANCELLED` (M1-5) |
-| `latestRun.cancelReason` | string or `null` | Only for a `CANCELLED` run: `ENDPOINT_DISABLED`, `ENDPOINT_DELETED` or `DESTINATION_CHANGED` |
+| `latestRun.runId`, `.kind`, `.status`, `.attemptCount` | | `kind` is `INITIAL` until M2; `status` is `QUEUED`, `IN_PROGRESS`, `SUCCEEDED`, `FAILED`, `EXHAUSTED` (M2-1: every allowed attempt failed) or `CANCELLED` (M1-5) |
+| `latestRun.nextAttemptAt` | timestamp or `null` | When a `QUEUED` run is due for its first attempt or its next retry; `null` for any other status (M2-1) |
+| `latestRun.cancelReason` | string or `null` | Only for a `CANCELLED` run: `ENDPOINT_DISABLED`, `ENDPOINT_DELETED`, `DESTINATION_CHANGED` or `ENDPOINT_UNKNOWN` (M2-1) |
 | `latestRun.lastAttempt` | object or `null` | The attempt with the highest number, finished or not; `null` before the first |
 | `lastAttempt.attemptNumber`, `.startedAt` | | |
 | `lastAttempt.finishedAt`, `.outcome`, `.statusCode`, `.durationMillis` | or `null` | `null` while the attempt is in flight; `statusCode` is also `null` when no response arrived, and `durationMillis` when the attempt was interrupted (M1-12) |
@@ -63,7 +64,7 @@ The list never holds headers, query strings, bodies, responses or destinations.
 | `bodySha256` | string | 64 lowercase hexadecimal characters |
 | `runs` | list | Newest first, the run ID breaking a tie |
 | `runs[].runId`, `.kind`, `.status`, `.attemptCount`, `.createdAt` | | |
-| `runs[].cancelReason` | string or `null` | As in the summary |
+| `runs[].cancelReason`, `.nextAttemptAt` | or `null` | As in the summary |
 | `runs[].finishedAt` | timestamp or `null` | `null` while the run is queued or in progress; a cancelled run is finished when it is cancelled |
 | `runs[].attempts` | list | By attempt number |
 | `attempts[].attemptNumber`, `.startedAt` | | |

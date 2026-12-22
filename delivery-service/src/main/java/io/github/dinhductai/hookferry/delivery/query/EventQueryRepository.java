@@ -38,7 +38,7 @@ class EventQueryRepository {
         return """
             select e.event_id, e.endpoint_id, replica.name as endpoint_name, e.received_at, e.content_type, e.body_size,
                    latest_run.run_id, latest_run.kind, latest_run.status, latest_run.cancel_reason,
-                   latest_run.attempt_count,
+                   latest_run.attempt_count, latest_run.next_attempt_at,
                    latest_attempt.attempt_number, latest_attempt.started_at, latest_attempt.finished_at,
                    latest_attempt.outcome, latest_attempt.status_code, latest_attempt.duration_ms
             from (select event_id, endpoint_id, received_at, content_type, body_size
@@ -47,7 +47,8 @@ class EventQueryRepository {
                   order by received_at desc, event_id desc
                   limit :limit) e
             left join endpoint_replica replica on replica.endpoint_id = e.endpoint_id
-            left join lateral (select run_id, kind, status, cancel_reason, attempt_count
+            left join lateral (select run_id, kind, status, cancel_reason, attempt_count,
+                                      case when status = 'QUEUED' then next_attempt_at end as next_attempt_at
                                from delivery_run
                                where event_id = e.event_id
                                order by created_at desc, run_id desc
@@ -71,7 +72,8 @@ class EventQueryRepository {
             """;
 
     static final String RUNS = """
-            select run_id, kind, status, cancel_reason, attempt_count, created_at, finished_at
+            select run_id, kind, status, cancel_reason, attempt_count, created_at, finished_at,
+                   case when status = 'QUEUED' then next_attempt_at end as next_attempt_at
             from delivery_run
             where event_id = :eventId
             order by created_at desc, run_id desc
@@ -130,6 +132,7 @@ class EventQueryRepository {
                                     row.getString("status"),
                                     row.getString("cancel_reason"),
                                     row.getInt("attempt_count"),
+                                    nullableInstant(row.getObject("next_attempt_at", OffsetDateTime.class)),
                                     attempt);
                     return new EventSummary(
                             row.getObject("event_id", UUID.class),
@@ -171,6 +174,7 @@ class EventQueryRepository {
                         row.getString("status"),
                         row.getString("cancel_reason"),
                         row.getInt("attempt_count"),
+                        nullableInstant(row.getObject("next_attempt_at", OffsetDateTime.class)),
                         instant(row.getObject("created_at", OffsetDateTime.class)),
                         nullableInstant(row.getObject("finished_at", OffsetDateTime.class))))
                 .list();
@@ -233,6 +237,7 @@ class EventQueryRepository {
             String status,
             @Nullable String cancelReason,
             int attemptCount,
+            @Nullable Instant nextAttemptAt,
             Instant createdAt,
             @Nullable Instant finishedAt) {}
 
