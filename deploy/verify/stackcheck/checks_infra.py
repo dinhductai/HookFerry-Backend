@@ -47,6 +47,7 @@ EXPECTED_VARIABLES = {
                                                             "HOOKFERRY_DELIVERY_ALLOWED_HOSTS",
                                                             "HOOKFERRY_ALLOW_PRIVATE_DESTINATIONS",
                                                             "HOOKFERRY_MASKED_HEADERS",
+                                                            "HOOKFERRY_DELIVERY_RETRY_DELAYS",
                                                             "HOOKFERRY_DELIVERY_CLIENT_SECRET", "HOOKFERRY_ISSUER_URI",
                                                             "HOOKFERRY_JWK_SET_URI"},
     # No database or broker: where Delivery is, and since M1-3 its sign-in through Keycloak and its sessions in Redis.
