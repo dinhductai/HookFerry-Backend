@@ -11,9 +11,9 @@ import tempfile
 from pathlib import Path
 from typing import Optional
 
-from . import (checks_auth, checks_dashboard_tokens, checks_discovery, checks_edge, checks_flow, checks_infra,
-               checks_login, checks_management, checks_observability, checks_outages, checks_persistence,
-               checks_privacy, checks_ssrf, checks_tokens)
+from . import (checks_auth, checks_crash, checks_dashboard_tokens, checks_discovery, checks_edge, checks_flow,
+               checks_infra, checks_login, checks_management, checks_observability, checks_outages,
+               checks_persistence, checks_privacy, checks_ssrf, checks_tokens)
 from .context import Abort, Context
 from .docker import Docker, DockerError, SecretInArgument
 from .pins import check_pins, read_frontend_revision
@@ -192,6 +192,7 @@ class Verification:
             "persistence": lambda: checks_persistence.check_persistence(self.ctx),
             "observability": lambda: checks_observability.run_observability_checks(self.ctx),
             "discovery": lambda: checks_discovery.run_discovery_checks(self.ctx, self.state_dir),
+            "crash": lambda: checks_crash.run_crash_checks(self.ctx),
         }
         aborted = None
         for name in self.phases:

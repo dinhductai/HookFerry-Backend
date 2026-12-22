@@ -4,6 +4,8 @@ An open-source, self-hostable webhook gateway for reliable event delivery, monit
 
 This repository holds the Java services. The dashboard lives in [HookFerry-Frontend](https://github.com/dinhductai/HookFerry-Frontend).
 
+To run HookFerry, follow the [install guide](docs/install.md). This file is for working on it.
+
 ## Modules
 
 | Module | Port | Purpose |
@@ -513,7 +515,7 @@ The `app` profile runs the three services, the BFF (M1-1), the Shell, Operations
 
 **Requirements:**
 - Docker Engine 25 or later with Docker Compose 2.23.1 or later: RabbitMQ's definitions are a Compose config with inline `content` (TD-50), read from 2.23.1 on, and the health checks use `start_interval` (2.20.2). On Linux, use Engine 28 or later: Docker's 28.0 release notes say earlier versions let other hosts on the local network reach ports published on `127.0.0.1`. Checked with Docker Desktop on Windows (Engine 28.3.0, Compose 2.38.1), and on Linux by CI's `stack` job (S14).
-- The Shell, Operations and Management UI images, built in [HookFerry-Frontend](https://github.com/dinhductai/HookFerry-Frontend) (its README) from its S13 revision or later (Management's UI from M1-5, `970cc25`; from M1-7, `8c66ca0` or later, which reads the write-only destination and reveals masked values; from M1-9, `a5410f6` or later, which shows the pending-ingestion banner): `hookferry-shell:local`, `hookferry-operations:local` and `hookferry-management-ui:local` (`hookferry-management` is the Management service). Compose never pulls or builds them (`pull_policy: never`), and a missing image stops it with an error. Images built before S13 (S11, S12) also run, but they write every request line, query string included, to Nginx's default access log; what this section says about logs holds only for S13 images. Compose cannot tell which revision an image was built from.
+- The Shell, Operations and Management UI images, built in [HookFerry-Frontend](https://github.com/dinhductai/HookFerry-Frontend) (its README) from its S13 revision or later (Management's UI from M1-5, `970cc25`; from M1-7, `8c66ca0` or later, which reads the write-only destination and reveals masked values; from M1-9, `a5410f6` or later, which shows the pending-ingestion banner; from M1-12, `453d1e7` or later, which pages the event list): `hookferry-shell:local`, `hookferry-operations:local` and `hookferry-management-ui:local` (`hookferry-management` is the Management service). Compose never pulls or builds them (`pull_policy: never`), and a missing image stops it with an error. Images built before S13 (S11, S12) also run, but they write every request line, query string included, to Nginx's default access log; what this section says about logs holds only for S13 images. Compose cannot tell which revision an image was built from.
 - Port 8080 free. The S11 spike stack uses it: stop it with `docker compose -p hookferry-spike down`, which needs no Compose file (HookFerry-Frontend removed `spike/` in S13).
 
 ```bash
@@ -535,7 +537,7 @@ sed -n 's#^HOOKFERRY_DEV_SEED_TOKEN=\(.*\)#url = "http://127.0.0.1:8081/hooks/\1
 
 - No service publishes a port. To reach one for debugging: `docker compose -f deploy/docker-compose.yml -f deploy/docker-compose.dev.yml exec delivery-service wget -qO- http://127.0.0.1:8080/actuator/health`.
 - `pull_policy: build`: every `up` rebuilds the service and BFF images from the checkout; BuildKit's cache makes an unchanged rebuild quick. Images are tagged `hookferry-<service>:local` (`hookferry-bff:local` for the BFF); `HOOKFERRY_<SERVICE>_IMAGE` changes the name.
-- **Three ways to run:** infrastructure only, for runs from the IDE (without `--profile app`, as in [Local infrastructure](#local-infrastructure)), plus Keycloak for the services' tokens since M1-4 (`--profile app up -d --wait keycloak`, which starts only Keycloak and its database step); everything with the development file (above); or everything without it, as an install would: `docker compose -f deploy/docker-compose.yml --profile app up -d --wait`. That runs no seed and no test destination, publishes only the edge's ports, and refuses every delivery until `HOOKFERRY_DELIVERY_ALLOWED_HOSTS` is set. Until M1-5 it has no way to create an endpoint.
+- **Three ways to run:** infrastructure only, for runs from the IDE (without `--profile app`, as in [Local infrastructure](#local-infrastructure)), plus Keycloak for the services' tokens since M1-4 (`--profile app up -d --wait keycloak`, which starts only Keycloak and its database step); everything with the development file (above); or everything without it, as an install would: `docker compose -f deploy/docker-compose.yml --profile app up -d --wait`. That runs no seed and no test destination, and publishes only the edge's and the admin console's ports. [`docs/install.md`](docs/install.md) is the guide for it.
 - Nothing is public. On a VPS, reach the dashboard through an SSH tunnel (`ssh -L 8080:127.0.0.1:8080 <vps>`). Since M1-3 the dashboard's API needs a session, but roles are checked only from M1-4, and nothing is published before TLS and the release hardening (M1-8).
 - **Upgrading from M1-3:** drop `--profile auth` from your commands; add `HOOKFERRY_INGESTION_CLIENT_SECRET` and `HOOKFERRY_DELIVERY_CLIENT_SECRET` to `deploy/.env` (the command in [Create `deploy/.env` once](#1-create-deployenv-once) does it) and run `install.sh` again ([Keycloak](#keycloak)). `HOOKFERRY_INTERNAL_TOKEN` is no longer read and can be deleted. Until `install.sh` has run, the services start but their configuration sync fails with `TOKEN_UNAVAILABLE`.
 
@@ -556,7 +558,7 @@ sed -n 's#^HOOKFERRY_DEV_SEED_TOKEN=\(.*\)#url = "http://127.0.0.1:8081/hooks/\1
 
 **Errors.** Everything the edge refuses or cannot forward gets Problem Details (`application/problem+json`, `type` `urn:hookferry:problem:<name>`, no path, query or address): `bad-request` (400), `not-found` (404), `method-not-allowed` (405), `payload-too-large` (413), `uri-too-long` (414), `request-header-too-large` (431), `edge-error` (500), `not-implemented` (501, an unknown `Transfer-Encoding`), `upstream-unavailable` (502, 503: the service is down), `upstream-timeout` (504), `http-version-not-supported` (505). The services' and the BFF's own answers, Problem Details or not, pass through unchanged. The BFF's 502 and 504, when Delivery fails, use the same two types with a `correlationId`; the edge's own never have one. Three cases get no Problem Details: a client that stops sending for 10 s gets no answer (the connection is closed); a header name Tomcat refuses (a UTF-8 name, for example) gets Tomcat's HTML 400, as without the edge; and a failure after the response headers were sent cuts the response.
 
-**Timeouts** are inactivity timeouts, not limits on a whole request: 10 s between two reads from a client, 2 s to connect to a service, 60 s between two reads from it. The edge does no rate limiting and is no protection against denial of service (M1-8).
+**Timeouts** are inactivity timeouts, not limits on a whole request: 10 s between two reads from a client, 2 s to connect to a service, 60 s between two reads from it. On the webhook listener, one client may hold 10 connections and send 50 requests a second, with bursts of 100; more gets 429 (TD-54). That is no protection against a denial of service.
 
 **Source address and stored headers.** The edge replaces `X-Forwarded-For` with the address it saw and sets `X-Forwarded-Proto`; Ingestion trusts them from the edge's fixed address only (`HOOKFERRY_EDGE_ADDRESS`), so a client cannot choose the stored address, and neither can another container. On Docker Desktop, requests from this machine reach the edge from its network's gateway, so that is the stored address; other Docker setups may differ. Compared with a request sent straight to Ingestion, an event received through the edge stores:
 - no `X-Forwarded-For` (Tomcat consumes it), and `X-Forwarded-Proto` set by the edge;
@@ -593,7 +595,7 @@ M1-2 adds Keycloak 26.8.2 ([ADR 0008](docs/adr/0008-keycloak-in-the-auth-profile
 - **Addresses.** The issuer is `http://hookferry.localhost:8080/auth/realms/hookferry` (the dashboard's port). Browsers resolve `*.localhost` to this machine; containers on the edge network reach the edge under that name. The admin console listens on `127.0.0.1:8180` only (`HOOKFERRY_KEYCLOAK_ADMIN_PORT`), never through the edge.
 - **Protection.** Both realms lock an account for a while after 5 failed sign-ins and require passwords of 12 to 128 characters; the realm `hookferry` has no self-registration and no password reset by email.
 - **Redis** keeps nothing on disk, needs its password, refuses new sessions when its 48 MiB are full (`noeviction`), and is published on `127.0.0.1:6379` by the development file only (`HOOKFERRY_REDIS_PORT`).
-- **Limits.** Apart from what `install.sh` sets, a change to `deploy/keycloak/realm/hookferry.json` reaches only new installs (TD-63). `HOOKFERRY_DASHBOARD_PORT` may not be 8079 or 8081 (TD-66). Every `up` recreates Keycloak, keeping its data (TD-64). A lost password is recovered as Keycloak documents it: with Keycloak stopped, `kc.sh bootstrap-admin user` creates a temporary administrator who can set a new one. No script does that yet; M1-12's release runbook is to add one.
+- **Limits.** Apart from what `install.sh` sets, a change to `deploy/keycloak/realm/hookferry.json` reaches only new installs (TD-63). `HOOKFERRY_DASHBOARD_PORT` may not be 8079 or 8081 (TD-66). Every `up` recreates Keycloak, keeping its data (TD-64). A lost password is recovered as Keycloak documents it: with Keycloak stopped, `kc.sh bootstrap-admin user` creates a temporary administrator who can set a new one. [`docs/install.md`](docs/install.md#7-lost-passwords) has the steps.
 
 ### Verify the whole stack
 
@@ -603,7 +605,7 @@ M1-2 adds Keycloak 26.8.2 ([ADR 0008](docs/adr/0008-keycloak-in-the-auth-profile
 python deploy/verify/verify_stack.py run --frontend ../HookFerry-Frontend
 ```
 
-The frontend checkout must be at the revision in `deploy/verify/frontend-revision`.
+The frontend checkout must be at the revision in `deploy/verify/frontend-revision`. `--phases crash`, which runs only when named, accepts 1,000 webhooks while it kills Ingestion, Delivery and RabbitMQ in turn, and checks that none is lost ([results](docs/release/m1-release-check.md)).
 
 ### Logs and metrics (observability profile)
 
@@ -641,7 +643,7 @@ docker compose -f deploy/docker-compose.yml --profile app --profile discovery up
 | Shell, Operations | 64 MiB each |
 | PostgreSQL, RabbitMQ | No limit in S13 |
 
-Measured on Docker Desktop on 3 Dec 2026, idle: each service 180 to 240 MiB, the edge 5 MiB, the Shell and Operations 8 MiB each, PostgreSQL and RabbitMQ about 110 MiB each. ADR 0005 lists the measurements under load.
+Measured on Docker Desktop on 3 Dec 2026, idle: each service 180 to 240 MiB, the edge 5 MiB, the Shell and Operations 8 MiB each, PostgreSQL and RabbitMQ about 110 MiB each. ADR 0005 lists the measurements under load, and the [Milestone 1 release check](docs/release/m1-release-check.md) those of each profile: 1.7 GiB for `app`, 2.2 GiB with `observability`, 2.3 GiB with `discovery` and a second Management.
 
 ## Continuous integration
 

@@ -10,7 +10,7 @@ import time
 from urllib.error import URLError
 from urllib.parse import quote, urlencode
 
-from . import httpraw
+from . import httpraw, memory
 from .checks_outages import accept, delivered
 from .context import Context
 from .poll import wait_until
@@ -104,6 +104,7 @@ def metrics(ctx: Context) -> None:
 
 
 def stopped_changes_nothing(ctx: Context) -> None:
+    memory.observe(ctx, "of the app and observability profiles")
     ctx.stack.compose("--profile", "observability", "rm", "--stop", "--force", *OBSERVABILITY_SERVICES)
     accepted = accept(ctx, "V7", "with the profile stopped, a webhook is still accepted", "V7")
     outbox = ctx.outbox(accepted.event_id)
