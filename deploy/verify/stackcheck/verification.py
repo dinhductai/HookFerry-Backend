@@ -13,7 +13,7 @@ from typing import Optional
 
 from . import (checks_auth, checks_crash, checks_dashboard_tokens, checks_discovery, checks_edge, checks_flow,
                checks_infra, checks_login, checks_management, checks_observability, checks_outages,
-               checks_persistence, checks_privacy, checks_ssrf, checks_tokens)
+               checks_persistence, checks_privacy, checks_retries, checks_ssrf, checks_tokens)
 from .context import Abort, Context
 from .docker import Docker, DockerError, SecretInArgument
 from .pins import check_pins, read_frontend_revision
@@ -52,6 +52,7 @@ class Verification:
         self.docker = Docker(self.redactor.contains_any, self.redactor.redact)
         self.values = {
             **settings.compose_variables(),
+            "HOOKFERRY_DELIVERY_RETRY_DELAYS": checks_retries.RETRY_DELAYS,
             **image_variables(self.run_id),
             "RABBITMQ_DEFAULT_USER": "hookferry-verify",
             "RABBITMQ_DEFAULT_VHOST": "hookferry",
@@ -186,6 +187,7 @@ class Verification:
             "flow": lambda: checks_flow.run_flow_checks(self.ctx),
             "edge": lambda: checks_edge.run_edge_checks(self.ctx),
             "outages": lambda: checks_outages.run_outage_checks(self.ctx),
+            "retries": lambda: checks_retries.run_retry_checks(self.ctx),
             "management": lambda: checks_management.run_management_checks(self.ctx),
             "ssrf": lambda: checks_ssrf.run_ssrf_checks(self.ctx, self.state_dir),
             "privacy": lambda: checks_privacy.run_privacy_checks(self.ctx),

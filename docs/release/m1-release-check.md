@@ -46,7 +46,7 @@ Measured with `docker stats`. Every stack check run records it (`OBSERVE memory`
 
 | Requirement | State |
 | --- | --- |
-| FR-35, event list | Receive time, endpoint, run state, attempts, last status and latency, newest first, 50 a page. Event type and delivery ID come with GitHub endpoints (M3); generic webhooks have neither |
+| FR-35, event list | Receive time, endpoint, run state, attempts, last status and latency, newest first, 50 a page. Event type and delivery ID come with GitHub endpoints (M2); generic webhooks have neither |
 | FR-37, event detail | Body raw or indented, copy and download; headers with sensitive values masked; every run and attempt in time order |
 
 ## Accepted limits
