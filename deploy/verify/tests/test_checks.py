@@ -5,6 +5,7 @@ from types import SimpleNamespace
 from stackcheck.checks_edge import ENTRYPOINT_LINE, EdgeChecks, absolute_name, resolved_addresses
 from stackcheck.checks_infra import classify
 from stackcheck.checks_outages import _delivery_down, run_lengths
+from stackcheck.checks_retries import most_at_once
 from stackcheck.context import status_line
 from stackcheck.docker import Completed
 from stackcheck.httpraw import Response
@@ -29,6 +30,13 @@ class EdgeLogTest(unittest.TestCase):
 
         self.assertTrue(all(ENTRYPOINT_LINE.match(line) for line in startup))
         self.assertFalse(any(ENTRYPOINT_LINE.match(line) for line in other))
+
+
+class MostAtOnceTest(unittest.TestCase):
+    def test_counts_overlapping_attempts_but_not_one_that_starts_as_another_ends(self):
+        self.assertEqual(0, most_at_once([]))
+        self.assertEqual(1, most_at_once([(2, 3), (1, 2)]))
+        self.assertEqual(3, most_at_once([(1, 5), (2, 6), (3, 4), (5, 7)]))
 
 
 class NameLookupTest(unittest.TestCase):
