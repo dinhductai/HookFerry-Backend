@@ -245,7 +245,7 @@ services:
       # The SSRF guard blocks loopback, private, shared and link-local addresses unless this is true (M1-6).
       HOOKFERRY_ALLOW_PRIVATE_DESTINATIONS: ${HOOKFERRY_ALLOW_PRIVATE_DESTINATIONS:-false}
       # The waits between a run's attempts (M2-1).
-      HOOKFERRY_DELIVERY_RETRY_DELAYS: ${HOOKFERRY_DELIVERY_RETRY_DELAYS:-10s,1m,5m,30m,2h,6h}
+      HOOKFERRY_DELIVERY_RETRY_DELAYS: ${HOOKFERRY_DELIVERY_RETRY_DELAYS:-10s,1m,5m,30m,2h,6h,4h}
       # Header names the query API masks besides the built-in ones (M1-7).
       HOOKFERRY_MASKED_HEADERS: ${HOOKFERRY_MASKED_HEADERS:-}
     # The default network only: the edge reaches Delivery's query API through the BFF (M1-1).

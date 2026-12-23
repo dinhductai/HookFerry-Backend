@@ -307,7 +307,7 @@ Delivery sends each queued run to its destination, records every attempt in `del
 | Refused before any connection: the destination is not allowed, or a header cannot be sent unchanged | `BLOCKED`: `DESTINATION_BLOCKED`, `HOST_NOT_ALLOWED`, `USER_INFO_NOT_ALLOWED`, `UNSUPPORTED_SCHEME`, `INVALID_DESTINATION`, `UNSENDABLE_HEADER`, `UNSENDABLE_REQUEST` | `FAILED` |
 | The lease expired before the attempt was recorded | `INTERRUPTED`: `LEASE_EXPIRED`, written by lease recovery | `QUEUED` again |
 
-- **Retries (M2-1):** up to 7 attempts: at once, then after 10 s, 1 min, 5 min, 30 min, 2 h and 6 h, each wait varied by up to 10%. When the last one fails too, the run ends `EXHAUSTED`. A `Retry-After` on a 429 or 503, in seconds or as a date, lengthens the wait, up to the schedule's longest. A run that waits is `QUEUED` with its next attempt's time, so it survives a restart, and a change to its endpoint cancels it like any queued run.
+- **Retries (M2-1, M2-2):** each endpoint sets how many attempts a run gets, 1 to 20, 7 by default: at once, then after 10 s, 1 min, 5 min, 30 min, 2 h, 6 h and every 4 h after that, each wait varied by up to 10%. When the last one fails too, or the next one would start more than 72 h after the first, the run ends `EXHAUSTED`. A `Retry-After` on a 429 or 503, in seconds or as a date, lengthens the wait, up to the schedule's longest. A run that waits is `QUEUED` with its next attempt's time, so it survives a restart, and a change to its endpoint cancels it like any queued run.
 - **Outcome rules:** `error_detail` holds only these fixed codes, never an exception message. Once a status has arrived, it decides the outcome even if reading the body then fails or reaches the deadline: the excerpt keeps what was read, and `error_detail` says `RESPONSE_BODY_FAILED` or `RESPONSE_BODY_TIMEOUT`. Anything unforeseen while sending, such as a bug, is recorded as `CONNECTION_ERROR` with `UNEXPECTED_FAILURE` and retried on the same schedule.
 - **What each attempt sends:** a `POST` with the original body bytes to the destination snapshot exactly as configured, its own path and query included; the incoming query string is never added. The stored headers follow in their order, duplicates kept, without these, ignoring case:
   - the hop-by-hop headers `Connection`, `Keep-Alive`, `Proxy-Authenticate`, `Proxy-Authorization`, `Proxy-Connection`, `TE`, `Trailer`, `Transfer-Encoding`, `Upgrade` and `HTTP2-Settings`, and every header a `Connection` header names;
@@ -346,7 +346,7 @@ Delivery sends each queued run to its destination, records every attempt in `del
 | `HOOKFERRY_DELIVERY_WORKERS` | `4` | Runs sent at the same time, 1 to 16 |
 | `HOOKFERRY_DELIVERY_LEASE` | `60s` | How long a claimed run may stay `IN_PROGRESS`; at least the request timeout plus 30 s |
 | `HOOKFERRY_DELIVERY_REQUEST_TIMEOUT` | `10s` | The deadline of a whole exchange; the 5 s connect timeout is within it |
-| `HOOKFERRY_DELIVERY_RETRY_DELAYS` | `10s,1m,5m,30m,2h,6h` | The waits between a run's attempts, at most 19, together at most 72 h |
+| `HOOKFERRY_DELIVERY_RETRY_DELAYS` | `10s,1m,5m,30m,2h,6h,4h` | The waits between a run's attempts, 1 to 19, together at most 72 h; the last repeats |
 | `HOOKFERRY_DELIVERY_ALLOWED_HOSTS` | empty | Exact hosts attempts may call, comma-separated |
 | `hookferry.dispatcher.poll-interval` | `250ms` | How long an idle worker waits |
 | `hookferry.dispatcher.recovery-interval` | `15s` | Time between two lease recoveries, at most the lease |

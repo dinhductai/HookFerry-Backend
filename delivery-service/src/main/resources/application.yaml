@@ -133,9 +133,10 @@ hookferry:
     recovery-interval: 15s
     # How long a run created before Delivery knew its endpoint waits before Delivery looks for its destination again.
     missing-destination-delay: 60s
-    # The waits before a run's 2nd, 3rd, ... attempt, each varied by up to 10% (M2-1): 7 attempts over about 8.6 h. At
-    # most 19 waits, together at most 72 h. Retry-After on a 429 or 503 can lengthen a wait, up to the longest one here.
-    retry-delays: ${HOOKFERRY_DELIVERY_RETRY_DELAYS:10s,1m,5m,30m,2h,6h}
+    # The waits before a run's 2nd, 3rd, ... attempt, each varied by up to 10% (M2-1); the last repeats. An
+    # endpoint sets how many attempts a run gets (M2-2): 7 take about 8.6 h, 20 about 61 h, and none starts more than
+    # 72 h after the first. 1 to 19 waits, together at most 72 h. Retry-After on a 429 or 503 can lengthen a wait, up to the longest one here.
+    retry-delays: ${HOOKFERRY_DELIVERY_RETRY_DELAYS:10s,1m,5m,30m,2h,6h,4h}
     # How long stopping waits for requests in flight before it cancels them; their runs are recovered by lease.
     shutdown-timeout: 15s
     # Optional since M1-6: if set, the only hosts attempts may call (exact host names or IP literals, comma-separated),

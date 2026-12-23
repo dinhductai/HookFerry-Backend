@@ -134,10 +134,11 @@ class DispatcherPropertiesTest {
 
     @Test
     void boundsTheRetryDelays() {
-        withRetryDelays(List.of());
+        withRetryDelays(List.of(Duration.ofMillis(100)));
         withRetryDelays(Collections.nCopies(19, Duration.ofHours(3)));
 
         for (List<Duration> refused : List.of(
+                List.<Duration>of(),
                 Collections.nCopies(20, Duration.ofSeconds(1)),
                 List.of(Duration.ofMillis(99)),
                 List.of(Duration.ofHours(72), Duration.ofSeconds(1)))) {
