@@ -120,6 +120,63 @@ class EndpointApiIntegrationTest {
                 .isEqualTo(428);
     }
 
+    @Test
+    void setsTheDeliverySettingsAndKeepsThemThroughOtherChanges() throws Exception {
+        AdminApi.Answer created = create("Orders", DESTINATION);
+        String path = "/api/management/endpoints/" + idOf(created);
+        assertThat(deliverySettings(created)).as("defaults").containsExactly(7, 10, 5);
+
+        AdminApi.Answer edited = api().send(
+                        "PATCH",
+                        path,
+                        "\"1\"",
+                        "{\"maxAttempts\":1,\"timeoutSeconds\":30,\"maxConcurrentAttempts\":16}");
+        assertThat(edited.status()).isEqualTo(200);
+        assertThat(edited.header("ETag")).isEqualTo("\"2\"");
+        assertThat(deliverySettings(edited)).containsExactly(1, 30, 16);
+
+        api().send("PATCH", path, "\"2\"", "{\"timeoutSeconds\":5}");
+        api().send("POST", path + "/rotate-token", "\"3\"", null);
+        AdminApi.Answer disabled = api().send("POST", path + "/disable", "\"4\"", null);
+        assertThat(disabled.status()).isEqualTo(200);
+        assertThat(deliverySettings(disabled)).containsExactly(1, 5, 16);
+        assertThat(deliverySettings(api().send("GET", path, null, null))).containsExactly(1, 5, 16);
+    }
+
+    @ParameterizedTest
+    @ValueSource(
+            strings = {
+                "\"maxAttempts\":0",
+                "\"maxAttempts\":21",
+                "\"timeoutSeconds\":0",
+                "\"timeoutSeconds\":31",
+                "\"maxConcurrentAttempts\":0",
+                "\"maxConcurrentAttempts\":17"
+            })
+    void refusesADeliverySettingOutOfRange(String setting) throws Exception {
+        String path = "/api/management/endpoints/" + idOf(create("Orders", DESTINATION));
+
+        AdminApi.Answer edit = api().send("PATCH", path, "\"1\"", "{" + setting + "}");
+        AdminApi.Answer create = api().send(
+                        "POST",
+                        "/api/management/projects/" + projectId + "/endpoints",
+                        null,
+                        "{\"name\":\"Orders\",\"destinationUrl\":\"" + DESTINATION + "\"," + setting + "}");
+
+        for (AdminApi.Answer answer : List.of(edit, create)) {
+            assertThat(answer.status()).isEqualTo(400);
+            assertThat(answer.problemType()).isEqualTo("urn:hookferry:problem:invalid-request");
+            assertThat(answer.body()).contains(setting.substring(1, setting.indexOf(':') - 1) + " must be from 1 to");
+        }
+    }
+
+    private static List<Integer> deliverySettings(AdminApi.Answer answer) {
+        return List.of(
+                JsonPath.<Integer>read(answer.body(), "$.maxAttempts"),
+                JsonPath.<Integer>read(answer.body(), "$.timeoutSeconds"),
+                JsonPath.<Integer>read(answer.body(), "$.maxConcurrentAttempts"));
+    }
+
     @ParameterizedTest
     @ValueSource(
             strings = {
