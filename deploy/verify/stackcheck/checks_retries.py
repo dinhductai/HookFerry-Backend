@@ -1,7 +1,7 @@
 """M2-1: failed webhooks are sent again on a schedule (AC-7, AC-8), also when Delivery is killed while one waits.
 
 The stack runs with RETRY_DELAYS instead of the hours-long default: the last wait leaves time to kill Delivery.
-The checks use an endpoint of their own that allows ATTEMPTS attempts (M2-2).
+The checks use an endpoint of their own that allows ATTEMPTS attempts (M2-2). RT4 covers an endpoint's limits.
 """
 
 from . import httpraw
@@ -14,6 +14,11 @@ from .poll import wait_until
 RETRY_DELAYS = "1s,2s,20s"
 ATTEMPTS = 4
 FAILED_ATTEMPT = ("HTTP_ERROR", "503")
+
+# RT4: more webhooks than the endpoint may send at once, and a destination slow enough for them to overlap.
+LIMITS = {"maxAttempts": 3, "maxConcurrentAttempts": 2}
+LIMITED_WEBHOOKS = 5
+LIMITED_MILLIS = 1000
 
 
 def _mappings_url(ctx: Context, suffix: str = "") -> str:
@@ -59,7 +64,43 @@ def _finished(ctx: Context, event_id: str) -> tuple[str, list[tuple[str, str]]]:
     return status, ctx.attempts(event_id)
 
 
+def most_at_once(attempts: list[tuple[float, float]]) -> int:
+    """The largest number of (start, end) attempts in progress at one moment; one that starts as another ends is not."""
+    changes = sorted([(start, 1) for start, _ in attempts] + [(end, -1) for _, end in attempts])
+    most = current = 0
+    for _, change in changes:
+        current += change
+        most = max(most, current)
+    return most
+
+
+def check_limits(ctx: Context) -> None:
+    token = _endpoint(ctx, "limits", LIMITS)
+    stub = httpraw.get_json(_mappings_url(ctx), None, "POST", {
+        "priority": 1,
+        "request": {"method": "POST", "url": "/hook", "bodyPatterns": [{"contains": '"check":"RT4-'}]},
+        "response": {"status": 503, "fixedDelayMilliseconds": LIMITED_MILLIS},
+    })["id"]
+    try:
+        events = [_send(ctx, token, f"RT4-{number}") for number in range(LIMITED_WEBHOOKS)]
+        ended = [_finished(ctx, event_id) for event_id in events]
+    finally:
+        httpraw.get_json(_mappings_url(ctx, f"/{stub}"), None, "DELETE")
+    ids = ", ".join(f"'{event_id}'" for event_id in events)
+    rows = ctx.stack.psql(DELIVERY_DB, "select extract(epoch from a.started_at) || ' ' || extract(epoch from a.finished_at) "
+                                       "from delivery_attempt a join delivery_run r on r.run_id = a.run_id "
+                                       f"where r.event_id in ({ids})").splitlines()
+    most = most_at_once([(float(start), float(end)) for start, end in (row.split() for row in rows if row)])
+    expected = ("EXHAUSTED", [FAILED_ATTEMPT] * LIMITS["maxAttempts"])
+    ctx.report.check("RT4", f"an endpoint set to {LIMITS['maxConcurrentAttempts']} requests at once and "
+                            f"{LIMITS['maxAttempts']} attempts: {LIMITED_WEBHOOKS} webhooks never overlap more, and each "
+                            "ends EXHAUSTED after its attempts",
+                     most == LIMITS["maxConcurrentAttempts"] and ended == [expected] * LIMITED_WEBHOOKS,
+                     f"at most {most} at once, {ended}")
+
+
 def run_retry_checks(ctx: Context) -> None:
+    check_limits(ctx)
     token = _endpoint(ctx, "retries", {"maxAttempts": ATTEMPTS})
     stubs = _answer_503(ctx, "RT1", 2) + _answer_503(ctx, "RT2", ATTEMPTS) + _answer_503(ctx, "RT3", ATTEMPTS - 1)
     try:
