@@ -13,11 +13,24 @@ public record ReplicatedEndpoint(
         String name,
         long configVersion,
         EndpointStatus status,
-        String destinationUrl) {
+        String destinationUrl,
+        DeliverySettings delivery) {
+
+    /** With the default delivery settings. */
+    public ReplicatedEndpoint(
+            UUID endpointId,
+            UUID projectId,
+            String name,
+            long configVersion,
+            EndpointStatus status,
+            String destinationUrl) {
+        this(endpointId, projectId, name, configVersion, status, destinationUrl, DeliverySettings.DEFAULT);
+    }
 
     @Override
     public String toString() {
         return "ReplicatedEndpoint[endpointId=" + endpointId + ", projectId=" + projectId + ", name=" + name
-                + ", configVersion=" + configVersion + ", status=" + status + ", destinationUrl=***]";
+                + ", configVersion=" + configVersion + ", status=" + status + ", destinationUrl=***, delivery="
+                + delivery + "]";
     }
 }

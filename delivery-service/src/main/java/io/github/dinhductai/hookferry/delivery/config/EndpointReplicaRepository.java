@@ -24,15 +24,19 @@ public class EndpointReplicaRepository {
      */
     private static final String UPSERT_IF_NEWER = """
             insert into endpoint_replica (endpoint_id, project_id, name, status, destination_url, destination_digest,
-                                          config_version, synced_at)
-            values (:endpointId, :projectId, :name, :status, :destinationUrl, :destinationDigest, :configVersion,
-                    :syncedAt)
+                                          max_attempts, timeout_seconds, max_concurrent_attempts, config_version,
+                                          synced_at)
+            values (:endpointId, :projectId, :name, :status, :destinationUrl, :destinationDigest, :maxAttempts,
+                    :timeoutSeconds, :maxConcurrentAttempts, :configVersion, :syncedAt)
             on conflict (endpoint_id) do update
             set project_id         = excluded.project_id,
                 name               = excluded.name,
                 status             = excluded.status,
                 destination_url    = excluded.destination_url,
                 destination_digest = excluded.destination_digest,
+                max_attempts            = excluded.max_attempts,
+                timeout_seconds         = excluded.timeout_seconds,
+                max_concurrent_attempts = excluded.max_concurrent_attempts,
                 config_version     = excluded.config_version,
                 synced_at          = excluded.synced_at
             where excluded.config_version > endpoint_replica.config_version
@@ -67,6 +71,9 @@ public class EndpointReplicaRepository {
                                 secretBox.encrypt(
                                         endpoint.destinationUrl(), DestinationContexts.replica(endpoint.endpointId())))
                         .param("destinationDigest", secretBox.digest(endpoint.destinationUrl()))
+                        .param("maxAttempts", endpoint.delivery().maxAttempts())
+                        .param("timeoutSeconds", endpoint.delivery().timeoutSeconds())
+                        .param("maxConcurrentAttempts", endpoint.delivery().maxConcurrentAttempts())
                         .param("configVersion", endpoint.configVersion())
                         .param("syncedAt", syncedAt)
                         .update()
@@ -119,6 +126,9 @@ public class EndpointReplicaRepository {
                         secretBox.encrypt(
                                 endpoint.destinationUrl(), DestinationContexts.replica(endpoint.endpointId())))
                 .param("destinationDigest", secretBox.digest(endpoint.destinationUrl()))
+                .param("maxAttempts", endpoint.delivery().maxAttempts())
+                .param("timeoutSeconds", endpoint.delivery().timeoutSeconds())
+                .param("maxConcurrentAttempts", endpoint.delivery().maxConcurrentAttempts())
                 .param("configVersion", endpoint.configVersion())
                 .param("syncedAt", syncedAt)
                 .update();
