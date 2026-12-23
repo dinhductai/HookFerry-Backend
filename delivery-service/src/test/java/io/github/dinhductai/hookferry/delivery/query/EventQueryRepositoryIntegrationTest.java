@@ -341,9 +341,9 @@ class EventQueryRepositoryIntegrationTest {
                                '[]', '\\x7b7d', 2, sha256('\\x7b7d')
                         from generate_series(1, 20000) i""").param("endpointId", ENDPOINT).update();
         jdbc.sql("""
-                        insert into delivery_run (run_id, event_id, kind, status, next_attempt_at, attempt_count,
+                        insert into delivery_run (run_id, event_id, endpoint_id, kind, status, next_attempt_at, attempt_count,
                                                   created_at, finished_at)
-                        select gen_random_uuid(), event_id, kind, 'SUCCEEDED', received_at, 1,
+                        select gen_random_uuid(), event_id, endpoint_id, kind, 'SUCCEEDED', received_at, 1,
                                received_at + make_interval(secs => n), received_at + make_interval(secs => n)
                         from event, (values (0, 'INITIAL'), (1, 'REPLAY')) runs (n, kind)""").update();
         jdbc.sql("""

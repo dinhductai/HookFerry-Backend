@@ -18,6 +18,9 @@ final class RetryPolicy {
     /** Each wait of the schedule varies by up to this share either way, so failed runs do not all return at once. */
     static final double JITTER = 0.1;
 
+    /** FR-24: no attempt starts later than this after the run's first. */
+    static final Duration WINDOW = Duration.ofHours(72);
+
     private static final int MAX_RETRY_AFTER_DIGITS = 9;
 
     private final List<Duration> delays;
@@ -25,33 +28,36 @@ final class RetryPolicy {
     private final DoubleSupplier random;
 
     /**
-     * @param delays the waits between attempts, in order: one more attempt than waits is allowed
+     * @param delays the waits between attempts, in order, at least one; the last repeats for every later attempt
      * @param random numbers from 0 to 1, for the jitter
      */
     RetryPolicy(List<Duration> delays, DoubleSupplier random) {
         this.delays = List.copyOf(delays);
-        this.longestDelay = delays.isEmpty() ? Duration.ZERO : Collections.max(delays);
+        this.longestDelay = Collections.max(delays);
         this.random = random;
     }
 
     /**
      * @param attemptsUsed how many of the run's allowed attempts are used up, this one included; interrupted attempts
      *     do not count
+     * @param maxAttempts how many attempts the endpoint allows now
+     * @param firstStarted when the run's first attempt started
      * @param now when the attempt ended
      */
-    Decision after(AttemptResult result, int attemptsUsed, Instant now) {
+    Decision after(AttemptResult result, int attemptsUsed, int maxAttempts, Instant firstStarted, Instant now) {
         if (result.outcome() == AttemptOutcome.SUCCEEDED) {
             return new Decision.Finish("SUCCEEDED");
         }
         if (!isWorthRepeating(result)) {
             return new Decision.Finish("FAILED");
         }
-        if (attemptsUsed > delays.size()) {
+        if (attemptsUsed >= maxAttempts) {
             return new Decision.Finish("EXHAUSTED");
         }
-        Duration scheduled = withJitter(delays.get(attemptsUsed - 1));
+        Duration scheduled = withJitter(delays.get(Math.min(attemptsUsed, delays.size()) - 1));
         Duration asked = retryAfter(result, now);
-        return new Decision.RetryAt(now.plus(asked.compareTo(scheduled) > 0 ? asked : scheduled));
+        Instant next = now.plus(asked.compareTo(scheduled) > 0 ? asked : scheduled);
+        return next.isAfter(firstStarted.plus(WINDOW)) ? new Decision.Finish("EXHAUSTED") : new Decision.RetryAt(next);
     }
 
     /** FR-23: failures that may pass by themselves. An unclassified one counts as such: the attempts are bounded. */

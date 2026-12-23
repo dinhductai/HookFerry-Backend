@@ -36,10 +36,11 @@ PROBLEM = "urn:hookferry:problem:"
 DESTINATION = "http://test-destination:8080/hook"
 SLOW_PATH = "/m-slow"
 SLOW_DESTINATION = f"http://test-destination:8080{SLOW_PATH}"
-# Below Delivery's 10 s request timeout, so a slow attempt succeeds; long enough that queued runs wait behind it.
+# Below the endpoint's 10 s timeout, so a slow attempt succeeds; long enough that queued runs wait behind it.
 SLOW_MILLIS = 6000
-# Delivery's workers: more events than this leave some runs QUEUED behind a slow destination.
-WORKERS = 4
+# An endpoint's requests at once by default (M2-2): more events than this leave some runs QUEUED behind a slow
+# destination.
+AT_ONCE = 5
 # "About a second" in the plan; the check allows for a loaded CI runner and reports the time measured.
 PROPAGATION_SECONDS = 5
 # Reconciliation runs every 60 s; the check allows one interval plus the time to fetch and apply.
@@ -238,7 +239,7 @@ def check_disable(ctx: Context, admin: Admin, project: dict) -> None:
     token = endpoint["ingestToken"]
     if seconds_until_status(ctx, token, 200, "M4-ready", 30) is None:
         raise Abort("M4: the new endpoint's token was never accepted")
-    events = send_batch(ctx, token, "M4", WORKERS + 3)
+    events = send_batch(ctx, token, "M4", AT_ONCE + 3)
     disabled = admin.action(endpoint, "disable")
     seconds = seconds_until_status(ctx, token, 404, "M4-refused", 30)
     ctx.report.check("M4", f"a disabled endpoint's token is refused with 404 within {PROPAGATION_SECONDS} s",
@@ -268,7 +269,7 @@ def check_destination_change(ctx: Context, admin: Admin, project: dict) -> None:
     token = endpoint["ingestToken"]
     if seconds_until_status(ctx, token, 200, "M5-ready", 30) is None:
         raise Abort("M5: the new endpoint's token was never accepted")
-    events = send_batch(ctx, token, "M5", WORKERS + 3)
+    events = send_batch(ctx, token, "M5", AT_ONCE + 3)
     wait_until("a run in progress", lambda: run_states(ctx, events), 30,
                lambda states: any(status == "IN_PROGRESS" for status, _ in states.values()))
     admin.edit(endpoint, {"destinationUrl": DESTINATION})

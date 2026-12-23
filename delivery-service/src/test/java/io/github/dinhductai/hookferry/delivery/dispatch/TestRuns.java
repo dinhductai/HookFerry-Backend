@@ -24,6 +24,11 @@ final class TestRuns {
     private TestRuns() {}
 
     static AcceptedEvent event(UUID eventId, String correlationId, List<List<String>> headers, byte[] body) {
+        return event(eventId, TestEvents.ENDPOINT, correlationId, headers, body);
+    }
+
+    static AcceptedEvent event(
+            UUID eventId, UUID endpointId, String correlationId, List<List<String>> headers, byte[] body) {
         String contentType = headers.stream()
                 .filter(line -> line.get(0).equalsIgnoreCase("Content-Type"))
                 .map(line -> line.get(1))
@@ -31,7 +36,7 @@ final class TestRuns {
                 .orElse(null);
         return new AcceptedEvent(
                 eventId,
-                TestEvents.ENDPOINT,
+                endpointId,
                 TestEvents.RECEIVED,
                 correlationId,
                 TestEvents.address("2001:db8::7"),

@@ -105,11 +105,12 @@ class ConsumerRepositoriesIntegrationTest {
         runs.insertInitial(runId, event.eventId(), null, NOW);
 
         Map<String, Object> run = jdbc.sql("""
-                        select event_id, kind, status, destination_url, next_attempt_at = created_at as due_at_once,
+                        select event_id, endpoint_id, kind, status, destination_url, next_attempt_at = created_at as due_at_once,
                                lease_expires_at, attempt_count, finished_at
                         from delivery_run where run_id = :id""").param("id", runId).query().singleRow();
         assertThat(run)
                 .containsEntry("event_id", event.eventId())
+                .containsEntry("endpoint_id", event.endpointId())
                 .containsEntry("kind", "INITIAL")
                 .containsEntry("status", "QUEUED")
                 .containsEntry("destination_url", null)

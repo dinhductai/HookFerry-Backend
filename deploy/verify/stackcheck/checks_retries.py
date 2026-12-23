@@ -1,11 +1,14 @@
 """M2-1: failed webhooks are sent again on a schedule (AC-7, AC-8), also when Delivery is killed while one waits.
 
 The stack runs with RETRY_DELAYS instead of the hours-long default: the last wait leaves time to kill Delivery.
+The checks use an endpoint of their own that allows ATTEMPTS attempts (M2-2).
 """
 
 from . import httpraw
+from .checks_login import ensure_signed_in
+from .checks_management import DESTINATION, Admin, webhook
 from .checks_outages import wait_stopped
-from .context import Accepted, Context
+from .context import DELIVERY_DB, INGESTION_DB, Context
 from .poll import wait_until
 
 RETRY_DELAYS = "1s,2s,20s"
@@ -29,23 +32,38 @@ def _answer_503(ctx: Context, check: str, times: int) -> list[str]:
     })["id"] for number in range(times)]
 
 
-def _send(ctx: Context, check: str) -> Accepted:
-    response, accepted = ctx.send_webhook(check)
-    if accepted is None:
-        raise RuntimeError(f"{check}: the webhook was not accepted ({response.status})")
-    return accepted
+def _endpoint(ctx: Context, name: str, settings: dict) -> str:
+    """A new endpoint with these delivery settings that Ingestion and Delivery already know; returns its token."""
+    admin = Admin(ctx, ensure_signed_in(ctx))
+    project = admin.project(f"{name} {ctx.run_id}")
+    endpoint = admin.ok("POST", f"/projects/{project['id']}/endpoints",
+                        {"name": name, "destinationUrl": DESTINATION, **settings}, expected=201)
+    for database in (INGESTION_DB, DELIVERY_DB):
+        wait_until(f"{database} to have the new endpoint",
+                   lambda: ctx.stack.psql(database, "select count(*) from endpoint_replica "
+                                                    f"where endpoint_id = '{endpoint['id']}'").strip(), 75,
+                   until=lambda count: count == "1")
+    return endpoint["ingestToken"]
 
 
-def _finished(ctx: Context, accepted: Accepted) -> tuple[str, list[tuple[str, str]]]:
-    status = wait_until(f"event {accepted.event_id[:8]}'s run to end", lambda: ctx.run_status(accepted.event_id), 120,
+def _send(ctx: Context, token: str, check: str) -> str:
+    status, event_id = webhook(ctx, token, check)
+    if event_id is None:
+        raise RuntimeError(f"{check}: the webhook was not accepted ({status})")
+    return event_id
+
+
+def _finished(ctx: Context, event_id: str) -> tuple[str, list[tuple[str, str]]]:
+    status = wait_until(f"event {event_id[:8]}'s run to end", lambda: ctx.run_status(event_id), 120,
                         until=lambda value: value in ("SUCCEEDED", "FAILED", "EXHAUSTED", "CANCELLED"))
-    return status, ctx.attempts(accepted.event_id)
+    return status, ctx.attempts(event_id)
 
 
 def run_retry_checks(ctx: Context) -> None:
+    token = _endpoint(ctx, "retries", {"maxAttempts": ATTEMPTS})
     stubs = _answer_503(ctx, "RT1", 2) + _answer_503(ctx, "RT2", ATTEMPTS) + _answer_503(ctx, "RT3", ATTEMPTS - 1)
     try:
-        recovers, never, waits = (_send(ctx, check) for check in ("RT1", "RT2", "RT3"))
+        recovers, never, waits = (_send(ctx, token, check) for check in ("RT1", "RT2", "RT3"))
         status, attempts = _finished(ctx, recovers)
         ctx.report.check("RT1", "a destination that answers 503 twice and then 200 gets the webhook: SUCCEEDED with 3 "
                                 "attempts (AC-7)",
@@ -53,12 +71,12 @@ def run_retry_checks(ctx: Context) -> None:
                          f"{status} {attempts}")
 
         waiting = [("INITIAL", "QUEUED", ATTEMPTS - 1)]
-        wait_until("both runs to wait for their last attempt", lambda: [ctx.runs(e.event_id) for e in (never, waits)], 60,
+        wait_until("both runs to wait for their last attempt", lambda: [ctx.runs(event_id) for event_id in (never, waits)], 60,
                    until=lambda found: found == [waiting, waiting])
         container = ctx.stack.container("delivery-service")
         ctx.docker.run(["kill", "--signal", "KILL", container])
         wait_stopped(ctx, "delivery-service")
-        kept = ctx.runs(waits.event_id)
+        kept = ctx.runs(waits)
         ctx.docker.run(["start", container])
         wait_until("delivery-service to be healthy", lambda: ctx.stack.health("delivery-service"), 240,
                    until=lambda state: state == "running healthy")

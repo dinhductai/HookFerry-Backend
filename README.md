@@ -289,25 +289,26 @@ Tests use a RabbitMQ and a PostgreSQL from the same pinned images (Testcontainer
 Delivery sends each queued run to its destination, records every attempt in `delivery_attempt`, and takes back runs that a crash or a lost result left `IN_PROGRESS`. Since M2-1 it sends a run again when that can help ([ADR 0015](docs/adr/0015-failed-attempts-are-retried-by-the-same-run.md)). Delivery never calls Management for it: a run uses its destination snapshot.
 
 - **Three steps, and no transaction during HTTP:**
-  1. **Claim**, one short transaction: the earliest due `QUEUED` run, locked with `FOR UPDATE SKIP LOCKED` so that workers never wait for or take each other's runs, becomes `IN_PROGRESS` with a 60 s lease; its attempt count goes up and its attempt row is inserted. It commits before anything is sent, and loads the body of that one event only.
+  1. **Claim**, one short transaction, one worker at a time: the earliest due `QUEUED` run whose endpoint is sending fewer than its limit (M2-2, [ADR 0016](docs/adr/0016-one-claim-at-a-time-keeps-each-endpoints-limit.md)) becomes `IN_PROGRESS` with a 60 s lease; its attempt count goes up and its attempt row is inserted. It commits before anything is sent, and loads the body of that one event only.
   2. **Send**, with no transaction, connection or lock held.
   3. **Record**, one short transaction: the attempt's outcome and the run's status together, only if the run is still `IN_PROGRESS` with the same attempt number. A worker whose run was recovered in the meantime, or has a newer attempt, changes nothing.
 
   Why leases fenced by the attempt number, and the alternatives: [ADR 0004](docs/adr/0004-dispatch-runs-with-leases-fenced-by-attempt-number.md).
-- **Workers:** four threads, `delivery-worker-1` to `-4`, each sending one run at a time. An idle worker looks again after 250 ms. After a failed claim, or a result it could not store, a worker pauses 1 s, doubling up to 30 s; it never sends that attempt again.
+- **Workers:** 16 threads (4 before M2-2), `delivery-worker-1` to `-16`, each sending one run at a time. An idle worker looks again after 250 ms. After a failed claim, or a result it could not store, a worker pauses 1 s, doubling up to 30 s; it never sends that attempt again.
 
 | What happened | Attempt `outcome` and `error_detail` | Run |
 | --- | --- | --- |
 | A 2xx status | `SUCCEEDED` | `SUCCEEDED` |
 | 408, 429 or any 5xx | `HTTP_ERROR`, with the status and the first 16 KiB of the body | Retried |
 | Any other status, a redirect included (never followed) | `HTTP_ERROR`, the same | `FAILED` |
-| No connection within 5 s, or no status within the 10 s deadline | `TIMEOUT`: `CONNECT_TIMEOUT`, `RESPONSE_TIMEOUT` | Retried |
+| No connection within 5 s, or no status within the endpoint's timeout | `TIMEOUT`: `CONNECT_TIMEOUT`, `RESPONSE_TIMEOUT` | Retried |
 | The host has no address, the connection could not be opened, the TLS handshake failed, or the connection failed before a status | `CONNECTION_ERROR`: `DNS_FAILED`, `CONNECT_FAILED`, `TLS_FAILED`, `CONNECTION_LOST` | Retried |
 | The certificate is untrusted, expired or for another host | `CONNECTION_ERROR`: `TLS_CERTIFICATE_INVALID` | `FAILED` |
 | Refused before any connection: the destination is not allowed, or a header cannot be sent unchanged | `BLOCKED`: `DESTINATION_BLOCKED`, `HOST_NOT_ALLOWED`, `USER_INFO_NOT_ALLOWED`, `UNSUPPORTED_SCHEME`, `INVALID_DESTINATION`, `UNSENDABLE_HEADER`, `UNSENDABLE_REQUEST` | `FAILED` |
 | The lease expired before the attempt was recorded | `INTERRUPTED`: `LEASE_EXPIRED`, written by lease recovery | `QUEUED` again |
 
-- **Retries (M2-1):** up to 7 attempts: at once, then after 10 s, 1 min, 5 min, 30 min, 2 h and 6 h, each wait varied by up to 10%. When the last one fails too, the run ends `EXHAUSTED`. A `Retry-After` on a 429 or 503, in seconds or as a date, lengthens the wait, up to the schedule's longest. A run that waits is `QUEUED` with its next attempt's time, so it survives a restart, and a change to its endpoint cancels it like any queued run.
+- **Requests at once (M2-2):** each endpoint sets how many of its webhooks are being sent at the same moment at most, 1 to 16, 5 by default. An endpoint at its limit does not hold up the others. After a crash, interrupted runs keep their places until their leases end. After a timeout the place is free, although the destination may still be working on that request.
+- **Retries (M2-1, M2-2):** each endpoint sets how many attempts a run gets, 1 to 20, 7 by default: at once, then after 10 s, 1 min, 5 min, 30 min, 2 h, 6 h and every 4 h after that, each wait varied by up to 10%. When the last one fails too, or the next one would start more than 72 h after the first, the run ends `EXHAUSTED`. A `Retry-After` on a 429 or 503, in seconds or as a date, lengthens the wait, up to the schedule's longest. A run that waits is `QUEUED` with its next attempt's time, so it survives a restart, and a change to its endpoint cancels it like any queued run.
 - **Outcome rules:** `error_detail` holds only these fixed codes, never an exception message. Once a status has arrived, it decides the outcome even if reading the body then fails or reaches the deadline: the excerpt keeps what was read, and `error_detail` says `RESPONSE_BODY_FAILED` or `RESPONSE_BODY_TIMEOUT`. Anything unforeseen while sending, such as a bug, is recorded as `CONNECTION_ERROR` with `UNEXPECTED_FAILURE` and retried on the same schedule.
 - **What each attempt sends:** a `POST` with the original body bytes to the destination snapshot exactly as configured, its own path and query included; the incoming query string is never added. The stored headers follow in their order, duplicates kept, without these, ignoring case:
   - the hop-by-hop headers `Connection`, `Keep-Alive`, `Proxy-Authenticate`, `Proxy-Authorization`, `Proxy-Connection`, `TE`, `Trailer`, `Transfer-Encoding`, `Upgrade` and `HTTP2-Settings`, and every header a `Connection` header names;
@@ -318,7 +319,7 @@ Delivery sends each queued run to its destination, records every attempt in `del
 
   Nothing removed is added back. Then come exactly one each of `X-HookFerry-Event-Id`, `X-HookFerry-Run-Id`, `X-HookFerry-Attempt` (the attempt number) and `X-HookFerry-Run-Kind`.
 - **The HTTP client** is Apache HttpClient 5 (since M1-6), one for the service: HTTP/1.1, no proxy, redirects never followed, no automatic retry, no cookies or authentication, no content decompression, and the JVM's TLS certificate and host name checks.
-  - A 10 s deadline covers the whole exchange, resolving the host, connecting and the 16 KiB excerpt included. The exchange runs on its own virtual thread, so even a slow DNS lookup never holds the worker past the deadline. The client stops reading once the excerpt is full and discards that connection, so a large or endless body neither fills memory nor holds the worker. A response may have at most 64 header lines of at most 8 KiB.
+  - The endpoint's timeout (M2-2), 1 to 30 s and 10 s by default, covers the whole exchange, resolving the host, connecting and the 16 KiB excerpt included. The exchange runs on its own virtual thread, so even a slow DNS lookup never holds the worker past the deadline. The client stops reading once the excerpt is full and discards that connection, so a large or endless body neither fills memory nor holds the worker. A response may have at most 64 header lines of at most 8 KiB.
   - A timed-out or interrupted exchange is cancelled and its connection closed, but cancelling cannot undo what the destination already received: it may have processed a request recorded as `TIMEOUT` or `INTERRUPTED`.
   - The client never repeats a request. After a failed connect or TLS handshake it tries the next resolved address, when nothing was sent yet, and reports the last address's failure.
   - What the client adds: the stored headers go first, in their order, then `Host`, `Content-Length`, `Connection: keep-alive` and `User-Agent: Apache-HttpClient/<version> (Java/<version>)`. Header lines are ASCII, so a header whose value holds any other character, or whose name is no token, is `BLOCKED` with `UNSENDABLE_HEADER` instead of being sent changed (TD-39).
@@ -336,17 +337,16 @@ Delivery sends each queued run to its destination, records every attempt in `del
   - In one transaction per 100 runs, each `IN_PROGRESS` run whose lease has expired gets its unfinished attempt marked `INTERRUPTED` and is queued again, due at once. The next claim sends attempt 2, with `X-HookFerry-Attempt: 2`.
   - Runs being recorded or recovered elsewhere at that moment are skipped, so each is recovered once.
   - Under normal database and scheduler operation, a run is back in the queue at most about 75 s after its claim: the 60 s lease, then up to one 15 s recovery interval, which starts when the previous pass ends. It takes longer while Delivery is stopped, the database is unreachable or slow, or the recovery thread is delayed or its pass fails; the next pass that succeeds recovers the run.
-  - **This is at-least-once delivery, not exactly-once:** if Delivery stops after the destination processed a request but before the outcome was stored, the destination receives the webhook again. An interrupted attempt uses up none of the 7, but a run interrupted 10 times ends `FAILED` (TD-37).
+  - **This is at-least-once delivery, not exactly-once:** if Delivery stops after the destination processed a request but before the outcome was stored, the destination receives the webhook again. An interrupted attempt uses up none of the allowed ones, but a run interrupted 10 times ends `FAILED` (TD-37).
 - **Time:** the claim, the lease, its expiry and the deferral all use the service's clock, as S7 does when it creates a run. V1 runs one Delivery per database.
 - **Stopping** ends claiming at once and waits up to 15 s for requests in flight to finish and be recorded. Workers still sending then are interrupted: their exchanges are cancelled, nothing is recorded, and their runs are recovered once their leases expire, after the next start.
 - **Logs:** `Webhook delivered`, `Webhook not delivered; it will be sent again`, `Webhook not delivered; the run has ended`, `Run has no destination yet; it waits without an attempt`, `Attempt outcome not stored; the run is sent again once its lease expires`, `Attempt outcome discarded; lease recovery had already interrupted the attempt` and `Run recovered after its lease expired; …` carry `runId`, `eventId`, `attempt`, and `outcome`, `statusCode`, `durationMillis` and `errorDetail` where known, with the event's `correlationId`, set for that run only and removed afterwards. They never carry the destination, a header, the body, the response or an exception message. The stored response headers and excerpt are what the destination sent; S9 masks sensitive values when it shows them.
 
 | Setting | Default | Meaning |
 | --- | --- | --- |
-| `HOOKFERRY_DELIVERY_WORKERS` | `4` | Runs sent at the same time, 1 to 16 |
-| `HOOKFERRY_DELIVERY_LEASE` | `60s` | How long a claimed run may stay `IN_PROGRESS`; at least the request timeout plus 30 s |
-| `HOOKFERRY_DELIVERY_REQUEST_TIMEOUT` | `10s` | The deadline of a whole exchange; the 5 s connect timeout is within it |
-| `HOOKFERRY_DELIVERY_RETRY_DELAYS` | `10s,1m,5m,30m,2h,6h` | The waits between a run's attempts, at most 19, together at most 72 h |
+| `HOOKFERRY_DELIVERY_WORKERS` | `16` | Runs sent at the same time, 1 to 16. Each holds one webhook's body in memory: 16 bodies of 8 MiB were measured to fit the heap of the 512 MiB container, but with little left for a queue of such messages, so give Delivery more memory (`HOOKFERRY_DELIVERY_MEMORY`) if Ingestion accepts bodies that large |
+| `HOOKFERRY_DELIVERY_LEASE` | `60s` | How long a claimed run may stay `IN_PROGRESS`; at least 60 s, the longest timeout of an endpoint plus 30 s |
+| `HOOKFERRY_DELIVERY_RETRY_DELAYS` | `10s,1m,5m,30m,2h,6h,4h` | The waits between a run's attempts, 1 to 19, together at most 72 h; the last repeats |
 | `HOOKFERRY_DELIVERY_ALLOWED_HOSTS` | empty | Exact hosts attempts may call, comma-separated |
 | `hookferry.dispatcher.poll-interval` | `250ms` | How long an idle worker waits |
 | `hookferry.dispatcher.recovery-interval` | `15s` | Time between two lease recoveries, at most the lease |

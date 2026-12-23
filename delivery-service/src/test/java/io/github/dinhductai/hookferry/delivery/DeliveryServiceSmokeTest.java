@@ -96,11 +96,10 @@ class DeliveryServiceSmokeTest {
 
     @Test
     void usesTheApprovedDispatcherSettings() {
-        assertThat(dispatcher.workers()).isEqualTo(4);
+        assertThat(dispatcher.workers()).isEqualTo(16);
         assertThat(dispatcher.pollInterval()).isEqualTo(Duration.ofMillis(250));
         assertThat(dispatcher.lease()).isEqualTo(Duration.ofSeconds(60));
         assertThat(dispatcher.connectTimeout()).isEqualTo(Duration.ofSeconds(5));
-        assertThat(dispatcher.requestTimeout()).isEqualTo(Duration.ofSeconds(10));
         assertThat(dispatcher.recoveryInterval()).isEqualTo(Duration.ofSeconds(15));
         assertThat(dispatcher.missingDestinationDelay()).isEqualTo(Duration.ofSeconds(60));
         assertThat(dispatcher.shutdownTimeout()).isEqualTo(Duration.ofSeconds(15));

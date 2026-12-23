@@ -14,7 +14,7 @@ class DispatcherPropertiesTest {
 
     @Test
     void acceptsTheApprovedDefaults() {
-        DispatcherProperties defaults = properties(4, Duration.ofSeconds(60), Duration.ofSeconds(10));
+        DispatcherProperties defaults = properties(4, Duration.ofSeconds(60));
 
         assertThat(defaults.workers()).isEqualTo(4);
         assertThat(defaults.allowedHosts()).containsExactly("localhost");
@@ -23,37 +23,31 @@ class DispatcherPropertiesTest {
     @ParameterizedTest
     @ValueSource(ints = {0, -1, 17, 100})
     void boundsTheWorkers(int workers) {
-        assertThatThrownBy(() -> properties(workers, Duration.ofSeconds(60), Duration.ofSeconds(10)))
+        assertThatThrownBy(() -> properties(workers, Duration.ofSeconds(60)))
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessageContaining("HOOKFERRY_DELIVERY_WORKERS");
     }
 
     @Test
     void acceptsOneToSixteenWorkers() {
-        properties(1, Duration.ofSeconds(60), Duration.ofSeconds(10));
-        properties(16, Duration.ofSeconds(60), Duration.ofSeconds(10));
+        properties(1, Duration.ofSeconds(60));
+        properties(16, Duration.ofSeconds(60));
     }
 
     @Test
-    void requiresTheLeaseToOutlastTheRequestDeadlineByThirtySeconds() {
-        properties(4, Duration.ofSeconds(40), Duration.ofSeconds(10));
-
-        assertThatThrownBy(() -> properties(4, Duration.ofSeconds(39), Duration.ofSeconds(10)))
-                .isInstanceOf(IllegalStateException.class)
-                .hasMessageContaining("hookferry.dispatcher.lease");
-        assertThatThrownBy(() -> properties(4, Duration.ofSeconds(60), Duration.ofSeconds(31)))
+    void requiresTheLeaseToOutlastTheLongestTimeoutByThirtySeconds() {
+        assertThatThrownBy(() -> properties(4, Duration.ofSeconds(59)))
                 .isInstanceOf(IllegalStateException.class)
                 .hasMessageContaining("hookferry.dispatcher.lease");
     }
 
     @Test
-    void keepsTheConnectTimeoutWithinTheRequestDeadline() {
+    void keepsTheConnectTimeoutWithinTheLongestTimeout() {
         assertThatThrownBy(() -> new DispatcherProperties(
                         4,
                         Duration.ofMillis(250),
                         Duration.ofSeconds(60),
-                        Duration.ofSeconds(11),
-                        Duration.ofSeconds(10),
+                        Duration.ofSeconds(31),
                         Duration.ofSeconds(15),
                         Duration.ofSeconds(60),
                         List.of(Duration.ofSeconds(10)),
@@ -72,7 +66,6 @@ class DispatcherPropertiesTest {
                         Duration.ofMillis(250),
                         Duration.ofSeconds(60),
                         Duration.ofSeconds(5),
-                        Duration.ofSeconds(10),
                         Duration.ofSeconds(61),
                         Duration.ofSeconds(60),
                         List.of(Duration.ofSeconds(10)),
@@ -91,7 +84,6 @@ class DispatcherPropertiesTest {
                         null,
                         Duration.ofSeconds(60),
                         Duration.ofSeconds(5),
-                        Duration.ofSeconds(10),
                         Duration.ofSeconds(15),
                         Duration.ofSeconds(60),
                         List.of(Duration.ofSeconds(10)),
@@ -110,7 +102,6 @@ class DispatcherPropertiesTest {
                 Duration.ofMillis(250),
                 Duration.ofSeconds(60),
                 Duration.ofSeconds(5),
-                Duration.ofSeconds(10),
                 Duration.ofSeconds(15),
                 Duration.ofSeconds(60),
                 List.of(Duration.ofSeconds(10)),
@@ -134,10 +125,11 @@ class DispatcherPropertiesTest {
 
     @Test
     void boundsTheRetryDelays() {
-        withRetryDelays(List.of());
+        withRetryDelays(List.of(Duration.ofMillis(100)));
         withRetryDelays(Collections.nCopies(19, Duration.ofHours(3)));
 
         for (List<Duration> refused : List.of(
+                List.<Duration>of(),
                 Collections.nCopies(20, Duration.ofSeconds(1)),
                 List.of(Duration.ofMillis(99)),
                 List.of(Duration.ofHours(72), Duration.ofSeconds(1)))) {
@@ -153,7 +145,6 @@ class DispatcherPropertiesTest {
                 Duration.ofMillis(250),
                 Duration.ofSeconds(60),
                 Duration.ofSeconds(5),
-                Duration.ofSeconds(10),
                 Duration.ofSeconds(15),
                 Duration.ofSeconds(60),
                 retryDelays,
@@ -163,13 +154,12 @@ class DispatcherPropertiesTest {
                 true);
     }
 
-    private static DispatcherProperties properties(int workers, Duration lease, Duration requestTimeout) {
+    private static DispatcherProperties properties(int workers, Duration lease) {
         return new DispatcherProperties(
                 workers,
                 Duration.ofMillis(250),
                 lease,
                 Duration.ofSeconds(5),
-                requestTimeout,
                 Duration.ofSeconds(15),
                 Duration.ofSeconds(60),
                 List.of(Duration.ofSeconds(10)),

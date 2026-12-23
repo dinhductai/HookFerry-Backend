@@ -70,6 +70,7 @@ class DispatcherLifecycleIntegrationTest {
     static void dataSourceAndQuickStops(DynamicPropertyRegistry registry) {
         TestDatabase.registerDataSource(POSTGRES, registry);
         registry.add("hookferry.dispatcher.shutdown-timeout", () -> SHUTDOWN_TIMEOUT.toSeconds() + "s");
+        registry.add("hookferry.dispatcher.workers", () -> 4);
         registry.add("hookferry.dispatcher.recovery-interval", () -> "1s");
     }
 

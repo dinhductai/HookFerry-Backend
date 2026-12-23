@@ -32,6 +32,7 @@ class WebhookSenderGuardIntegrationTest {
             .build();
 
     private static final List<Header> HEADERS = List.of(new Header("Content-Type", "application/json"));
+    private static final Duration TIMEOUT = Duration.ofSeconds(2);
     private static final byte[] BODY = "{}".getBytes();
 
     @BeforeEach
@@ -43,7 +44,7 @@ class WebhookSenderGuardIntegrationTest {
     @ValueSource(strings = {"localhost", "127.0.0.1", "[::1]", "127.1"})
     void blocksALoopbackDestinationByDefaultAndSendsNothing(String host) throws Exception {
         try (WebhookSender sender = sender(new DestinationGuard(false))) {
-            AttemptResult result = sender.send(destination(host), HEADERS, BODY);
+            AttemptResult result = sender.send(destination(host), HEADERS, BODY, TIMEOUT);
 
             assertThat(result).isEqualTo(AttemptResult.blocked(ErrorDetail.DESTINATION_BLOCKED));
         }
@@ -56,7 +57,7 @@ class WebhookSenderGuardIntegrationTest {
                 new DestinationGuard(false, host -> new InetAddress[] {address("8.8.8.8"), address("127.0.0.1")});
 
         try (WebhookSender sender = sender(mixed)) {
-            AttemptResult result = sender.send(destination("mixed.test"), HEADERS, BODY);
+            AttemptResult result = sender.send(destination("mixed.test"), HEADERS, BODY, TIMEOUT);
 
             assertThat(result).isEqualTo(AttemptResult.blocked(ErrorDetail.DESTINATION_BLOCKED));
         }
@@ -68,7 +69,7 @@ class WebhookSenderGuardIntegrationTest {
         DestinationGuard metadata = new DestinationGuard(true, host -> new InetAddress[] {address("169.254.169.254")});
 
         try (WebhookSender sender = sender(metadata)) {
-            assertThat(sender.send(destination("metadata.test"), HEADERS, BODY))
+            assertThat(sender.send(destination("metadata.test"), HEADERS, BODY, TIMEOUT))
                     .isEqualTo(AttemptResult.blocked(ErrorDetail.DESTINATION_BLOCKED));
         }
     }
@@ -81,7 +82,7 @@ class WebhookSenderGuardIntegrationTest {
         });
 
         try (WebhookSender sender = sender(mapped)) {
-            AttemptResult result = sender.send(destination("hooks.test"), HEADERS, BODY);
+            AttemptResult result = sender.send(destination("hooks.test"), HEADERS, BODY, TIMEOUT);
 
             assertThat(result.outcome()).isEqualTo(AttemptOutcome.SUCCEEDED);
             assertThat(result.statusCode()).isEqualTo(204);
@@ -99,7 +100,7 @@ class WebhookSenderGuardIntegrationTest {
         });
 
         try (WebhookSender sender = sender(unresolved)) {
-            AttemptResult result = sender.send(destination("missing.test"), HEADERS, BODY);
+            AttemptResult result = sender.send(destination("missing.test"), HEADERS, BODY, TIMEOUT);
 
             assertThat(result.outcome()).isEqualTo(AttemptOutcome.CONNECTION_ERROR);
             assertThat(result.errorDetail()).isEqualTo(ErrorDetail.DNS_FAILED);
@@ -108,7 +109,7 @@ class WebhookSenderGuardIntegrationTest {
     }
 
     private static WebhookSender sender(DestinationGuard guard) {
-        return new WebhookSender(Duration.ofMillis(500), Duration.ofSeconds(2), guard);
+        return new WebhookSender(Duration.ofMillis(500), guard);
     }
 
     private static URI destination(String host) {
