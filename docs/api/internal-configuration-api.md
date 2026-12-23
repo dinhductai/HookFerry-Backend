@@ -77,6 +77,9 @@ Management serves each endpoint's configuration to the two services that keep co
 | `configVersion` | integer | Version of this configuration |
 | `status` | `ACTIVE`, `DISABLED` or `DELETED` | |
 | `destinationUrl` | string | Where events are delivered. It may hold credentials, so never log it |
+| `maxAttempts` | integer, 1 to 20 | How often a webhook is sent at most, the first time included (M2-2) |
+| `timeoutSeconds` | integer, 1 to 30 | The deadline of one attempt (M2-2) |
+| `maxConcurrentAttempts` | integer, 1 to 16 | How many are being sent at the same moment at most (M2-2). Delivery uses 7, 10 and 5 for settings it does not get |
 | `configurationEpoch` | UUID | The ID of Management's database (M1-5) |
 
 ```json
@@ -87,6 +90,9 @@ Management serves each endpoint's configuration to the two services that keep co
   "configVersion": 1,
   "status": "ACTIVE",
   "destinationUrl": "http://localhost:8099/hook",
+  "maxAttempts": 7,
+  "timeoutSeconds": 10,
+  "maxConcurrentAttempts": 5,
   "configurationEpoch": "0b7c1f6e-2d4a-4e8b-9c3f-5a6d7e8f9012"
 }
 ```
