@@ -299,6 +299,28 @@ class ConfigReconcilerIntegrationTest {
         assertThat(output).contains("configurationEpoch is not a UUID").doesNotContain("not-a-uuid");
     }
 
+    @Test
+    void storesTheDeliverySettingsAndTheDefaultsForAManagementThatSendsNone() {
+        String plain = endpoint(A, 1, "ACTIVE", DEST_A);
+        answer(list(plain));
+        reconciler.reconcile();
+        assertThat(deliverySettingsOfA()).isEqualTo("7 10 5");
+
+        String set = endpoint(A, 2, "ACTIVE", DEST_A).replaceFirst("}$", """
+                ,"maxAttempts":3,"timeoutSeconds":30,"maxConcurrentAttempts":1}""");
+        answer(list(set));
+        reconciler.reconcile();
+        assertThat(deliverySettingsOfA()).isEqualTo("3 30 1");
+    }
+
+    private String deliverySettingsOfA() {
+        return jdbc.sql("select concat_ws(' ', max_attempts, timeout_seconds, max_concurrent_attempts)"
+                        + " from endpoint_replica where endpoint_id = :id")
+                .param("id", A)
+                .query(String.class)
+                .single();
+    }
+
     private UUID heldEpoch() {
         return jdbc.sql("select epoch from config_epoch").query(UUID.class).single();
     }

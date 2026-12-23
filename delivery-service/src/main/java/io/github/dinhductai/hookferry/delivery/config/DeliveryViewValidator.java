@@ -95,7 +95,39 @@ final class DeliveryViewValidator {
                 requireName(view.name(), at + "name"),
                 requirePositive(view.configVersion(), at + "configVersion"),
                 requireKnown(view.status(), at + "status"),
-                requireDestination(view.destinationUrl(), at + "destinationUrl"));
+                requireDestination(view.destinationUrl(), at + "destinationUrl"),
+                requireSettings(view, at));
+    }
+
+    /** A setting Management did not send, as one older than M2-2 does, gets its default. */
+    private static DeliverySettings requireSettings(DeliveryEndpointView view, String at) {
+        DeliverySettings defaults = DeliverySettings.DEFAULT;
+        return new DeliverySettings(
+                inRange(
+                        view.maxAttempts(),
+                        defaults.maxAttempts(),
+                        DeliverySettings.HIGHEST_MAX_ATTEMPTS,
+                        at + "maxAttempts"),
+                inRange(
+                        view.timeoutSeconds(),
+                        defaults.timeoutSeconds(),
+                        DeliverySettings.LONGEST_TIMEOUT_SECONDS,
+                        at + "timeoutSeconds"),
+                inRange(
+                        view.maxConcurrentAttempts(),
+                        defaults.maxConcurrentAttempts(),
+                        DeliverySettings.HIGHEST_MAX_CONCURRENT_ATTEMPTS,
+                        at + "maxConcurrentAttempts"));
+    }
+
+    private static int inRange(@Nullable Integer value, int defaultValue, int highest, String field) {
+        if (value == null) {
+            return defaultValue;
+        }
+        if (value < 1 || value > highest) {
+            throw new InvalidConfigurationException(field + " is not from 1 to " + highest);
+        }
+        return value;
     }
 
     private static UUID requireUuid(@Nullable String value, String field) {
