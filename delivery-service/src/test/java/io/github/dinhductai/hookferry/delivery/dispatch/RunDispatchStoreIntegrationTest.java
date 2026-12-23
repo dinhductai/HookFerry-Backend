@@ -320,6 +320,17 @@ class RunDispatchStoreIntegrationTest {
     }
 
     @Test
+    void givesAnAttemptTheEndpointsTimeoutAsItIsWhenTheAttemptStarts() {
+        queue(DESTINATION, NOW);
+        queue(DESTINATION, NOW);
+        assertThat(started(store.claimNext()).timeout()).as("default").isEqualTo(Duration.ofSeconds(10));
+
+        TestEvents.replicate(jdbc, TestEvents.ENDPOINT, "ACTIVE", DESTINATION);
+        set("timeout_seconds", 30);
+        assertThat(started(store.claimNext()).timeout()).isEqualTo(Duration.ofSeconds(30));
+    }
+
+    @Test
     void endsARunWhoseNextAttemptWouldStartMoreThan72HoursAfterItsFirst() {
         UUID runId = queue(DESTINATION, NOW);
         store.record(started(store.claimNext()), UNAVAILABLE);

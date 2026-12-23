@@ -98,7 +98,7 @@ class RunWorker {
         try {
             return switch (policy.check(attempt.destinationUrl())) {
                 case Refused refused -> AttemptResult.blocked(refused.reason());
-                case Allowed allowed -> sender.send(allowed.uri(), headers(attempt), attempt.body());
+                case Allowed allowed -> sender.send(allowed.uri(), headers(attempt), attempt.body(), attempt.timeout());
             };
         } catch (UnsendableHeaderException e) {
             return AttemptResult.blocked(ErrorDetail.UNSENDABLE_HEADER);

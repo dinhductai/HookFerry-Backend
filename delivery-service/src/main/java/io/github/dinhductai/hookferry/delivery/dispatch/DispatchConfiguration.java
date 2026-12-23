@@ -12,9 +12,7 @@ class DispatchConfiguration {
     @Bean
     WebhookSender webhookSender(DispatcherProperties properties) {
         return new WebhookSender(
-                properties.connectTimeout(),
-                properties.requestTimeout(),
-                new DestinationGuard(properties.allowPrivateDestinations()));
+                properties.connectTimeout(), new DestinationGuard(properties.allowPrivateDestinations()));
     }
 
     @Bean

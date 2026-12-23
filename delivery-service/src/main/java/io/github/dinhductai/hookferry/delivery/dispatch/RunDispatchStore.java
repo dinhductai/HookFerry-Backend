@@ -112,7 +112,8 @@ public class RunDispatchStore {
                 destination,
                 run.correlationId(),
                 content.headers(),
-                content.body()));
+                content.body(),
+                Duration.ofSeconds(settings(routing).timeoutSeconds())));
     }
 
     /**

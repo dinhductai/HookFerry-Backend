@@ -1,5 +1,6 @@
 package io.github.dinhductai.hookferry.delivery.dispatch;
 
+import java.time.Duration;
 import java.util.List;
 import java.util.UUID;
 
@@ -10,6 +11,7 @@ import java.util.UUID;
  * @param destinationUrl the run's destination snapshot; never logged, it may hold credentials
  * @param headers the event's stored header lines as {@code [name, value]}
  * @param body the event's exact body bytes
+ * @param timeout the endpoint's timeout when the attempt was started
  */
 public record ClaimedAttempt(
         UUID runId,
@@ -19,7 +21,8 @@ public record ClaimedAttempt(
         String destinationUrl,
         String correlationId,
         List<List<String>> headers,
-        byte[] body) {
+        byte[] body,
+        Duration timeout) {
 
     /** Names no destination, header or body byte. */
     @Override

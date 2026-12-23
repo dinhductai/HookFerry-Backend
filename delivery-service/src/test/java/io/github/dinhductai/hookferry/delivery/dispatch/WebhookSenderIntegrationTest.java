@@ -64,7 +64,7 @@ class WebhookSenderIntegrationTest {
             new Header("X-Test-Only", "second"),
             new Header("X-HookFerry-Attempt", "1"));
 
-    private final WebhookSender sender = new WebhookSender(Duration.ofMillis(500), DEADLINE, LOCALHOST_IPV4);
+    private final WebhookSender sender = new WebhookSender(Duration.ofMillis(500), LOCALHOST_IPV4);
 
     @AfterEach
     void closeTheClient() {
@@ -77,7 +77,7 @@ class WebhookSenderIntegrationTest {
         DESTINATION.stubFor(post(urlEqualTo("/hooks/a%20b?token=t%2B1"))
                 .willReturn(aResponse().withStatus(204).withHeader("X-Test-Response", "yes")));
 
-        AttemptResult result = sender.send(destination("/hooks/a%20b?token=t%2B1"), HEADERS, body);
+        AttemptResult result = sender.send(destination("/hooks/a%20b?token=t%2B1"), HEADERS, body, DEADLINE);
 
         assertThat(result.outcome()).isEqualTo(AttemptOutcome.SUCCEEDED);
         assertThat(result.statusCode()).isEqualTo(204);
@@ -98,7 +98,8 @@ class WebhookSenderIntegrationTest {
             server.readRequest(in);
             RawHttpServer.write(out, "HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n");
         })) {
-            sender.send(URI.create("http://localhost:" + raw.port() + "/hook?x=1"), HEADERS, new byte[] {1, 2});
+            sender.send(
+                    URI.create("http://localhost:" + raw.port() + "/hook?x=1"), HEADERS, new byte[] {1, 2}, DEADLINE);
 
             List<String> lines = List.of(raw.heads().getFirst().split("\r\n"));
             assertThat(lines.getFirst()).isEqualTo("POST /hook?x=1 HTTP/1.1");
@@ -133,7 +134,7 @@ class WebhookSenderIntegrationTest {
                         .withHeader("Content-Type", "text/plain")
                         .withBody("test-only failure")));
 
-        AttemptResult result = sender.send(destination("/hook"), HEADERS, new byte[0]);
+        AttemptResult result = sender.send(destination("/hook"), HEADERS, new byte[0], DEADLINE);
 
         assertThat(result.outcome()).isEqualTo(AttemptOutcome.HTTP_ERROR);
         assertThat(result.statusCode()).isEqualTo(500);
@@ -152,7 +153,7 @@ class WebhookSenderIntegrationTest {
         DESTINATION.stubFor(
                 post(urlEqualTo("/elsewhere")).willReturn(aResponse().withStatus(200)));
 
-        AttemptResult result = sender.send(destination("/hook"), HEADERS, new byte[] {1});
+        AttemptResult result = sender.send(destination("/hook"), HEADERS, new byte[] {1}, DEADLINE);
 
         assertThat(result.outcome()).isEqualTo(AttemptOutcome.HTTP_ERROR);
         assertThat(result.statusCode()).isEqualTo(302);
@@ -169,7 +170,8 @@ class WebhookSenderIntegrationTest {
             closedPort = probe.getLocalPort();
         }
 
-        AttemptResult result = sender.send(URI.create("http://localhost:" + closedPort + "/"), HEADERS, new byte[0]);
+        AttemptResult result =
+                sender.send(URI.create("http://localhost:" + closedPort + "/"), HEADERS, new byte[0], DEADLINE);
 
         assertThat(result.outcome()).isEqualTo(AttemptOutcome.CONNECTION_ERROR);
         assertThat(result.errorDetail()).isEqualTo(ErrorDetail.CONNECT_FAILED);
@@ -183,7 +185,7 @@ class WebhookSenderIntegrationTest {
                 post(anyUrl()).willReturn(aResponse().withStatus(200).withFixedDelay(5000)));
 
         long started = System.nanoTime();
-        AttemptResult result = sender.send(destination("/hook"), HEADERS, new byte[0]);
+        AttemptResult result = sender.send(destination("/hook"), HEADERS, new byte[0], DEADLINE);
 
         assertThat(elapsedMillis(started)).isBetween(900L, 2500L);
         assertThat(result.outcome()).isEqualTo(AttemptOutcome.TIMEOUT);
@@ -200,7 +202,7 @@ class WebhookSenderIntegrationTest {
                         .withChunkedDribbleDelay(10, 5000)));
 
         long started = System.nanoTime();
-        AttemptResult result = sender.send(destination("/hook"), HEADERS, new byte[0]);
+        AttemptResult result = sender.send(destination("/hook"), HEADERS, new byte[0], DEADLINE);
 
         assertThat(elapsedMillis(started)).isBetween(900L, 2500L);
         assertThat(result.outcome()).isEqualTo(AttemptOutcome.SUCCEEDED);
@@ -216,7 +218,7 @@ class WebhookSenderIntegrationTest {
         DESTINATION.stubFor(
                 post(anyUrl()).willReturn(aResponse().withStatus(400).withBody(large)));
 
-        AttemptResult result = sender.send(destination("/hook"), HEADERS, new byte[0]);
+        AttemptResult result = sender.send(destination("/hook"), HEADERS, new byte[0], DEADLINE);
 
         assertThat(result.outcome()).isEqualTo(AttemptOutcome.HTTP_ERROR);
         assertThat(result.responseExcerpt()).isEqualTo(Arrays.copyOf(large, ResponseCapture.EXCERPT_LIMIT));
@@ -225,7 +227,7 @@ class WebhookSenderIntegrationTest {
 
     @Test
     void returnsOnceTheExcerptIsFullAndClosesTheConnectionWithoutAwaitingTheRest() throws Exception {
-        WebhookSender patient = new WebhookSender(Duration.ofSeconds(1), Duration.ofSeconds(10), LOCALHOST_IPV4);
+        WebhookSender patient = new WebhookSender(Duration.ofSeconds(1), LOCALHOST_IPV4);
         try (patient;
                 RawHttpServer raw = new RawHttpServer((server, in, out) -> {
                     server.readRequest(in);
@@ -235,8 +237,8 @@ class WebhookSenderIntegrationTest {
                     server.awaitClientClose(in);
                 })) {
             long started = System.nanoTime();
-            AttemptResult result =
-                    patient.send(URI.create("http://localhost:" + raw.port() + "/"), HEADERS, new byte[0]);
+            AttemptResult result = patient.send(
+                    URI.create("http://localhost:" + raw.port() + "/"), HEADERS, new byte[0], Duration.ofSeconds(10));
 
             assertThat(elapsedMillis(started)).isLessThan(3000L);
             assertThat(result.outcome()).isEqualTo(AttemptOutcome.SUCCEEDED);
@@ -247,13 +249,27 @@ class WebhookSenderIntegrationTest {
     }
 
     @Test
+    void waitsAsLongAsEachRequestsOwnTimeout() throws Exception {
+        DESTINATION.stubFor(
+                post(anyUrl()).willReturn(aResponse().withStatus(200).withFixedDelay(1500)));
+
+        for (int seconds : List.of(30, 1, 30)) {
+            AttemptResult result = sender.send(destination("/hook"), HEADERS, new byte[0], Duration.ofSeconds(seconds));
+
+            assertThat(result.outcome())
+                    .as("%d s", seconds)
+                    .isEqualTo(seconds == 1 ? AttemptOutcome.TIMEOUT : AttemptOutcome.SUCCEEDED);
+        }
+    }
+
+    @Test
     void closesTheConnectionOfAnExchangeThatTimedOut() throws Exception {
         try (RawHttpServer raw = new RawHttpServer((server, in, out) -> {
             server.readRequest(in);
             server.awaitClientClose(in);
         })) {
             AttemptResult result =
-                    sender.send(URI.create("http://localhost:" + raw.port() + "/"), HEADERS, new byte[0]);
+                    sender.send(URI.create("http://localhost:" + raw.port() + "/"), HEADERS, new byte[0], DEADLINE);
 
             assertThat(result.outcome()).isEqualTo(AttemptOutcome.TIMEOUT);
             assertThat(raw.clientClosed().await(5, TimeUnit.SECONDS)).isTrue();
@@ -262,7 +278,7 @@ class WebhookSenderIntegrationTest {
 
     @Test
     void cancelsTheExchangeWhenTheWorkerIsInterrupted() throws Exception {
-        WebhookSender patient = new WebhookSender(Duration.ofSeconds(1), Duration.ofSeconds(30), LOCALHOST_IPV4);
+        WebhookSender patient = new WebhookSender(Duration.ofSeconds(1), LOCALHOST_IPV4);
         try (patient;
                 RawHttpServer raw = new RawHttpServer((server, in, out) -> {
                     server.readRequest(in);
@@ -271,7 +287,11 @@ class WebhookSenderIntegrationTest {
             CompletableFuture<Throwable> thrown = new CompletableFuture<>();
             Thread worker = Thread.ofPlatform().start(() -> {
                 try {
-                    patient.send(URI.create("http://localhost:" + raw.port() + "/"), HEADERS, new byte[0]);
+                    patient.send(
+                            URI.create("http://localhost:" + raw.port() + "/"),
+                            HEADERS,
+                            new byte[0],
+                            Duration.ofSeconds(30));
                     thrown.complete(null);
                 } catch (Throwable e) {
                     thrown.complete(e);
@@ -291,7 +311,7 @@ class WebhookSenderIntegrationTest {
     void sendsALostRequestOnlyOnce(String fault) throws Exception {
         DESTINATION.stubFor(post(anyUrl()).willReturn(aResponse().withFault(Fault.valueOf(fault))));
 
-        AttemptResult result = sender.send(destination("/hook"), HEADERS, new byte[] {1});
+        AttemptResult result = sender.send(destination("/hook"), HEADERS, new byte[] {1}, DEADLINE);
 
         assertThat(result.outcome()).isEqualTo(AttemptOutcome.CONNECTION_ERROR);
         assertThat(result.errorDetail()).isEqualTo(ErrorDetail.CONNECTION_LOST);
@@ -308,10 +328,11 @@ class WebhookSenderIntegrationTest {
             server.readRequest(in);
         })) {
             URI destination = URI.create("http://localhost:" + raw.port() + "/");
-            assertThat(sender.send(destination, HEADERS, new byte[] {1}).outcome())
+            assertThat(sender.send(destination, HEADERS, new byte[] {1}, DEADLINE)
+                            .outcome())
                     .isEqualTo(AttemptOutcome.SUCCEEDED);
 
-            AttemptResult second = sender.send(destination, HEADERS, new byte[] {2});
+            AttemptResult second = sender.send(destination, HEADERS, new byte[] {2}, DEADLINE);
 
             assertThat(second.outcome()).isEqualTo(AttemptOutcome.CONNECTION_ERROR);
             assertThat(second.errorDetail()).isEqualTo(ErrorDetail.CONNECTION_LOST);
@@ -325,7 +346,7 @@ class WebhookSenderIntegrationTest {
     void letsTheStatusDecideWhenTheBodyBreaksAfterTheHeaders() throws Exception {
         DESTINATION.stubFor(post(anyUrl()).willReturn(aResponse().withFault(Fault.MALFORMED_RESPONSE_CHUNK)));
 
-        AttemptResult result = sender.send(destination("/hook"), HEADERS, new byte[0]);
+        AttemptResult result = sender.send(destination("/hook"), HEADERS, new byte[0], DEADLINE);
 
         assertThat(result.outcome()).isEqualTo(AttemptOutcome.SUCCEEDED);
         assertThat(result.statusCode()).isEqualTo(200);
@@ -337,7 +358,7 @@ class WebhookSenderIntegrationTest {
         URI selfSigned =
                 URI.create("https://localhost:" + DESTINATION.getRuntimeInfo().getHttpsPort() + "/hook");
 
-        AttemptResult result = sender.send(selfSigned, HEADERS, new byte[0]);
+        AttemptResult result = sender.send(selfSigned, HEADERS, new byte[0], DEADLINE);
 
         assertThat(result.outcome()).isEqualTo(AttemptOutcome.CONNECTION_ERROR);
         assertThat(result.errorDetail()).isEqualTo(ErrorDetail.TLS_CERTIFICATE_INVALID);
@@ -346,8 +367,8 @@ class WebhookSenderIntegrationTest {
 
     @Test
     void refusesARequestTheClientCannotBuildAndSendsNothing() throws Exception {
-        AttemptResult result =
-                sender.send(destination("/hook"), List.of(new Header("Host", "elsewhere.example")), new byte[0]);
+        AttemptResult result = sender.send(
+                destination("/hook"), List.of(new Header("Host", "elsewhere.example")), new byte[0], DEADLINE);
 
         assertThat(result).isEqualTo(AttemptResult.blocked(ErrorDetail.UNSENDABLE_REQUEST));
         assertThat(DESTINATION.findAll(anyRequestedFor(anyUrl()))).isEmpty();

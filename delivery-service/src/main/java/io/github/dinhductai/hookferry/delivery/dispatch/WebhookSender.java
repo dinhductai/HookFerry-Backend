@@ -1,5 +1,6 @@
 package io.github.dinhductai.hookferry.delivery.dispatch;
 
+import io.github.dinhductai.hookferry.delivery.config.DeliverySettings;
 import io.github.dinhductai.hookferry.delivery.dispatch.DestinationGuard.DestinationBlockedException;
 import io.github.dinhductai.hookferry.delivery.dispatch.OutgoingHeaders.Header;
 import java.io.IOException;
@@ -79,16 +80,13 @@ final class WebhookSender implements AutoCloseable {
     private static final int MAX_CONNECTIONS = 2 * DispatcherProperties.MAX_WORKERS;
 
     private final CloseableHttpClient client;
+    private final RequestConfig requestDefaults;
     private final ExecutorService exchanges = Executors.newVirtualThreadPerTaskExecutor();
-    private final Duration requestTimeout;
-
     /**
      * @param connectTimeout the longest wait for a connection
-     * @param requestTimeout the deadline of the whole exchange, resolving and connecting included
      * @param resolver the only source of the addresses connections go to
      */
-    WebhookSender(Duration connectTimeout, Duration requestTimeout, DnsResolver resolver) {
-        this.requestTimeout = requestTimeout;
+    WebhookSender(Duration connectTimeout, DnsResolver resolver) {
         PoolingHttpClientConnectionManager connections = PoolingHttpClientConnectionManagerBuilder.create()
                 .setDnsResolver(resolver)
                 .setConnectionFactory(ManagedHttpClientConnectionFactory.builder()
@@ -96,19 +94,20 @@ final class WebhookSender implements AutoCloseable {
                         .build())
                 .setDefaultConnectionConfig(ConnectionConfig.custom()
                         .setConnectTimeout(Timeout.of(connectTimeout))
-                        .setSocketTimeout(Timeout.of(requestTimeout))
+                        // For the TLS handshake; the exchange's own deadline is never longer.
+                        .setSocketTimeout(Timeout.ofSeconds(DeliverySettings.LONGEST_TIMEOUT_SECONDS))
                         .setTimeToLive(CONNECTION_TIME_TO_LIVE)
                         .build())
                 .setMaxConnTotal(MAX_CONNECTIONS)
                 .setMaxConnPerRoute(MAX_CONNECTIONS)
                 .build();
+        this.requestDefaults = RequestConfig.custom()
+                .setExpectContinueEnabled(false)
+                .setRedirectsEnabled(false)
+                .build();
         this.client = HttpClients.custom()
                 .setConnectionManager(connections)
-                .setDefaultRequestConfig(RequestConfig.custom()
-                        .setResponseTimeout(Timeout.of(requestTimeout))
-                        .setExpectContinueEnabled(false)
-                        .setRedirectsEnabled(false)
-                        .build())
+                .setDefaultRequestConfig(requestDefaults)
                 .disableRedirectHandling()
                 .disableAutomaticRetries()
                 .disableCookieManagement()
@@ -118,12 +117,14 @@ final class WebhookSender implements AutoCloseable {
     }
 
     /**
-     * Posts the body to the destination with exactly these headers, waiting at most the request deadline.
+     * Posts the body to the destination with exactly these headers.
      *
+     * @param timeout the deadline of the whole exchange, resolving and connecting included: the endpoint's setting
      * @throws InterruptedException if the worker is interrupted, such as at shutdown: the exchange is cancelled, and
      *     the attempt stays unrecorded, for lease recovery
      */
-    AttemptResult send(URI destination, List<Header> headers, byte[] body) throws InterruptedException {
+    AttemptResult send(URI destination, List<Header> headers, byte[] body, Duration timeout)
+            throws InterruptedException {
         HttpPost request;
         try {
             request = new HttpPost(destination);
@@ -133,6 +134,9 @@ final class WebhookSender implements AutoCloseable {
                 }
                 request.addHeader(header.name(), header.value());
             }
+            request.setConfig(RequestConfig.copy(requestDefaults)
+                    .setResponseTimeout(Timeout.of(timeout))
+                    .build());
             request.setEntity(new ByteArrayEntity(body, null));
         } catch (IllegalArgumentException e) {
             return AttemptResult.blocked(ErrorDetail.UNSENDABLE_REQUEST);
@@ -149,7 +153,7 @@ final class WebhookSender implements AutoCloseable {
             return null;
         });
         try {
-            exchange.get(requestTimeout.toNanos(), TimeUnit.NANOSECONDS);
+            exchange.get(timeout.toNanos(), TimeUnit.NANOSECONDS);
             return capture.result(millisSince(started), null);
         } catch (TimeoutException e) {
             cancel(request, exchange);
