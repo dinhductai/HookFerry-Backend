@@ -30,7 +30,7 @@ import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.postgresql.PostgreSQLContainer;
 
-/** AC-9, concurrency part: sixteen workers, real requests, and a destination that counts the ones in progress. */
+/** AC-9, concurrency part: the default sixteen workers, real requests, and a destination that counts the ones in progress. */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.NONE, properties = "hookferry.dispatcher.workers=16")
 @Testcontainers
 class DispatcherConcurrencyIntegrationTest {

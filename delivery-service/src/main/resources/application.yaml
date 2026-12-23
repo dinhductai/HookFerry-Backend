@@ -120,8 +120,9 @@ hookferry:
     masked-headers: ${HOOKFERRY_MASKED_HEADERS:}
   dispatcher:
     # Runs sent at the same time, 1 to 16. Each worker holds a database connection only while it claims a run or
-    # records its attempt, never during the HTTP request.
-    workers: ${HOOKFERRY_DELIVERY_WORKERS:4}
+    # records its attempt, never during the HTTP request. More than one endpoint's requests at once (M2-2), so that
+    # a slow destination leaves workers for the others.
+    workers: ${HOOKFERRY_DELIVERY_WORKERS:16}
     # How long an idle worker waits before it looks for a due run again.
     poll-interval: 250ms
     # How long a claimed run may stay IN_PROGRESS before lease recovery takes it back: at least 60 s, the

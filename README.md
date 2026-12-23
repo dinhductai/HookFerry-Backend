@@ -294,7 +294,7 @@ Delivery sends each queued run to its destination, records every attempt in `del
   3. **Record**, one short transaction: the attempt's outcome and the run's status together, only if the run is still `IN_PROGRESS` with the same attempt number. A worker whose run was recovered in the meantime, or has a newer attempt, changes nothing.
 
   Why leases fenced by the attempt number, and the alternatives: [ADR 0004](docs/adr/0004-dispatch-runs-with-leases-fenced-by-attempt-number.md).
-- **Workers:** four threads, `delivery-worker-1` to `-4`, each sending one run at a time. An idle worker looks again after 250 ms. After a failed claim, or a result it could not store, a worker pauses 1 s, doubling up to 30 s; it never sends that attempt again.
+- **Workers:** 16 threads (4 before M2-2), `delivery-worker-1` to `-16`, each sending one run at a time. An idle worker looks again after 250 ms. After a failed claim, or a result it could not store, a worker pauses 1 s, doubling up to 30 s; it never sends that attempt again.
 
 | What happened | Attempt `outcome` and `error_detail` | Run |
 | --- | --- | --- |
@@ -344,7 +344,7 @@ Delivery sends each queued run to its destination, records every attempt in `del
 
 | Setting | Default | Meaning |
 | --- | --- | --- |
-| `HOOKFERRY_DELIVERY_WORKERS` | `4` | Runs sent at the same time, 1 to 16 |
+| `HOOKFERRY_DELIVERY_WORKERS` | `16` | Runs sent at the same time, 1 to 16. Each holds one webhook's body in memory: 16 bodies of 8 MiB were measured to fit the heap of the 512 MiB container, but with little left for a queue of such messages, so give Delivery more memory (`HOOKFERRY_DELIVERY_MEMORY`) if Ingestion accepts bodies that large |
 | `HOOKFERRY_DELIVERY_LEASE` | `60s` | How long a claimed run may stay `IN_PROGRESS`; at least 60 s, the longest timeout of an endpoint plus 30 s |
 | `HOOKFERRY_DELIVERY_RETRY_DELAYS` | `10s,1m,5m,30m,2h,6h,4h` | The waits between a run's attempts, 1 to 19, together at most 72 h; the last repeats |
 | `HOOKFERRY_DELIVERY_ALLOWED_HOSTS` | empty | Exact hosts attempts may call, comma-separated |
