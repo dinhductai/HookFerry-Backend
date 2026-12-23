@@ -124,12 +124,11 @@ hookferry:
     workers: ${HOOKFERRY_DELIVERY_WORKERS:4}
     # How long an idle worker waits before it looks for a due run again.
     poll-interval: 250ms
-    # How long a claimed run may stay IN_PROGRESS before lease recovery takes it back: at least the request timeout
-    # plus 30 s.
+    # How long a claimed run may stay IN_PROGRESS before lease recovery takes it back: at least 60 s, the
+    # longest timeout an endpoint can have plus 30 s.
     lease: ${HOOKFERRY_DELIVERY_LEASE:60s}
+    # Within the deadline of the whole exchange, which each endpoint sets (M2-2).
     connect-timeout: 5s
-    # The deadline of a whole exchange, from connecting to the end of the 16 KiB response excerpt.
-    request-timeout: ${HOOKFERRY_DELIVERY_REQUEST_TIMEOUT:10s}
     recovery-interval: 15s
     # How long a run created before Delivery knew its endpoint waits before Delivery looks for its destination again.
     missing-destination-delay: 60s

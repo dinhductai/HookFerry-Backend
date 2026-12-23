@@ -344,8 +344,7 @@ Delivery sends each queued run to its destination, records every attempt in `del
 | Setting | Default | Meaning |
 | --- | --- | --- |
 | `HOOKFERRY_DELIVERY_WORKERS` | `4` | Runs sent at the same time, 1 to 16 |
-| `HOOKFERRY_DELIVERY_LEASE` | `60s` | How long a claimed run may stay `IN_PROGRESS`; at least the request timeout plus 30 s |
-| `HOOKFERRY_DELIVERY_REQUEST_TIMEOUT` | `10s` | The deadline of a whole exchange; the 5 s connect timeout is within it |
+| `HOOKFERRY_DELIVERY_LEASE` | `60s` | How long a claimed run may stay `IN_PROGRESS`; at least 60 s, the longest timeout of an endpoint plus 30 s |
 | `HOOKFERRY_DELIVERY_RETRY_DELAYS` | `10s,1m,5m,30m,2h,6h,4h` | The waits between a run's attempts, 1 to 19, together at most 72 h; the last repeats |
 | `HOOKFERRY_DELIVERY_ALLOWED_HOSTS` | empty | Exact hosts attempts may call, comma-separated |
 | `hookferry.dispatcher.poll-interval` | `250ms` | How long an idle worker waits |

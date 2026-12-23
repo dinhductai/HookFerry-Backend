@@ -12,10 +12,8 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
  *     {@value #MAX_WORKERS}; each worker holds a database connection only while it claims or records
  * @param pollInterval how long an idle worker waits before it looks for a due run again
  * @param lease how long a claimed run may stay IN_PROGRESS before recovery may take it back, from
- *     {@code HOOKFERRY_DELIVERY_LEASE}
- * @param connectTimeout the longest wait for a connection to a destination
- * @param requestTimeout the deadline of a whole exchange, connecting and reading the response excerpt included, from
- *     {@code HOOKFERRY_DELIVERY_REQUEST_TIMEOUT}
+ *     {@code HOOKFERRY_DELIVERY_LEASE}: at least the longest timeout an endpoint can have, plus {@link #LEASE_MARGIN}
+ * @param connectTimeout the longest wait for a connection to a destination, within the endpoint's timeout
  * @param recoveryInterval the time between two runs of lease recovery
  * @param missingDestinationDelay how long a run waits before Delivery looks again for a destination it lacks
  * @param retryDelays the waits between a run's attempts, in order, from {@code HOOKFERRY_DELIVERY_RETRY_DELAYS}: at
@@ -35,7 +33,6 @@ public record DispatcherProperties(
         Duration pollInterval,
         Duration lease,
         Duration connectTimeout,
-        Duration requestTimeout,
         Duration recoveryInterval,
         Duration missingDestinationDelay,
         List<Duration> retryDelays,
@@ -50,12 +47,12 @@ public record DispatcherProperties(
     private static final int MAX_RETRY_DELAYS = DeliverySettings.HIGHEST_MAX_ATTEMPTS - 1;
 
     /**
-     * What a claimed run may need on top of its request deadline before its outcome is recorded: waiting for a
+     * What a claimed run may need on top of its endpoint's timeout before its outcome is recorded: waiting for a
      * database connection (2 s), the recording transaction, cancelling the exchange, and pauses of the JVM.
      */
     static final Duration LEASE_MARGIN = Duration.ofSeconds(30);
 
-    private static final Duration MAX_REQUEST_TIMEOUT = Duration.ofMinutes(5);
+    private static final Duration LONGEST_TIMEOUT = Duration.ofSeconds(DeliverySettings.LONGEST_TIMEOUT_SECONDS);
     private static final Duration MAX_LEASE = Duration.ofHours(1);
 
     public DispatcherProperties {
@@ -64,9 +61,8 @@ public record DispatcherProperties(
                     "hookferry.dispatcher.workers (HOOKFERRY_DELIVERY_WORKERS) must be between 1 and " + MAX_WORKERS);
         }
         requireBetween(pollInterval, Duration.ofMillis(10), Duration.ofSeconds(10), "poll-interval");
-        requireBetween(requestTimeout, Duration.ofSeconds(1), MAX_REQUEST_TIMEOUT, "request-timeout");
-        requireBetween(connectTimeout, Duration.ofMillis(100), requestTimeout, "connect-timeout");
-        requireBetween(lease, requestTimeout.plus(LEASE_MARGIN), MAX_LEASE, "lease");
+        requireBetween(connectTimeout, Duration.ofMillis(100), LONGEST_TIMEOUT, "connect-timeout");
+        requireBetween(lease, LONGEST_TIMEOUT.plus(LEASE_MARGIN), MAX_LEASE, "lease");
         requireBetween(recoveryInterval, Duration.ofSeconds(1), lease, "recovery-interval");
         requireBetween(
                 missingDestinationDelay, Duration.ofSeconds(1), Duration.ofHours(1), "missing-destination-delay");
