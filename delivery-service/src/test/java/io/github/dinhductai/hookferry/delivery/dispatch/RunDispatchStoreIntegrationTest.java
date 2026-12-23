@@ -301,6 +301,42 @@ class RunDispatchStoreIntegrationTest {
     }
 
     @Test
+    void followsTheEndpointsNumberOfAttemptsAsItIsWhenAnAttemptEnds() {
+        TestEvents.replicate(jdbc, TestEvents.ENDPOINT, "ACTIVE", DESTINATION);
+        set("max_attempts", 2);
+        UUID runId = queue(DESTINATION, NOW);
+        assertThat(store.record(started(store.claimNext()), UNAVAILABLE)).isEqualTo(Recorded.RETRYING);
+
+        // Raised while the run waits for what would have been its last attempt.
+        set("max_attempts", 20);
+        clock.set(TestRuns.run(jdbc, runId).nextAttemptAt());
+        assertThat(store.record(started(store.claimNext()), UNAVAILABLE)).isEqualTo(Recorded.RETRYING);
+
+        // Lowered below what it has used: its next failure is its last.
+        set("max_attempts", 1);
+        clock.set(TestRuns.run(jdbc, runId).nextAttemptAt());
+        assertThat(store.record(started(store.claimNext()), UNAVAILABLE)).isEqualTo(Recorded.EXHAUSTED);
+        assertThat(TestRuns.attempts(jdbc, runId)).hasSize(3);
+    }
+
+    @Test
+    void endsARunWhoseNextAttemptWouldStartMoreThan72HoursAfterItsFirst() {
+        UUID runId = queue(DESTINATION, NOW);
+        store.record(started(store.claimNext()), UNAVAILABLE);
+        // As after Delivery was stopped for three days.
+        clock.set(NOW.plus(Duration.ofHours(72)));
+
+        assertThat(store.record(started(store.claimNext()), UNAVAILABLE)).isEqualTo(Recorded.EXHAUSTED);
+        assertThat(TestRuns.run(jdbc, runId).status()).isEqualTo("EXHAUSTED");
+    }
+
+    private void set(String setting, int value) {
+        jdbc.sql("update endpoint_replica set " + setting + " = :value")
+                .param("value", value)
+                .update();
+    }
+
+    @Test
     void stopsAtTheFirstSuccess() {
         UUID runId = queue(DESTINATION, NOW);
         for (int i = 0; i < 2; i++) {

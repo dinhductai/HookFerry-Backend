@@ -93,24 +93,30 @@ public class EndpointReplicaRepository {
     }
 
     /**
-     * The endpoint's status and destination as the replica holds them, if it holds the endpoint. The URL may hold
+     * The endpoint's status, destination and delivery settings as the replica holds them, if it holds the endpoint. The URL may hold
      * credentials: never log it.
      */
     public Optional<Routing> findRouting(UUID endpointId) {
-        return jdbc.sql("select status, destination_url from endpoint_replica where endpoint_id = :endpointId")
+        return jdbc.sql("""
+                        select status, destination_url, max_attempts, timeout_seconds, max_concurrent_attempts
+                        from endpoint_replica where endpoint_id = :endpointId""")
                 .param("endpointId", endpointId)
                 .query((row, rowNumber) -> new Routing(
                         EndpointStatus.valueOf(row.getString("status")),
-                        secretBox.decrypt(row.getString("destination_url"), DestinationContexts.replica(endpointId))))
+                        secretBox.decrypt(row.getString("destination_url"), DestinationContexts.replica(endpointId)),
+                        new DeliverySettings(
+                                row.getInt("max_attempts"),
+                                row.getInt("timeout_seconds"),
+                                row.getInt("max_concurrent_attempts"))))
                 .optional();
     }
 
-    /** Where an endpoint's runs go, and whether they go at all. */
-    public record Routing(EndpointStatus status, String destinationUrl) {
+    /** Where an endpoint's runs go, whether they go at all, and how. */
+    public record Routing(EndpointStatus status, String destinationUrl, DeliverySettings delivery) {
 
         @Override
         public String toString() {
-            return "Routing[status=" + status + ", destinationUrl=***]";
+            return "Routing[status=" + status + ", destinationUrl=***, delivery=" + delivery + "]";
         }
     }
 

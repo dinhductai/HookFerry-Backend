@@ -67,9 +67,10 @@ class DispatchRepository {
     // The fence: only the worker of the run's current attempt, while the run is still IN_PROGRESS, may record it. Waits
     // for a recovery that holds the run, and then finds nothing.
     private static final String LOCK_CURRENT = """
-            select e.endpoint_id, r.attempt_count - r.interrupted_count as attempts_used
+            select r.endpoint_id, r.attempt_count - r.interrupted_count as attempts_used,
+                   (select a.started_at from delivery_attempt a
+                    where a.run_id = r.run_id and a.attempt_number = 1) as first_started_at
             from delivery_run r
-            join event e using (event_id)
             where r.run_id = :runId and r.status = 'IN_PROGRESS' and r.attempt_count = :attemptNumber
             for update of r
             """;
@@ -205,8 +206,10 @@ class DispatchRepository {
         return jdbc.sql(LOCK_CURRENT)
                 .param("runId", runId)
                 .param("attemptNumber", attemptNumber)
-                .query((row, rowNumber) ->
-                        new CurrentRun(row.getObject("endpoint_id", UUID.class), row.getInt("attempts_used")))
+                .query((row, rowNumber) -> new CurrentRun(
+                        row.getObject("endpoint_id", UUID.class),
+                        row.getInt("attempts_used"),
+                        row.getObject("first_started_at", OffsetDateTime.class)))
                 .optional();
     }
 
@@ -313,7 +316,7 @@ class DispatchRepository {
      *
      * @param attemptsUsed its attempts so far, this one included, without the interrupted ones
      */
-    record CurrentRun(UUID endpointId, int attemptsUsed) {}
+    record CurrentRun(UUID endpointId, int attemptsUsed, OffsetDateTime firstStartedAt) {}
 
     /** What an attempt sends of the stored event. */
     record EventContent(List<List<String>> headers, byte[] body) {

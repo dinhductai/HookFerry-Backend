@@ -1,5 +1,6 @@
 package io.github.dinhductai.hookferry.delivery.dispatch;
 
+import io.github.dinhductai.hookferry.delivery.config.DeliverySettings;
 import io.github.dinhductai.hookferry.delivery.config.EndpointReplicaRepository;
 import io.github.dinhductai.hookferry.delivery.config.EndpointReplicaRepository.Routing;
 import io.github.dinhductai.hookferry.delivery.config.EndpointStatus;
@@ -132,9 +133,14 @@ public class RunDispatchStore {
         return null;
     }
 
+    /** The endpoint's settings now, or the defaults while the replica does not hold it. */
+    private static DeliverySettings settings(Optional<Routing> routing) {
+        return routing.map(Routing::delivery).orElse(DeliverySettings.DEFAULT);
+    }
+
     /**
      * Records the attempt's outcome and what becomes of its run, in one transaction: finished, or queued again for a
-     * retry. A run whose endpoint changed during the attempt is cancelled instead of waiting for a retry that would
+     * retry, as the endpoint's number of attempts allows now. A run whose endpoint changed during the attempt is cancelled instead of waiting for a retry that would
      * never be sent. Nothing changes if the run is no longer IN_PROGRESS with this attempt: recovery interrupted it,
      * perhaps already starting another.
      */
@@ -147,7 +153,10 @@ public class RunDispatchStore {
         }
         CurrentRun run = current.get();
         runs.finishAttempt(attempt.runId(), attempt.attemptNumber(), result, now);
-        return switch (retries.after(result, run.attemptsUsed(), now.toInstant())) {
+        Optional<Routing> routing = replica.findRouting(run.endpointId());
+        int maxAttempts = settings(routing).maxAttempts();
+        return switch (retries.after(
+                result, run.attemptsUsed(), maxAttempts, run.firstStartedAt().toInstant(), now.toInstant())) {
             case Decision.Finish finish -> {
                 runs.finishRun(attempt.runId(), attempt.attemptNumber(), finish.status(), now);
                 yield Recorded.valueOf(finish.status());
@@ -155,7 +164,7 @@ public class RunDispatchStore {
             case Decision.RetryAt retry -> {
                 runs.requeue(
                         attempt.runId(), attempt.attemptNumber(), retry.time().atOffset(ZoneOffset.UTC));
-                CancelReason cancel = cancelReason(attempt.destinationUrl(), replica.findRouting(run.endpointId()));
+                CancelReason cancel = cancelReason(attempt.destinationUrl(), routing);
                 if (cancel != null) {
                     runs.cancel(attempt.runId(), cancel, now);
                     yield Recorded.CANCELLED;
