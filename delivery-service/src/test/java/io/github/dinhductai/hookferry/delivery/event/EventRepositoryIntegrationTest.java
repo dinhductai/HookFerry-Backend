@@ -99,16 +99,16 @@ class EventRepositoryIntegrationTest {
     void hasThePlannedIndexes() {
         List<String> indexes = jdbc.sql("""
                         select indexdef from pg_indexes
-                        where indexname in ('one_initial_run_per_event', 'due_runs', 'expired_leases')
+                        where indexname in ('one_initial_run_per_event', 'waiting_runs_of_endpoint', 'expired_leases')
                         order by indexname""").query(String.class).list();
 
         assertThat(indexes)
                 .containsExactly(
-                        "CREATE INDEX due_runs ON public.delivery_run USING btree (next_attempt_at)"
-                                + " WHERE ((status)::text = 'QUEUED'::text)",
                         "CREATE INDEX expired_leases ON public.delivery_run USING btree (lease_expires_at)"
                                 + " WHERE ((status)::text = 'IN_PROGRESS'::text)",
                         "CREATE UNIQUE INDEX one_initial_run_per_event ON public.delivery_run USING btree (event_id)"
-                                + " WHERE ((kind)::text = 'INITIAL'::text)");
+                                + " WHERE ((kind)::text = 'INITIAL'::text)",
+                        "CREATE INDEX waiting_runs_of_endpoint ON public.delivery_run USING btree (endpoint_id,"
+                                + " next_attempt_at) WHERE ((status)::text = 'QUEUED'::text)");
     }
 }

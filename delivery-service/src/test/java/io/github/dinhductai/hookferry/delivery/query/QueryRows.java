@@ -82,10 +82,10 @@ final class QueryRows {
     /** A run as the dispatcher leaves it; its destination is always set, and must never be shown. */
     void run(UUID runId, UUID eventId, String kind, String status, int attemptCount, Instant createdAt) {
         jdbc.sql("""
-                        insert into delivery_run (run_id, event_id, kind, status, destination_url, destination_digest,
+                        insert into delivery_run (run_id, event_id, endpoint_id, kind, status, destination_url, destination_digest,
                                                   next_attempt_at, lease_expires_at, attempt_count, created_at,
                                                   finished_at)
-                        values (:runId, :eventId, :kind, :status, :destination, :digest, :createdAt,
+                        values (:runId, :eventId, (select endpoint_id from event where event_id = :eventId), :kind, :status, :destination, :digest, :createdAt,
                                 case when :status = 'IN_PROGRESS' then cast(:createdAt as timestamptz) + interval '60 s'
                                 end,
                                 :attemptCount, :createdAt,

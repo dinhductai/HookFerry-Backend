@@ -18,23 +18,24 @@ public class DeliveryRunRepository {
 
     // A second INITIAL run for one event violates one_initial_run_per_event.
     private static final String INSERT_INITIAL = """
-            insert into delivery_run (run_id, event_id, kind, status, destination_url, destination_digest,
+            insert into delivery_run (run_id, event_id, endpoint_id, kind, status, destination_url, destination_digest,
                                       next_attempt_at, created_at)
-            values (:runId, :eventId, 'INITIAL', 'QUEUED', :destinationUrl, :destinationDigest, :createdAt, :createdAt)
+            values (:runId, :eventId, (select endpoint_id from event where event_id = :eventId), 'INITIAL', 'QUEUED',
+                    :destinationUrl, :destinationDigest, :createdAt, :createdAt)
             """;
 
     private static final String INSERT_INITIAL_CANCELLED = """
-            insert into delivery_run (run_id, event_id, kind, status, cancel_reason, next_attempt_at, created_at,
-                                      finished_at)
-            values (:runId, :eventId, 'INITIAL', 'CANCELLED', :reason, :createdAt, :createdAt, :createdAt)
+            insert into delivery_run (run_id, event_id, endpoint_id, kind, status, cancel_reason, next_attempt_at,
+                                      created_at, finished_at)
+            values (:runId, :eventId, (select endpoint_id from event where event_id = :eventId), 'INITIAL',
+                    'CANCELLED', :reason, :createdAt, :createdAt, :createdAt)
             """;
 
     // Only QUEUED runs: one IN_PROGRESS keeps its lease and finishes against its own destination.
     private static final String CANCEL_QUEUED = """
             update delivery_run r
             set status = 'CANCELLED', cancel_reason = :reason, finished_at = :finishedAt
-            from event e
-            where e.event_id = r.event_id and e.endpoint_id = :endpointId and r.status = 'QUEUED'
+            where r.endpoint_id = :endpointId and r.status = 'QUEUED'
             """;
 
     // A run without a snapshot yet takes the new destination when it is claimed, so it is not cancelled.
