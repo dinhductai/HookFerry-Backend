@@ -1,5 +1,6 @@
 package io.github.dinhductai.hookferry.management.admin;
 
+import io.github.dinhductai.hookferry.management.endpoint.DeliverySettings;
 import io.github.dinhductai.hookferry.management.endpoint.Endpoint;
 import io.github.dinhductai.hookferry.management.endpoint.EndpointStatus;
 import io.github.dinhductai.hookferry.management.endpoint.SourceType;
@@ -12,7 +13,7 @@ import java.util.UUID;
  *
  * @param destinationHost the destination's host, with a port that is not the scheme's default
  * @param destination the destination for display, {@code https://hooks.example.com/…}: never its path or query
- *
+ * @param maxAttempts how Delivery sends its webhooks, with the next two: {@link DeliverySettings}
  * @param version the endpoint's config_version, also its ETag
  */
 public record EndpointView(
@@ -24,6 +25,9 @@ public record EndpointView(
         String ingestToken,
         String destinationHost,
         String destination,
+        int maxAttempts,
+        int timeoutSeconds,
+        int maxConcurrentAttempts,
         long version) {
 
     static EndpointView of(Endpoint endpoint) {
@@ -37,6 +41,9 @@ public record EndpointView(
                 endpoint.ingestToken(),
                 destination.host(),
                 destination.display(),
+                endpoint.delivery().maxAttempts(),
+                endpoint.delivery().timeoutSeconds(),
+                endpoint.delivery().maxConcurrentAttempts(),
                 endpoint.configVersion());
     }
 
@@ -45,6 +52,7 @@ public record EndpointView(
         return "EndpointView[id=" + id + ", projectId=" + projectId + ", name=" + name + ", sourceType=" + sourceType
                 + ", status=" + status + ", ingestToken=***, destinationHost=" + destinationHost + ", destination="
                 + destination
-                + ", version=" + version + "]";
+                + ", maxAttempts=" + maxAttempts + ", timeoutSeconds=" + timeoutSeconds + ", maxConcurrentAttempts="
+                + maxConcurrentAttempts + ", version=" + version + "]";
     }
 }

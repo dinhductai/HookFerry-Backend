@@ -40,20 +40,21 @@ A project is `{"id", "name", "version", "createdAt"}`. A deleted project is kept
 | Request | Answer |
 | --- | --- |
 | `GET /api/management/projects/{projectId}/endpoints` | `200` `{"endpoints": [endpoint, …]}`, by name, without deleted ones |
-| `POST /api/management/projects/{projectId}/endpoints` with `{"name", "destinationUrl"}` | `201`, an `ACTIVE` `GENERIC` endpoint with a new token, `Location` and `ETag` |
+| `POST /api/management/projects/{projectId}/endpoints` with `{"name", "destinationUrl"}` and, optionally, the delivery settings (M2-2) | `201`, an `ACTIVE` `GENERIC` endpoint with a new token, `Location` and `ETag` |
 | `GET /api/management/endpoints/{endpointId}` | `200`, the endpoint and `ETag` |
-| `PATCH /api/management/endpoints/{endpointId}` with `{"name"?, "destinationUrl"?}` and `If-Match` | `200`; a field left out is kept |
+| `PATCH /api/management/endpoints/{endpointId}` with any of `"name"`, `"destinationUrl"` and the delivery settings, and `If-Match` | `200`; a field left out is kept |
 | `POST /api/management/endpoints/{endpointId}/disable` with `If-Match` | `200`, `DISABLED`: Ingestion refuses its webhooks |
 | `POST /api/management/endpoints/{endpointId}/enable` with `If-Match` | `200`, `ACTIVE` |
 | `POST /api/management/endpoints/{endpointId}/rotate-token` with `If-Match` | `200` with the new token. The old one stops working once the replicas have the change, with no grace period |
 | `DELETE /api/management/endpoints/{endpointId}` with `If-Match` | `204`. The endpoint stays as a tombstone the API no longer shows; its stored events are kept (TD-72) |
 
-An endpoint is `{"id", "projectId", "name", "sourceType", "status", "ingestToken", "destinationHost", "destination", "version"}`. Every field is always present.
+An endpoint is `{"id", "projectId", "name", "sourceType", "status", "ingestToken", "destinationHost", "destination", "maxAttempts", "timeoutSeconds", "maxConcurrentAttempts", "version"}`. Every field is always present.
 
 - `ingestToken` is 32 random bytes in URL-safe Base64 without padding (43 characters), the shape the edge routes. It is shown so the operator can configure the provider; Management stores it encrypted with the installation key, beside its SHA-256 (M1-8, ADR 0014). A new token never equals an old one, so a token never moves between endpoints (TD-15).
 - **The destination is write-only once saved** (FR-51, M1-7, ADR 0013). A request sends the full `destinationUrl`; no answer ever holds it, since its path or query may hold credentials (Slack's path, a `?key=` parameter). An answer holds instead:
   - `destinationHost`: the host in lower case, with its port when it is not the scheme's default, such as `hooks.example.com` or `localhost:8443`;
   - `destination`: for display, the scheme and that host, then `/…` when the URL has a path, a query or a fragment, otherwise `/`, such as `https://hooks.example.com/…`.
+- **Delivery settings (M2-2):** `maxAttempts` (how often a webhook is sent at most, the first time included), `timeoutSeconds` (the deadline of one attempt) and `maxConcurrentAttempts` (how many are being sent at the same moment at most). A change raises the version and reaches Delivery like any other; it applies from the next attempt, also to webhooks already waiting, and cancels none.
 - To change the destination, send a whole new `destinationUrl`. It is never logged, and an error never quotes it.
 
 ## Validation
@@ -62,6 +63,9 @@ An endpoint is `{"id", "projectId", "name", "sourceType", "status", "ingestToken
 | --- | --- |
 | `name` | 1 to 100 characters after trimming, no control characters |
 | `destinationUrl` | An absolute `http` or `https` URL with a host, a port from 1 to 65535 if given, no user name or password, at most 2,048 characters, whose host resolves to no address the SSRF guard refuses (M1-6): never a metadata, multicast or reserved address, and no loopback, private or link-local address unless `HOOKFERRY_ALLOW_PRIVATE_DESTINATIONS=true`. If `HOOKFERRY_DELIVERY_ALLOWED_HOSTS` lists hosts, the host must be one of them. A host that does not resolve yet is saved: Delivery checks every address again before each attempt |
+| `maxAttempts` | A whole number from 1 to 20; 7 if not given when creating |
+| `timeoutSeconds` | A whole number from 1 to 30; 10 if not given when creating |
+| `maxConcurrentAttempts` | A whole number from 1 to 16; 5 if not given when creating |
 
 ## Errors
 

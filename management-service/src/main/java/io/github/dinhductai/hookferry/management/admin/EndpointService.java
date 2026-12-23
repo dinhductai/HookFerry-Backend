@@ -1,5 +1,6 @@
 package io.github.dinhductai.hookferry.management.admin;
 
+import io.github.dinhductai.hookferry.management.endpoint.DeliverySettings;
 import io.github.dinhductai.hookferry.management.endpoint.Endpoint;
 import io.github.dinhductai.hookferry.management.endpoint.EndpointRepository;
 import io.github.dinhductai.hookferry.management.endpoint.EndpointSettings;
@@ -62,7 +63,9 @@ public class EndpointService {
     }
 
     /** A new, active Generic endpoint with a new ingest token (GitHub arrives in M2). */
-    public EndpointView create(UUID projectId, @Nullable String name, @Nullable String destinationUrl) {
+    public EndpointView create(
+            UUID projectId, @Nullable String name, @Nullable String destinationUrl, DeliveryChange delivery) {
+        DeliverySettings settings = delivery.applyTo(DeliverySettings.DEFAULT);
         String validName = Names.require(name);
         String validDestination = destinations.require(destinationUrl);
         return inTransaction(() -> {
@@ -74,14 +77,22 @@ public class EndpointService {
                     SourceType.GENERIC,
                     EndpointStatus.ACTIVE,
                     IngestTokens.next(),
-                    validDestination));
+                    validDestination,
+                    settings));
             changes.record(created);
             return EndpointView.of(created);
         });
     }
 
-    /** Changes the name, the destination, or both; a value left out stays as it is. */
-    public EndpointView edit(UUID id, long expectedVersion, @Nullable String name, @Nullable String destinationUrl) {
+    /** Changes the name, the destination or delivery settings; a value left out stays as it is. */
+    public EndpointView edit(
+            UUID id,
+            long expectedVersion,
+            @Nullable String name,
+            @Nullable String destinationUrl,
+            DeliveryChange delivery) {
+        // Refuses a value out of range before the destination's DNS lookup.
+        delivery.applyTo(DeliverySettings.DEFAULT);
         String validName = name == null ? null : Names.require(name);
         String validDestination = destinationUrl == null ? null : destinations.require(destinationUrl);
         return inTransaction(() -> change(
@@ -94,7 +105,8 @@ public class EndpointService {
                         current.sourceType(),
                         current.status(),
                         current.ingestToken(),
-                        validDestination == null ? current.destinationUrl() : validDestination)));
+                        validDestination == null ? current.destinationUrl() : validDestination,
+                        delivery.applyTo(current.delivery()))));
     }
 
     @Transactional
@@ -116,7 +128,8 @@ public class EndpointService {
                         current.sourceType(),
                         current.status(),
                         IngestTokens.next(),
-                        current.destinationUrl()));
+                        current.destinationUrl(),
+                        current.delivery()));
     }
 
     /** Turns the endpoint into a tombstone; its events are kept (M1-5 Q1). */
@@ -168,7 +181,8 @@ public class EndpointService {
                 endpoint.sourceType(),
                 endpoint.status(),
                 endpoint.ingestToken(),
-                endpoint.destinationUrl());
+                endpoint.destinationUrl(),
+                endpoint.delivery());
     }
 
     private static EndpointSettings withStatus(EndpointSettings current, EndpointStatus status) {
@@ -179,6 +193,7 @@ public class EndpointService {
                 current.sourceType(),
                 status,
                 current.ingestToken(),
-                current.destinationUrl());
+                current.destinationUrl(),
+                current.delivery());
     }
 }

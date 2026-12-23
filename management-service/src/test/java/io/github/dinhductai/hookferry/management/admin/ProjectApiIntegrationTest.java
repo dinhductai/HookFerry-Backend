@@ -185,6 +185,9 @@ class ProjectApiIntegrationTest {
                         "ingestToken",
                         "destinationHost",
                         "destination",
+                        "maxAttempts",
+                        "timeoutSeconds",
+                        "maxConcurrentAttempts",
                         "version");
     }
 }

@@ -50,6 +50,21 @@ class DeliveryViewValidatorTest {
     }
 
     @Test
+    void takesTheDeliverySettingsAndTheDefaultsForThoseMissing() {
+        assertThat(DeliveryViewValidator.validateOne(view(20, 30, 16)).delivery())
+                .isEqualTo(new DeliverySettings(20, 30, 16));
+        assertThat(DeliveryViewValidator.validateOne(view(1, 1, 1)).delivery())
+                .isEqualTo(new DeliverySettings(1, 1, 1));
+        assertThat(DeliveryViewValidator.validateOne(view(null, 3, null)).delivery())
+                .isEqualTo(new DeliverySettings(7, 3, 5));
+    }
+
+    private static DeliveryEndpointView view(Integer attempts, Integer timeout, Integer concurrent) {
+        return new DeliveryEndpointView(
+                ID, PROJECT, "N", 1L, "ACTIVE", DESTINATION, attempts, timeout, concurrent, null);
+    }
+
+    @Test
     void acceptsANameOfExactlyOneHundredCharactersCountingCodePoints() {
         String hundredEmoji = "🚀".repeat(100);
 
@@ -109,6 +124,9 @@ class DeliveryViewValidatorTest {
                         "ARCHIVED"),
                 invalid("endpoints[1].destinationUrl is missing", view(ID, PROJECT, "N", 1L, "ACTIVE", null), "-"),
                 invalid("endpoints[1].destinationUrl is blank", view(ID, PROJECT, "N", 1L, "ACTIVE", "  "), "-"),
+                invalid("endpoints[1].maxAttempts is not from 1 to 20", view(21, 10, 5), "21,"),
+                invalid("endpoints[1].timeoutSeconds is not from 1 to 30", view(7, 31, 5), "31"),
+                invalid("endpoints[1].maxConcurrentAttempts is not from 1 to 16", view(7, 10, 0), "0,"),
                 invalid(
                         "endpoints[1].endpointId repeats an earlier endpoint",
                         view(OTHER_ID, PROJECT, "N", 2L, "ACTIVE", DESTINATION),

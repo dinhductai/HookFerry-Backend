@@ -17,11 +17,13 @@ public record Endpoint(
         EndpointStatus status,
         String ingestToken,
         String destinationUrl,
+        DeliverySettings delivery,
         long configVersion) {
 
     @Override
     public String toString() {
         return "Endpoint[id=" + id + ", projectId=" + projectId + ", name=" + name + ", sourceType=" + sourceType
-                + ", status=" + status + ", ingestToken=***, destinationUrl=***, configVersion=" + configVersion + "]";
+                + ", status=" + status + ", ingestToken=***, destinationUrl=***, delivery=" + delivery
+                + ", configVersion=" + configVersion + "]";
     }
 }

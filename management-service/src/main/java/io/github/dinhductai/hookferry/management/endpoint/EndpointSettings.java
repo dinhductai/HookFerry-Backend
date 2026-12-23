@@ -15,11 +15,25 @@ public record EndpointSettings(
         SourceType sourceType,
         EndpointStatus status,
         String ingestToken,
-        String destinationUrl) {
+        String destinationUrl,
+        DeliverySettings delivery) {
+
+    /** With the default delivery settings. */
+    public EndpointSettings(
+            UUID id,
+            UUID projectId,
+            String name,
+            SourceType sourceType,
+            EndpointStatus status,
+            String ingestToken,
+            String destinationUrl) {
+        this(id, projectId, name, sourceType, status, ingestToken, destinationUrl, DeliverySettings.DEFAULT);
+    }
 
     @Override
     public String toString() {
         return "EndpointSettings[id=" + id + ", projectId=" + projectId + ", name=" + name + ", sourceType="
-                + sourceType + ", status=" + status + ", ingestToken=***, destinationUrl=***]";
+                + sourceType + ", status=" + status + ", ingestToken=***, destinationUrl=***, delivery=" + delivery
+                + "]";
     }
 }

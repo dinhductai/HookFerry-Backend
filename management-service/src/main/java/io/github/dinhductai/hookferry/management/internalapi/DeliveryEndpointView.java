@@ -7,6 +7,7 @@ import java.util.UUID;
 /**
  * What Delivery needs to deliver an endpoint's events: the destination, and nothing of the ingest token.
  *
+ * @param maxAttempts how to send them, with the next two; added in M2-2
  * @param configurationEpoch the ID of Management's database (TD-18), added in M1-5
  */
 public record DeliveryEndpointView(
@@ -16,6 +17,9 @@ public record DeliveryEndpointView(
         long configVersion,
         EndpointStatus status,
         String destinationUrl,
+        int maxAttempts,
+        int timeoutSeconds,
+        int maxConcurrentAttempts,
         UUID configurationEpoch) {
 
     static DeliveryEndpointView of(Endpoint endpoint, UUID configurationEpoch) {
@@ -26,6 +30,9 @@ public record DeliveryEndpointView(
                 endpoint.configVersion(),
                 endpoint.status(),
                 endpoint.destinationUrl(),
+                endpoint.delivery().maxAttempts(),
+                endpoint.delivery().timeoutSeconds(),
+                endpoint.delivery().maxConcurrentAttempts(),
                 configurationEpoch);
     }
 
@@ -33,7 +40,8 @@ public record DeliveryEndpointView(
     public String toString() {
         return "DeliveryEndpointView[endpointId=" + endpointId + ", projectId=" + projectId + ", name=" + name
                 + ", configVersion=" + configVersion + ", status=" + status
-                + ", destinationUrl=***, configurationEpoch="
+                + ", destinationUrl=***, maxAttempts=" + maxAttempts + ", timeoutSeconds=" + timeoutSeconds
+                + ", maxConcurrentAttempts=" + maxConcurrentAttempts + ", configurationEpoch="
                 + configurationEpoch + "]";
     }
 }

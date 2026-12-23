@@ -70,6 +70,9 @@ class EndpointRepositoryIntegrationTest {
                         "endpoint.updated_at timestamp with time zone NO",
                         "endpoint.ingest_token_sha256 bytea NO",
                         "endpoint.destination_digest bytea NO",
+                        "endpoint.max_attempts smallint NO",
+                        "endpoint.timeout_seconds smallint NO",
+                        "endpoint.max_concurrent_attempts smallint NO",
                         "project.id uuid NO",
                         "project.name character varying NO",
                         "project.created_at timestamp with time zone NO",
@@ -79,7 +82,7 @@ class EndpointRepositoryIntegrationTest {
         assertThat(jdbc.sql("select version from flyway_schema_history where success")
                         .query(String.class)
                         .list())
-                .containsExactly("1", "2", "3", "4", "5");
+                .containsExactly("1", "2", "3", "4", "5", "6");
     }
 
     @Test
@@ -98,6 +101,7 @@ class EndpointRepositoryIntegrationTest {
                         EndpointStatus.ACTIVE,
                         settings.ingestToken(),
                         "http://localhost:8099/hook",
+                        DeliverySettings.DEFAULT,
                         1));
     }
 

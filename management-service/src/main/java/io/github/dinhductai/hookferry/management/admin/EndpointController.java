@@ -34,11 +34,31 @@ class EndpointController {
 
     record EndpointList(List<EndpointView> endpoints) {}
 
-    /** A create's body; both values are required. */
-    record CreateRequest(@Nullable String name, @Nullable String destinationUrl) {}
+    /** A create's body; the name and the destination are required, and a delivery setting left out gets its default. */
+    record CreateRequest(
+            @Nullable String name,
+            @Nullable String destinationUrl,
+            @Nullable Integer maxAttempts,
+            @Nullable Integer timeoutSeconds,
+            @Nullable Integer maxConcurrentAttempts) {
+
+        DeliveryChange delivery() {
+            return new DeliveryChange(maxAttempts, timeoutSeconds, maxConcurrentAttempts);
+        }
+    }
 
     /** An edit's body; a value left out stays as it is. */
-    record EditRequest(@Nullable String name, @Nullable String destinationUrl) {}
+    record EditRequest(
+            @Nullable String name,
+            @Nullable String destinationUrl,
+            @Nullable Integer maxAttempts,
+            @Nullable Integer timeoutSeconds,
+            @Nullable Integer maxConcurrentAttempts) {
+
+        DeliveryChange delivery() {
+            return new DeliveryChange(maxAttempts, timeoutSeconds, maxConcurrentAttempts);
+        }
+    }
 
     @GetMapping("/projects/{projectId}/endpoints")
     EndpointList list(@PathVariable UUID projectId) {
@@ -47,7 +67,7 @@ class EndpointController {
 
     @PostMapping("/projects/{projectId}/endpoints")
     ResponseEntity<EndpointView> create(@PathVariable UUID projectId, @RequestBody CreateRequest request) {
-        EndpointView created = service.create(projectId, request.name(), request.destinationUrl());
+        EndpointView created = service.create(projectId, request.name(), request.destinationUrl(), request.delivery());
         return withVersion(ResponseEntity.created(URI.create("/api/management/endpoints/" + created.id())), created);
     }
 
@@ -63,7 +83,8 @@ class EndpointController {
             @RequestBody EditRequest request) {
         long expected = Versions.expected(ifMatch);
         return withVersion(
-                ResponseEntity.ok(), service.edit(endpointId, expected, request.name(), request.destinationUrl()));
+                ResponseEntity.ok(),
+                service.edit(endpointId, expected, request.name(), request.destinationUrl(), request.delivery()));
     }
 
     @PostMapping("/endpoints/{endpointId}/disable")

@@ -22,7 +22,8 @@ import org.springframework.stereotype.Repository;
 public class EndpointRepository {
 
     private static final String SELECT_ENDPOINT = """
-            select id, project_id, name, source_type, status, ingest_token, destination_url, config_version
+            select id, project_id, name, source_type, status, ingest_token, destination_url,
+                   max_attempts, timeout_seconds, max_concurrent_attempts, config_version
             from endpoint
             """;
 
@@ -102,7 +103,8 @@ public class EndpointRepository {
 
     /**
      * Stores the endpoint: a new one gets config_version 1; an existing one is updated, and its config_version raised
-     * by 1, only if a value differs.
+     * by 1, only if a value differs. The delivery settings are left out: a new endpoint gets the defaults, and an
+     * existing one, such as the development seed at a restart, keeps what the operator set.
      *
      * @return the stored config_version if the endpoint was created or changed; empty if it already matched
      */
@@ -133,11 +135,13 @@ public class EndpointRepository {
     public Endpoint insert(EndpointSettings settings) {
         return jdbc.sql("""
                         insert into endpoint (id, project_id, name, source_type, status, ingest_token,
-                                              ingest_token_sha256, destination_url, destination_digest, config_version)
+                                              ingest_token_sha256, destination_url, destination_digest,
+                                              max_attempts, timeout_seconds, max_concurrent_attempts, config_version)
                         values (:id, :projectId, :name, :sourceType, :status, :ingestToken, :ingestTokenSha256,
-                                :destinationUrl, :destinationDigest, 1)
+                                :destinationUrl, :destinationDigest, :maxAttempts, :timeoutSeconds, :maxConcurrentAttempts,
+                                1)
                         returning id, project_id, name, source_type, status, ingest_token, destination_url,
-                                  config_version
+                                  max_attempts, timeout_seconds, max_concurrent_attempts, config_version
                         """)
                 .param("id", settings.id())
                 .param("projectId", settings.projectId())
@@ -145,6 +149,7 @@ public class EndpointRepository {
                 .param("sourceType", settings.sourceType().name())
                 .param("status", settings.status().name())
                 .params(secretParameters(settings))
+                .params(deliveryParameters(settings.delivery()))
                 .query(this::mapEndpoint)
                 .single();
     }
@@ -160,17 +165,19 @@ public class EndpointRepository {
                         update endpoint
                         set name = :name, status = :status, ingest_token = :ingestToken,
                             ingest_token_sha256 = :ingestTokenSha256, destination_url = :destinationUrl,
-                            destination_digest = :destinationDigest, config_version = config_version + 1,
-                            updated_at = now()
+                            destination_digest = :destinationDigest, max_attempts = :maxAttempts,
+                            timeout_seconds = :timeoutSeconds, max_concurrent_attempts = :maxConcurrentAttempts,
+                            config_version = config_version + 1, updated_at = now()
                         where id = :id and config_version = :expectedVersion and status <> 'DELETED'
                         returning id, project_id, name, source_type, status, ingest_token, destination_url,
-                                  config_version
+                                  max_attempts, timeout_seconds, max_concurrent_attempts, config_version
                         """)
                 .param("id", settings.id())
                 .param("expectedVersion", expectedVersion)
                 .param("name", settings.name())
                 .param("status", settings.status().name())
                 .params(secretParameters(settings))
+                .params(deliveryParameters(settings.delivery()))
                 .query(this::mapEndpoint)
                 .optional();
     }
@@ -187,7 +194,7 @@ public class EndpointRepository {
                         set status = 'DELETED', config_version = config_version + 1, updated_at = now()
                         where project_id = :projectId and status <> 'DELETED'
                         returning id, project_id, name, source_type, status, ingest_token, destination_url,
-                                  config_version
+                                  max_attempts, timeout_seconds, max_concurrent_attempts, config_version
                         """)
                 .param("projectId", projectId)
                 .query(this::mapEndpoint)
@@ -203,6 +210,13 @@ public class EndpointRepository {
                 "destinationDigest", secretBox.digest(settings.destinationUrl()));
     }
 
+    private static Map<String, Object> deliveryParameters(DeliverySettings delivery) {
+        return Map.of(
+                "maxAttempts", delivery.maxAttempts(),
+                "timeoutSeconds", delivery.timeoutSeconds(),
+                "maxConcurrentAttempts", delivery.maxConcurrentAttempts());
+    }
+
     private Endpoint mapEndpoint(ResultSet row, int rowNumber) throws SQLException {
         UUID id = row.getObject("id", UUID.class);
         return new Endpoint(
@@ -213,6 +227,10 @@ public class EndpointRepository {
                 EndpointStatus.valueOf(row.getString("status")),
                 secretBox.decrypt(row.getString("ingest_token"), ingestTokenContext(id)),
                 secretBox.decrypt(row.getString("destination_url"), destinationContext(id)),
+                new DeliverySettings(
+                        row.getInt("max_attempts"),
+                        row.getInt("timeout_seconds"),
+                        row.getInt("max_concurrent_attempts")),
                 row.getLong("config_version"));
     }
 }

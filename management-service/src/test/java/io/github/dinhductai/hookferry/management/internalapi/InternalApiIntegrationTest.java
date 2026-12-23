@@ -430,6 +430,12 @@ class InternalApiIntegrationTest {
                 "ACTIVE",
                 "destinationUrl",
                 LeakCheck.ACTIVE_DESTINATION,
+                "maxAttempts",
+                7,
+                "timeoutSeconds",
+                10,
+                "maxConcurrentAttempts",
+                5,
                 "configurationEpoch",
                 configurationEpoch());
     }

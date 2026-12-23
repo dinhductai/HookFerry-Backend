@@ -9,6 +9,7 @@ import io.github.dinhductai.hookferry.contracts.Messaging;
 import io.github.dinhductai.hookferry.contracts.config.EndpointChangedV1;
 import io.github.dinhductai.hookferry.management.TestBroker;
 import io.github.dinhductai.hookferry.management.TestDatabase;
+import io.github.dinhductai.hookferry.management.admin.DeliveryChange;
 import io.github.dinhductai.hookferry.management.admin.EndpointService;
 import io.github.dinhductai.hookferry.management.admin.ProjectService;
 import java.nio.charset.StandardCharsets;
@@ -61,8 +62,9 @@ class ChangeRelayIntegrationTest {
     @Test
     void aChangeNoQueueTakesStaysAndIsPublishedOnceOneIsBound() throws Exception {
         UUID projectId = projects.create("Shop").id();
-        UUID endpointId =
-                endpoints.create(projectId, "Orders", "http://localhost/orders").id();
+        UUID endpointId = endpoints
+                .create(projectId, "Orders", "http://localhost/orders", DeliveryChange.NONE)
+                .id();
 
         ChangeRelay.RelayRun unrouted = relay.runOnce();
 
