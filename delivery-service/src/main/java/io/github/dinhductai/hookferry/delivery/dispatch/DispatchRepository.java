@@ -1,5 +1,6 @@
 package io.github.dinhductai.hookferry.delivery.dispatch;
 
+import io.github.dinhductai.hookferry.delivery.config.DeliverySettings;
 import io.github.dinhductai.hookferry.delivery.run.CancelReason;
 import io.github.dinhductai.hookferry.delivery.secrets.DestinationContexts;
 import io.github.dinhductai.hookferry.delivery.secrets.SecretBox;
@@ -22,14 +23,43 @@ import tools.jackson.databind.json.JsonMapper;
 @Repository
 class DispatchRepository {
 
-    // One due run, locked; a run another worker has locked is skipped, not waited for. Only the run row is locked.
-    private static final String LOCK_NEXT_DUE = """
-            select r.run_id, r.event_id, r.kind, r.destination_url, r.created_at, e.endpoint_id, e.correlation_id
+    /** The advisory lock that claims take turns under; any number no other lock of this database uses. */
+    private static final long CLAIM_LOCK = 1_016_000_001L;
+
+    // The earliest due run among the endpoints that have a free place (M2-2, ADR 0016). `waiting` steps through the
+    // index
+    // from one endpoint with waiting runs to the next, so the cost grows with those endpoints, not with their runs.
+    static final String FIND_NEXT_DUE = """
+            with recursive waiting (endpoint_id) as (
+                (select endpoint_id from delivery_run where status = 'QUEUED' order by endpoint_id limit 1)
+                union all
+                select (select next.endpoint_id from delivery_run next
+                        where next.status = 'QUEUED' and next.endpoint_id > w.endpoint_id
+                        order by next.endpoint_id limit 1)
+                from waiting w where w.endpoint_id is not null
+            )
+            select earliest.run_id
+            from waiting w
+            left join endpoint_replica p on p.endpoint_id = w.endpoint_id
+            cross join lateral (
+                select first.run_id, first.next_attempt_at from delivery_run first
+                where first.status = 'QUEUED' and first.endpoint_id = w.endpoint_id and first.next_attempt_at <= :now
+                order by first.next_attempt_at
+                limit 1
+            ) earliest
+            where (select count(*) from delivery_run sending
+                   where sending.status = 'IN_PROGRESS' and sending.endpoint_id = w.endpoint_id)
+                  < coalesce(p.max_concurrent_attempts, :defaultLimit)
+            order by earliest.next_attempt_at
+            limit 1
+            """;
+
+    // Only the run row is locked. One that a change to its endpoint has locked meanwhile is left for the next look.
+    private static final String LOCK_DUE = """
+            select r.run_id, r.event_id, r.kind, r.destination_url, r.created_at, r.endpoint_id, e.correlation_id
             from delivery_run r
             join event e using (event_id)
-            where r.status = 'QUEUED' and r.next_attempt_at <= :now
-            order by r.next_attempt_at
-            limit 1
+            where r.run_id = :runId and r.status = 'QUEUED' and r.next_attempt_at <= :now
             for update of r skip locked
             """;
 
@@ -126,8 +156,31 @@ class DispatchRepository {
         this.secretBox = secretBox;
     }
 
+    /**
+     * Waits until no other claim is running, and keeps others waiting until this transaction ends: two at once could
+     * both count the same free place. Call it before {@link #lockNextDue}, whose own statement then sees every claim
+     * committed before.
+     */
+    void lockClaims() {
+        jdbc.sql("select pg_advisory_xact_lock(:key)")
+                .param("key", CLAIM_LOCK)
+                .query((row, rowNumber) -> true)
+                .single();
+    }
+
+    /** The earliest due run whose endpoint is sending fewer runs than its limit. */
     Optional<DueRun> lockNextDue(OffsetDateTime now) {
-        return jdbc.sql(LOCK_NEXT_DUE)
+        return jdbc.sql(FIND_NEXT_DUE)
+                .param("now", now)
+                .param("defaultLimit", DeliverySettings.DEFAULT.maxConcurrentAttempts())
+                .query(UUID.class)
+                .optional()
+                .flatMap(runId -> lockDue(runId, now));
+    }
+
+    private Optional<DueRun> lockDue(UUID dueRunId, OffsetDateTime now) {
+        return jdbc.sql(LOCK_DUE)
+                .param("runId", dueRunId)
                 .param("now", now)
                 .query((row, rowNumber) -> {
                     UUID runId = row.getObject("run_id", UUID.class);

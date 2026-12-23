@@ -16,6 +16,7 @@ import io.github.dinhductai.hookferry.delivery.run.CancelReason;
 import io.github.dinhductai.hookferry.delivery.run.DeliveryRunRepository;
 import java.time.Duration;
 import java.time.Instant;
+import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashSet;
@@ -159,7 +160,7 @@ class RunDispatchStoreIntegrationTest {
     }
 
     @Test
-    void neverLetsTwoTransactionsClaimTheSameRun() throws Exception {
+    void claimsOneAtATimeSoThatNoTwoTakeTheSameRunOrPlace() throws Exception {
         UUID first = queue(DESTINATION, NOW.minusSeconds(2));
         UUID second = queue(DESTINATION, NOW.minusSeconds(1));
         CountDownLatch claimedButNotCommitted = new CountDownLatch(1);
@@ -172,20 +173,21 @@ class RunDispatchStoreIntegrationTest {
             return runId;
         }));
         await(claimedButNotCommitted);
-        // The first run is locked, so this claim skips it instead of waiting, and takes the second.
-        UUID other = started(store.claimNext()).runId();
-        assertThat(store.claimNext()).isEqualTo(new Claim.None());
+        Future<Claim> other = threads.submit(store::claimNext);
+        Thread.sleep(300);
+        assertThat(other.isDone()).as("waits for the first claim to commit").isFalse();
         finish.countDown();
 
         assertThat(holder.get(5, TimeUnit.SECONDS)).isEqualTo(first);
-        assertThat(other).isEqualTo(second);
+        assertThat(started(other.get(5, TimeUnit.SECONDS)).runId()).isEqualTo(second);
+        assertThat(store.claimNext()).isEqualTo(new Claim.None());
     }
 
     @Test
     void claimsEveryRunExactlyOnceUnderConcurrentWorkers() throws Exception {
         Set<UUID> queued = new HashSet<>();
         for (int i = 0; i < 40; i++) {
-            queued.add(queue(DESTINATION, NOW.minusMillis(i)));
+            queued.add(queueElsewhere(NOW.minusMillis(i)));
         }
         List<UUID> claimed = Collections.synchronizedList(new ArrayList<>());
         List<Future<?>> workers = new ArrayList<>();
@@ -206,6 +208,87 @@ class RunDispatchStoreIntegrationTest {
                         .query(Integer.class)
                         .single())
                 .isEqualTo(40);
+    }
+
+    @Test
+    void startsNoMoreAttemptsThanTheEndpointsLimitAndTakesOtherEndpointsRunsMeanwhile() {
+        TestEvents.replicate(jdbc, TestEvents.ENDPOINT, "ACTIVE", DESTINATION);
+        set("max_concurrent_attempts", 2);
+        for (int i = 0; i < 4; i++) {
+            queue(DESTINATION, NOW.minusSeconds(10));
+        }
+        UUID elsewhere = queueElsewhere(NOW.minusSeconds(1));
+        ClaimedAttempt first = started(store.claimNext());
+        started(store.claimNext());
+
+        assertThat(started(store.claimNext()).runId())
+                .as("a later run, but its endpoint has a free place")
+                .isEqualTo(elsewhere);
+        assertThat(store.claimNext()).isEqualTo(new Claim.None());
+
+        store.record(first, UNAVAILABLE);
+        started(store.claimNext());
+        assertThat(store.claimNext()).isEqualTo(new Claim.None());
+
+        set("max_concurrent_attempts", 3);
+        started(store.claimNext());
+    }
+
+    @Test
+    void keepsThePlaceOfAnInterruptedAttemptUntilItsLeaseEnds() {
+        TestEvents.replicate(jdbc, TestEvents.ENDPOINT, "ACTIVE", DESTINATION);
+        set("max_concurrent_attempts", 1);
+        UUID interrupted = queue(DESTINATION, NOW.minusSeconds(2));
+        queue(DESTINATION, NOW.minusSeconds(1));
+        started(store.claimNext());
+
+        // As after a crash: nothing records the attempt.
+        clock.set(NOW.plus(LEASE).minusMillis(1));
+        store.recoverExpired();
+        assertThat(store.claimNext()).isEqualTo(new Claim.None());
+
+        clock.set(NOW.plus(LEASE));
+        assertThat(store.recoverExpired()).extracting(ExpiredRun::runId).containsExactly(interrupted);
+        started(store.claimNext());
+        assertThat(store.claimNext()).isEqualTo(new Claim.None());
+    }
+
+    @Test
+    void findsTheNextRunInTheIndexHoweverManyOfABusyEndpointWait() {
+        TestEvents.replicate(jdbc, TestEvents.ENDPOINT, "ACTIVE", DESTINATION);
+        jdbc.sql("""
+                        with stored as (
+                            insert into event (event_id, endpoint_id, received_at, correlation_id, headers, body,
+                                               body_size, body_sha256)
+                            select gen_random_uuid(), :endpointId, now(), 'test-correlation_plan', '[]', '\\x7b7d', 2,
+                                   sha256('\\x7b7d')
+                            from generate_series(1, 10000)
+                            returning event_id, endpoint_id
+                        )
+                        insert into delivery_run (run_id, event_id, endpoint_id, kind, status, next_attempt_at,
+                                                  created_at, lease_expires_at)
+                        select gen_random_uuid(), event_id, endpoint_id, 'INITIAL',
+                               case when row_number() over () <= 5 then 'IN_PROGRESS' else 'QUEUED' end,
+                               cast(:now as timestamptz) - interval '1 h', cast(:now as timestamptz) - interval '1 h',
+                               case when row_number() over () <= 5 then cast(:now as timestamptz) + interval '60 s' end
+                        from stored""")
+                .param("endpointId", TestEvents.ENDPOINT)
+                .param("now", NOW.atOffset(ZoneOffset.UTC))
+                .update();
+        UUID elsewhere = queueElsewhere(NOW.minusSeconds(1));
+        jdbc.sql("analyze event, delivery_run, endpoint_replica").update();
+
+        String plan = String.join(
+                "\n",
+                jdbc.sql("explain " + DispatchRepository.FIND_NEXT_DUE)
+                        .param("now", NOW.atOffset(ZoneOffset.UTC))
+                        .param("defaultLimit", 5)
+                        .query(String.class)
+                        .list());
+
+        assertThat(plan).contains("waiting_runs_of_endpoint").doesNotContain("Seq Scan on delivery_run");
+        assertThat(started(store.claimNext()).runId()).isEqualTo(elsewhere);
+        assertThat(store.claimNext()).isEqualTo(new Claim.None());
     }
 
     @Test
@@ -574,7 +657,7 @@ class RunDispatchStoreIntegrationTest {
     @Test
     void recoversEachRunOnceWhenRecoveriesRunAtTheSameTime() throws Exception {
         for (int i = 0; i < 30; i++) {
-            queue(DESTINATION, NOW.minusSeconds(1));
+            queueElsewhere(NOW.minusSeconds(1));
             started(store.claimNext());
         }
         clock.set(NOW.plus(LEASE));
@@ -602,7 +685,7 @@ class RunDispatchStoreIntegrationTest {
     @Test
     void recoversInBatches() {
         for (int i = 0; i < RunDispatchStore.RECOVERY_BATCH + 5; i++) {
-            queue(DESTINATION, NOW.minusSeconds(1));
+            queueElsewhere(NOW.minusSeconds(1));
             started(store.claimNext());
         }
         clock.set(NOW.plus(LEASE));
@@ -697,6 +780,17 @@ class RunDispatchStoreIntegrationTest {
                 runs,
                 TestRuns.event(UUID.randomUUID(), "test-correlation_1", TestRuns.HEADERS, new byte[] {1, 2, 3}),
                 destination,
+                createdAt);
+    }
+
+    /** A run of another endpoint, which the replica does not hold. */
+    private UUID queueElsewhere(Instant createdAt) {
+        return TestRuns.queue(
+                events,
+                runs,
+                TestRuns.event(
+                        UUID.randomUUID(), UUID.randomUUID(), "test-correlation_2", TestRuns.HEADERS, new byte[] {1}),
+                DESTINATION,
                 createdAt);
     }
 

@@ -65,13 +65,14 @@ public class RunDispatchStore {
     }
 
     /**
-     * Claims the earliest due run, skipping runs other workers hold: marks it IN_PROGRESS with a lease, counts the
+     * Claims the earliest due run whose endpoint has a free place, one claim at a time (M2-2, ADR 0016): marks it IN_PROGRESS with a lease, counts the
      * attempt and inserts its row, all in one transaction that commits before anything is sent. A run created
      * without a destination takes it from the replica now; if the replica still lacks the endpoint, the run waits
      * {@code missing-destination-delay} with no attempt, and is cancelled a day after its creation.
      */
     @Transactional
     public Claim claimNext() {
+        runs.lockClaims();
         OffsetDateTime now = OffsetDateTime.now(clock);
         Optional<DueRun> due = runs.lockNextDue(now);
         if (due.isEmpty()) {
