@@ -100,7 +100,7 @@ services:
       start_period: 30s
 
   rabbitmq:
-    image: rabbitmq:4.4.1-management-alpine@sha256:b5a3e82ef53a56a0dc58584ccc9dac4bcf475078475fe023c13ed8abe26a7aae
+    image: rabbitmq:4.4.2-management-alpine@sha256:6d46b6db6905068152b2930d3301ec7a8ab5ed4b287e2c8f57f23c86a338cd5a
     restart: unless-stopped
     # The image's rabbitmq user. The broker and the healthcheck's docker exec then run as the same user, so whichever
     # creates /var/lib/rabbitmq/.erlang.cookie on a new volume, the other can read it (TD-41). A new named volume gets
@@ -579,7 +579,7 @@ services:
 
   grafana:
     profiles: [observability]
-    image: grafana/grafana:13.4.0@sha256:0dcf4655bb133fe9f477dadc16c89b28d3da234b4598221ea693c391ac0d68b2
+    image: grafana/grafana:13.4.1@sha256:5733544633c2af3000acf7cb689848aaa9a87f8562d15e3f27b3f0f1341263a7
     restart: unless-stopped
     mem_limit: 256m
     logging: *logging
